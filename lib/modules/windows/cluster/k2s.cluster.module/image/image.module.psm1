@@ -496,7 +496,8 @@ function Remove-ImageOnLinuxViaSSH {
             $podsOutput = @($podsResult.Output)
             foreach ($podId in @($podsOutput | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
                 $podContainersResult = & $invokeCmd "sudo crictl ps -a -q -p $podId --image '$imageSelector' 2>/dev/null"
-                $podContainers = @($podContainersResult.Output)
+                # a pod without a container of the image answers with an empty text, which is no container
+                $podContainers = @($podContainersResult.Output | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
                 if ($podContainers.Count -gt 0) {
                     Write-Log "[ImageRm] Stopping pod $podId on '$NodeName' (selector='$imageSelector')"
                     & $invokeCmd "sudo crictl stopp $podId 2>/dev/null" | Out-Null

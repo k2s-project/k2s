@@ -397,7 +397,7 @@ The '--build-arg' options in one string.
 .PARAMETER SecretArguments
 The '--secret' options in one string.
 .PARAMETER Proxy
-containerd only: proxy for the steps of the build, e.g. 'http://172.19.1.1:8181'. Buildah takes it from the configuration of the node.
+containerd only: proxy for nerdctl and for the steps of the build, e.g. 'http://172.19.1.1:8181'. Buildah takes it from the configuration of the node.
 .PARAMETER Runtime
 'containerd' or 'crio'. If omitted, the runtime of the installed cluster.
 #>
@@ -420,12 +420,15 @@ function Get-LinuxContainerRuntimeImageBuildCommand {
         # BuildKit gives its own proxy to no build step. The steps get it as build arguments, which a Dockerfile
         # does not have to declare; the arguments of the caller follow and win.
         $proxyArgumentsPart = ''
+        $proxyEnvironmentPart = ''
         if (![string]::IsNullOrWhiteSpace($Proxy)) {
             $proxyArguments = @('HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy') | ForEach-Object { "--build-arg $_=$Proxy" }
             $proxyArguments += @('NO_PROXY', 'no_proxy') | ForEach-Object { "--build-arg $_=$linuxNodeNoProxy" }
             $proxyArgumentsPart = ($proxyArguments -join ' ') + ' '
+            # nerdctl fetches the access token of a base image's registry itself, not BuildKit
+            $proxyEnvironmentPart = "HTTP_PROXY=$Proxy HTTPS_PROXY=$Proxy NO_PROXY=$linuxNodeNoProxy "
         }
-        return "sudo systemctl start buildkit && sudo $nerdctlCommandWithCredentials build ${proxyArgumentsPart}${buildArgumentsPart}-f $Dockerfile --no-cache $SecretArguments -t $Image $Context"
+        return "sudo systemctl start buildkit && sudo ${proxyEnvironmentPart}$nerdctlCommandWithCredentials build ${proxyArgumentsPart}${buildArgumentsPart}-f $Dockerfile --no-cache $SecretArguments -t $Image $Context"
     }
     return "sudo buildah bud ${buildArgumentsPart}-f $Dockerfile --force-rm --no-cache $SecretArguments -t $Image $Context"
 }

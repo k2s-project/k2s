@@ -19,6 +19,7 @@ export LC_ALL=C
 
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/cluster/addon-oci.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/containerd.sh"
 
 readonly ADDON_EXPORT_MANIFEST='addon.manifest.yaml'
 readonly ADDON_EXPORT_PROXY_PORT=8181
@@ -291,11 +292,24 @@ addon_export_images_of_declared_files() {
   done
 }
 
-# Pulls an image with buildah and prints its image ID.
+# Pulls an image into the image store of the cluster runtime and prints what selects it for the
+# export: with Buildah (CRI-O) its image ID, with containerd its name.
 addon_export_pull() {
   local image="$1" attempt output
   for ((attempt = 1; attempt <= ADDON_EXPORT_PULL_ATTEMPTS; attempt++)); do
-    if output="$(buildah pull -q "$image" 2>&1)"; then
+    if [[ "$(k2s_runtime_name)" == containerd ]]; then
+      # nerdctl asks the registry on every pull; an image that is in the store is exported without it, as with Buildah
+      if k2s_containerd_nerdctl image inspect "$image" >/dev/null 2>&1; then
+        printf '%s\n' "$image"
+        return 0
+      fi
+      if output="$(k2s_containerd_nerdctl pull -q "$image" 2>&1)"; then
+        # the image stays on the node: a power loss shall not damage it
+        k2s_runtime_sync_image_store
+        printf '%s\n' "$image"
+        return 0
+      fi
+    elif output="$(buildah pull -q "$image" 2>&1)"; then
       printf '%s\n' "${output##*$'\n'}"
       return 0
     fi
@@ -308,8 +322,13 @@ addon_export_pull() {
 # Collects, pulls and exports the Linux images of one addon implementation into images-linux.tar.
 addon_export_images() {
   local addon_name="$1" implementation_path="$2" dir_name="$3" implementation_json="$4" images_dir="$5" layer="$6"
-  local chart chart_folder values base release image id archive kind output
+  local chart chart_folder values base release image id archive kind output selector=-i
   local -a files=() charts=() linux=() windows=() additional=() archives=()
+
+  # addon_export_pull prints the ID of an image of CRI-O and the name of an image of containerd
+  if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    selector=-n
+  fi
 
   addon_export_log "Pulling images for addon $addon_name from $implementation_path"
   mapfile -t files < <(find "$implementation_path" -type f -iname '*?yaml' | sort)
@@ -382,7 +401,7 @@ addon_export_images() {
     addon_export_log_to_file "Pulling linux image $image"
     id="$(addon_export_pull "$image")" || return 1
     archive="$(addon_export_jq '$image | archive_name' -nr --arg image "$image")"
-    if ! bash "$K2S_INSTALL_DIR/lib/scripts/linux/debian/host/image/Export-Image.sh" -i "$id" -t "$images_dir/$archive"; then
+    if ! bash "$K2S_INSTALL_DIR/lib/scripts/linux/debian/host/image/Export-Image.sh" "$selector" "$id" -t "$images_dir/$archive"; then
       addon_export_error "Image $image could not be exported."
       return 1
     fi
@@ -676,7 +695,7 @@ addon_export_addon() {
 }
 
 addon_export_require_tools() {
-  local tool
+  local tool image_tool=buildah
   for tool in tar sha256sum stat jq yq; do
     if ! command -v "$tool" >/dev/null 2>&1; then
       addon_export_error "required command '$tool' is not available - install it and export again"
@@ -687,8 +706,12 @@ addon_export_require_tools() {
     addon_export_error "yq from https://github.com/mikefarah/yq is required; $(command -v yq) is another implementation"
     return 1
   fi
-  if [[ $omit_images == false ]] && ! command -v buildah >/dev/null 2>&1; then
-    addon_export_error "buildah is required to export container images - install it or export with --omit-images"
+  # the images are pulled into the image store of the cluster runtime
+  if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    image_tool=nerdctl
+  fi
+  if [[ $omit_images == false ]] && ! command -v "$image_tool" >/dev/null 2>&1; then
+    addon_export_error "$image_tool is required to export container images - install it or export with --omit-images"
     return 1
   fi
 }
@@ -742,6 +765,7 @@ addon_export_main() {
     single_export=true
   fi
 
+  k2s_runtime_load || return 1
   addon_export_require_tools || return 1
   if [[ ! -f "$K2S_INSTALL_DIR/VERSION" ]]; then
     addon_export_error "VERSION file not found in $K2S_INSTALL_DIR"

@@ -37,6 +37,9 @@ Param(
     [switch] $ShowLogs = $false,
     [parameter(Mandatory = $false, HelpMessage = 'Use WSL2 for hosting KubeMaster VM')]
     [switch] $WSL = $false,
+    [parameter(Mandatory = $false, HelpMessage = 'Container runtime of the Linux nodes')]
+    [ValidateSet('containerd', 'crio')]
+    [string] $LinuxContainerRuntime = 'crio',
     [parameter(Mandatory = $true, HelpMessage = 'Internal normalized effective install configuration path')]
     [string] $EffectiveInstallConfigPath
 )
@@ -97,6 +100,7 @@ $controlPlaneNodeParams = @{
     ForceOnlineInstallation = $ForceOnlineInstallation
     CheckOnly = $CheckOnly
     WSL = $WSL
+    LinuxContainerRuntime = $LinuxContainerRuntime
     DnsServers = $DnsAddresses
     EffectiveInstallConfigPath = $EffectiveInstallConfigPath
 }
@@ -113,12 +117,14 @@ $controlPlaneIpAddress = Get-ConfiguredIPControlPlane
 $windowsHostIpAddress = Get-ConfiguredKubeSwitchIP
 $transparentProxy = "http://$($windowsHostIpAddress):8181"
 $controlPlaneUserName = Get-DefaultUserNameControlPlane
-# A reused base image may predate the retention settings (issue #3284); the proxy refresh below restarts CRI-O
-Set-CrioOfflineImageRetention -ExecuteRemoteCommand {
-    param([string] $Command)
-    $result = Invoke-CmdOnVmViaSSHKey -CmdToExecute $Command -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress
-    $result.Output | Write-Log
-    if (!$result.Success) { throw "[CrioRetention] Remote command failed: $Command" }
+# A reused base image may predate the retention settings (issue #3284); the proxy refresh below restarts the container runtime
+if ((Get-ConfigLinuxContainerRuntime) -eq 'crio') {
+    Set-CrioOfflineImageRetention -ExecuteRemoteCommand {
+        param([string] $Command)
+        $result = Invoke-CmdOnVmViaSSHKey -CmdToExecute $Command -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress
+        $result.Output | Write-Log
+        if (!$result.Success) { throw "[CrioRetention] Remote command failed: $Command" }
+    }
 }
 Set-ProxySettingsOnKubenode -ProxySettings $transparentProxy -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress
 

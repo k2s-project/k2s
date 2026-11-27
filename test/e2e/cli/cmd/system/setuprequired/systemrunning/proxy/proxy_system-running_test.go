@@ -77,10 +77,17 @@ var _ = Describe("system proxy", func() {
 	Describe("round-trip", Ordered, Label("cli", "system", "proxy", "acceptance", "setup-required", "system-running", "invasive"), func() {
 		var savedProxy string
 		var connOpts ssh.ConnectionOptions
+		// services of the Linux container runtime that pull images through the proxy, the runtime itself first
+		var runtimeServices []string
 
 		BeforeAll(func(ctx context.Context) {
 			if suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
 				Skip("Linux-only setup, proxy round-trip tests not supported")
+			}
+
+			runtimeServices = []string{"crio"}
+			if suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxContainerRuntime() == definitions.LinuxRuntimeContainerd {
+				runtimeServices = []string{"containerd", "buildkit"}
 			}
 
 			connOpts = ssh.ConnectionOptions{
@@ -118,21 +125,23 @@ var _ = Describe("system proxy", func() {
 			Expect(ssh.NewSSH(opts).Exec("sudo cat /etc/apt/apt.conf.d/proxy.conf")).To(Succeed())
 			Expect(buf.String()).To(ContainSubstring(":8181"))
 
-			buf.Reset()
-			Expect(ssh.NewSSH(opts).Exec("sudo cat /etc/systemd/system/crio.service.d/http-proxy.conf")).To(Succeed())
-			Expect(buf.String()).To(ContainSubstring(":8181"))
+			for _, service := range runtimeServices {
+				buf.Reset()
+				Expect(ssh.NewSSH(opts).Exec("sudo cat /etc/systemd/system/" + service + ".service.d/http-proxy.conf")).To(Succeed())
+				Expect(buf.String()).To(ContainSubstring(":8181"))
+			}
 
 			buf.Reset()
 			Expect(ssh.NewSSH(opts).Exec("sudo cat /etc/containers/containers.conf")).To(Succeed())
 			Expect(buf.String()).To(ContainSubstring(":8181"))
 
-			// use Eventually in case crio restart is briefly lagging
+			// use Eventually in case the restart of the container runtime is briefly lagging
 			Eventually(func(g Gomega) {
-				crioEnvBuf := new(bytes.Buffer)
-				crioOpts := connOpts
-				crioOpts.StdOutWriter = crioEnvBuf
-				g.Expect(ssh.NewSSH(crioOpts).Exec("sudo systemctl show crio --property=Environment")).To(Succeed())
-				g.Expect(crioEnvBuf.String()).To(ContainSubstring(":8181"))
+				runtimeEnvBuf := new(bytes.Buffer)
+				runtimeOpts := connOpts
+				runtimeOpts.StdOutWriter = runtimeEnvBuf
+				g.Expect(ssh.NewSSH(runtimeOpts).Exec("sudo systemctl show " + runtimeServices[0] + " --property=Environment")).To(Succeed())
+				g.Expect(runtimeEnvBuf.String()).To(ContainSubstring(":8181"))
 			}, 30*time.Second, time.Second).Should(Succeed())
 		})
 
@@ -175,18 +184,22 @@ var _ = Describe("system proxy", func() {
 		It("reset removes Linux guest proxy files", func() {
 			// file deletion is synchronous — plain assertions are safe
 			Expect(ssh.NewSSH(connOpts).Exec("sudo test ! -f /etc/apt/apt.conf.d/proxy.conf")).To(Succeed())
-			Expect(ssh.NewSSH(connOpts).Exec("sudo test ! -f /etc/systemd/system/crio.service.d/http-proxy.conf")).To(Succeed())
+			for _, service := range runtimeServices {
+				Expect(ssh.NewSSH(connOpts).Exec("sudo test ! -f /etc/systemd/system/" + service + ".service.d/http-proxy.conf")).To(Succeed())
+			}
 			Expect(ssh.NewSSH(connOpts).Exec("sudo test ! -f /etc/containers/containers.conf")).To(Succeed())
 
-			// the CRI-O image retention drop-in shares the directory and must survive a proxy reset
-			Expect(ssh.NewSSH(connOpts).Exec("sudo test -f /etc/systemd/system/crio.service.d/99-k2s-image-retention.conf")).To(Succeed())
+			if runtimeServices[0] == "crio" {
+				// the CRI-O image retention drop-in shares the directory and must survive a proxy reset
+				Expect(ssh.NewSSH(connOpts).Exec("sudo test -f /etc/systemd/system/crio.service.d/99-k2s-image-retention.conf")).To(Succeed())
+			}
 
-			// use Eventually in case crio restart is briefly lagging
+			// use Eventually in case the restart of the container runtime is briefly lagging
 			Eventually(func(g Gomega) {
 				buf := new(bytes.Buffer)
 				opts := connOpts
 				opts.StdOutWriter = buf
-				g.Expect(ssh.NewSSH(opts).Exec("sudo systemctl show crio --property=Environment")).To(Succeed())
+				g.Expect(ssh.NewSSH(opts).Exec("sudo systemctl show " + runtimeServices[0] + " --property=Environment")).To(Succeed())
 				g.Expect(buf.String()).NotTo(ContainSubstring("HTTP_PROXY"))
 				g.Expect(buf.String()).NotTo(ContainSubstring("HTTPS_PROXY"))
 			}, 30*time.Second, time.Second).Should(Succeed())

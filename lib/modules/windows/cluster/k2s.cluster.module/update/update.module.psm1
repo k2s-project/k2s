@@ -987,6 +987,13 @@ Current directory: $deltaRoot
 		return $false
 	}
 
+	# the update loads the Linux images with Buildah, which fills the image store of CRI-O only
+	$linuxRuntime = Get-ConfigLinuxContainerRuntime
+	if ($linuxRuntime -ne 'crio') {
+		Write-Log "[Update][Error] A delta package cannot update a cluster whose Linux nodes run '$linuxRuntime' yet. No update changes have been applied." -Console
+		return $false
+	}
+
 	$script:phaseId = 0
 	$script:totalPhases = 16
 	function _phase { 

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/k2s-project/k2s/internal/core/addons"
+	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/test/framework"
 	"github.com/k2s-project/k2s/test/framework/dsl"
 
@@ -212,7 +213,11 @@ func RemoveAirGappedMirrorRuntimeFiles(ctx context.Context, suite *framework.K2s
 	Expect(controlPlaneIP).NotTo(BeEmpty(), "control plane IP must be set to remove Linux runtime mirror files")
 
 	removeLinuxMirrorCmd := `sudo sh -c 'for f in /etc/containers/registries.conf.d/*.conf; do [ -f "$f" ] || continue; if grep -q "^[[:space:]]*\[\[registry\.mirror\]\]" "$f"; then rm -f "$f"; fi; done' && sudo systemctl daemon-reload && sudo systemctl restart crio`
-	GinkgoWriter.Println("[AirGap] Removing all Linux CRI-O registry mirror drop-ins")
+	if linuxNodesUseContainerd(suite) {
+		// containerd reads the registry files on each pull, so it needs no restart
+		removeLinuxMirrorCmd = `sudo sh -c 'for f in /etc/containerd/certs.d/*/hosts.toml; do [ -f "$f" ] || continue; if ` + containerdMirrorFileTest + `; then rm -rf "$(dirname "$f")"; fi; done'`
+	}
+	GinkgoWriter.Println("[AirGap] Removing all registry mirror files of the Linux container runtime")
 	suite.K2sCli().MustExec(ctx, "node", "exec", "-i", controlPlaneIP, "-u", "remote", "-c", removeLinuxMirrorCmd, "-o")
 
 	if len(mirrors) == 0 {
@@ -239,7 +244,7 @@ func VerifyConfigJsonMirrorsRemoved(ctx context.Context, suite *framework.K2sTes
 // VerifyAirGappedMirrorsRemoved verifies that air-gapped mirror runtime files are absent.
 func VerifyAirGappedMirrorsRemoved(ctx context.Context, suite *framework.K2sTestSuite, mirrors []MirrorRegistry, controlPlaneIP string) {
 	GinkgoWriter.Println("=== VERIFY CONFIG.JSON MIRRORS REMOVED START ===")
-	VerifyLinuxCriOMirrorsRemoved(ctx, suite, controlPlaneIP)
+	VerifyLinuxMirrorsRemoved(ctx, suite, controlPlaneIP)
 
 	if len(mirrors) == 0 {
 		GinkgoWriter.Println("[AirGap] No config.json mirror registries configured for Windows containerd verification")
@@ -255,9 +260,13 @@ func VerifyAirGappedMirrorsRemoved(ctx context.Context, suite *framework.K2sTest
 	GinkgoWriter.Println("=== VERIFY CONFIG.JSON MIRRORS REMOVED END ===")
 }
 
-func VerifyLinuxCriOMirrorsRemoved(ctx context.Context, suite *framework.K2sTestSuite, controlPlaneIP string) {
+// VerifyLinuxMirrorsRemoved verifies that the container runtime of the Linux control plane has no registry mirror.
+func VerifyLinuxMirrorsRemoved(ctx context.Context, suite *framework.K2sTestSuite, controlPlaneIP string) {
 	checkLinuxMirrorCmd := `! grep -R "^[[:space:]]*\[\[registry\.mirror\]\]" /etc/containers/registries.conf.d 2>/dev/null`
-	GinkgoWriter.Println("[AirGap] Verifying no Linux CRI-O registry mirror drop-ins remain")
+	if linuxNodesUseContainerd(suite) {
+		checkLinuxMirrorCmd = `sudo sh -c 'for f in /etc/containerd/certs.d/*/hosts.toml; do [ -f "$f" ] || continue; if ` + containerdMirrorFileTest + `; then echo "$f"; exit 1; fi; done'`
+	}
+	GinkgoWriter.Println("[AirGap] Verifying no registry mirror files of the Linux container runtime remain")
 	suite.K2sCli().MustExec(ctx, "node", "exec", "-i", controlPlaneIP, "-u", "remote", "-c", checkLinuxMirrorCmd, "-o")
 }
 
@@ -289,6 +298,15 @@ if (Test-Path -LiteralPath $folder) {
 
 func runtimeRegistryConfigName(registry string) string {
 	return strings.ReplaceAll(registry, ":", "")
+}
+
+// containerdMirrorFileTest is the shell test for a hosts.toml "$f" of containerd that sends the pulls of a registry
+// to a mirror: such a file names the mirror and the registry itself as hosts, a registry without mirror one host.
+const containerdMirrorFileTest = `[ "$(grep -c "^\[host\." "$f")" -gt 1 ]`
+
+// linuxNodesUseContainerd tells whether the Linux nodes of the cluster run containerd; otherwise they run CRI-O.
+func linuxNodesUseContainerd(suite *framework.K2sTestSuite) bool {
+	return suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxContainerRuntime() == definitions.LinuxRuntimeContainerd
 }
 
 // ExportAddon exports a single addon (or implementation) to an OCI tar file.

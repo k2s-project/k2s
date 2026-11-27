@@ -66,7 +66,7 @@ provider/
 
 4. **Windows path**: Providers delegate to PowerShell scripts via `powershell.ExecutePsWithStructuredResult`, preserving the established Go ↔ PS bridge.
 
-5. **Linux path**: Cluster lifecycle operations are dispatched via `internal/linux/lifecycle` to the Bash entry scripts in `lib/scripts/linux/debian/linuxonly/`, which use the modules in `lib/modules/linux/` (kubeadm, CRI-O, libvirt/virsh). All other operations use Go with native tools (kubectl, crictl, buildah, nerdctl, SSH). There is no PowerShell dependency.
+5. **Linux path**: Cluster lifecycle operations are dispatched via `internal/linux/lifecycle` to the Bash entry scripts in `lib/scripts/linux/debian/linuxonly/`, which use the modules in `lib/modules/linux/` (kubeadm, container runtime, libvirt/virsh). All other operations use Go with native tools (kubectl, crictl, buildah, nerdctl, SSH). There is no PowerShell dependency. The Linux nodes run CRI-O by default or containerd (`k2s install --linux-runtime`); the image and addon providers read the runtime from the setup config and pass it to the image, registry and addon scripts in the environment variable `K2S_LINUX_RUNTIME`.
 
 6. **Unsupported ops**: Methods not available on the current platform return an error created by `NotSupportedError(...)` (an `UnsupportedOperationError` that matches `ErrNotSupported` via `errors.Is`).
 

@@ -122,10 +122,10 @@ function Get-LinuxPushCommand {
     )
 
     if ($Image -match '^k2s\.registry\.local(:\d+)?/') {
-        return "sudo buildah push --tls-verify=false $Image 2>&1"
+        return (Get-LinuxContainerRuntimeImagePushCommand -Image $Image -Insecure)
     }
 
-    return "sudo buildah push $Image 2>&1"
+    return (Get-LinuxContainerRuntimeImagePushCommand -Image $Image)
 }
 
 function Get-LinuxPushFallbackDestination {
@@ -195,9 +195,9 @@ function Invoke-PushOnNode {
             if (-not $result.Success) {
                 $resultOutput = ($result.Output | Out-String)
                 $fallbackDestination = Get-LinuxPushFallbackDestination -Image $Image
-                if (-not [string]::IsNullOrWhiteSpace($fallbackDestination) -and $resultOutput -match 'lookup k2s\.registry\.local|Temporary failure in name resolution|invalid status code from registry 404|x509|connection refused|dial tcp .*:80: connect: connection refused') {
+                if (-not [string]::IsNullOrWhiteSpace($fallbackDestination) -and $resultOutput -match 'lookup k2s\.registry\.local|Temporary failure in name resolution|invalid status code from registry 404|404 Not Found|x509|connection refused|dial tcp .*:80: connect: connection refused') {
                     Write-Log "[Push] Retrying Linux push via control-plane NodePort destination '$fallbackDestination'" -Console
-                    $fallbackCmd = "sudo buildah push --tls-verify=false $Image $fallbackDestination 2>&1"
+                    $fallbackCmd = Get-LinuxContainerRuntimeImagePushCommand -Image $Image -Destination $fallbackDestination -Insecure
                     $result = Invoke-CmdOnControlPlaneViaSSHKey $fallbackCmd -Retries 5 -Timeout 600 -IgnoreErrors
                 }
             }
@@ -213,10 +213,10 @@ function Invoke-PushOnNode {
             if (-not $result.Success) {
                 $resultOutput = ($result.Output | Out-String)
                 $fallbackDestination = Get-LinuxPushFallbackDestination -Image $Image
-                if (-not [string]::IsNullOrWhiteSpace($fallbackDestination) -and $resultOutput -match 'lookup k2s\.registry\.local|Temporary failure in name resolution|invalid status code from registry 404|x509|connection refused|dial tcp .*:80: connect: connection refused') {
+                if (-not [string]::IsNullOrWhiteSpace($fallbackDestination) -and $resultOutput -match 'lookup k2s\.registry\.local|Temporary failure in name resolution|invalid status code from registry 404|404 Not Found|x509|connection refused|dial tcp .*:80: connect: connection refused') {
                     Write-Log "[Push] Retrying Linux push from '$($NodeInfo.Name)' via control-plane NodePort destination '$fallbackDestination'" -Console
                     # The fallback destination is an internal cluster NodePort IP; do NOT route it through the corporate proxy.
-                    $fallbackCmd = "sudo buildah push --tls-verify=false $Image $fallbackDestination 2>&1"
+                    $fallbackCmd = Get-LinuxContainerRuntimeImagePushCommand -Image $Image -Destination $fallbackDestination -Insecure
                     $result = Invoke-CmdOnVmViaSSHKey -CmdToExecute $fallbackCmd -IpAddress $NodeInfo.IpAddress -UserName $NodeInfo.Username -NoLog -IgnoreErrors -Timeout 600
                 }
             }

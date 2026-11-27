@@ -35,6 +35,9 @@ Param(
     [switch] $ForceOnlineInstallation = $false,
     [parameter(Mandatory = $false, HelpMessage = 'Append to log file (do not start from scratch)')]
     [switch] $AppendLogFile = $false,
+    [parameter(Mandatory = $false, HelpMessage = 'Container runtime of the Linux nodes')]
+    [ValidateSet('containerd', 'crio')]
+    [string] $LinuxContainerRuntime = 'crio',
     [parameter(Mandatory = $true, HelpMessage = 'Internal normalized effective install configuration path')]
     [string] $EffectiveInstallConfigPath
 )
@@ -105,6 +108,7 @@ $controlPlaneParams = @{
     CheckOnly                         = $false
     ShowLogs                          = $ShowLogs
     WSL                               = $false
+    LinuxContainerRuntime             = $LinuxContainerRuntime
     EffectiveInstallConfigPath        = $EffectiveInstallConfigPath
 }
 

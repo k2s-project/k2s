@@ -35,6 +35,23 @@ k2s_load_operation() {
   K2S_SKIP_START=$(jq -r '.skipStart // false' "$2") || return 2
   K2S_SKIP_PURGE=$(jq -r '.skipPurge // false' "$2") || return 2
   K2S_LINUX_ONLY=$(jq -r '.linuxOnly // false' "$2") || return 2
+  K2S_LINUX_RUNTIME=$(jq -r '.linuxRuntime // empty' "$2") || return 2
+  # Only install carries the runtime; afterwards the installed setup decides. Setups that predate
+  # the runtime selection have no such entry and run CRI-O.
+  if [[ -z "$K2S_LINUX_RUNTIME" && -f "$K2S_CONFIG_DIR/setup.json" ]]; then
+    # a setup that cannot be read falls through to the record below, so that such an installation can still be removed
+    K2S_LINUX_RUNTIME=$(jq -r '.LinuxContainerRuntime // empty' "$K2S_CONFIG_DIR/setup.json" 2>/dev/null) || K2S_LINUX_RUNTIME=''
+  fi
+  # The setup is written when an installation completed. Until then the record of its start counts,
+  # so that stop and uninstall address the runtime of an installation that did not finish.
+  if [[ -z "$K2S_LINUX_RUNTIME" && -f "$K2S_CONFIG_DIR/linux-runtime" ]]; then
+    K2S_LINUX_RUNTIME=$(tr -d '[:space:]' < "$K2S_CONFIG_DIR/linux-runtime") || K2S_LINUX_RUNTIME=''
+  fi
+  K2S_LINUX_RUNTIME=${K2S_LINUX_RUNTIME:-crio}
+  case "$K2S_LINUX_RUNTIME" in
+    containerd|crio) ;;
+    *) printf 'Unsupported Linux container runtime: %s\n' "$K2S_LINUX_RUNTIME" >&2; return 2 ;;
+  esac
   K2S_WORKER_CPU_COUNT=$(jq -r '.workerCPUCount // empty' "$2") || return 2
   K2S_WORKER_MEMORY=$(jq -r '.workerMemory // empty' "$2") || return 2
   K2S_WORKER_DISK_SIZE=$(jq -r '.workerDiskSize // empty' "$2") || return 2
@@ -42,7 +59,7 @@ k2s_load_operation() {
   K2S_WORKER_MEMORY=${K2S_WORKER_MEMORY:-8GB}
   K2S_WORKER_DISK_SIZE=${K2S_WORKER_DISK_SIZE:-64GB}
   K2S_WINDOWS_QCOW2_PATH=$(jq -r '.windowsQCOW2Path // empty' "$2") || return 2
-  export K2S_INSTALL_DIR K2S_CONFIG_DIR K2S_VERSION K2S_CLUSTER_NAME K2S_CONTROL_PLANE_HOSTNAME K2S_PROXY K2S_NO_PROXY K2S_SKIP_START K2S_SKIP_PURGE K2S_LINUX_ONLY K2S_WORKER_CPU_COUNT K2S_WORKER_MEMORY K2S_WORKER_DISK_SIZE K2S_WINDOWS_QCOW2_PATH
+  export K2S_INSTALL_DIR K2S_CONFIG_DIR K2S_VERSION K2S_CLUSTER_NAME K2S_CONTROL_PLANE_HOSTNAME K2S_PROXY K2S_NO_PROXY K2S_SKIP_START K2S_SKIP_PURGE K2S_LINUX_ONLY K2S_LINUX_RUNTIME K2S_WORKER_CPU_COUNT K2S_WORKER_MEMORY K2S_WORKER_DISK_SIZE K2S_WINDOWS_QCOW2_PATH
 }
 
 k2s_lock_and_run() {
@@ -85,12 +102,14 @@ k2s_windows_worker_install() {
 }
 
 k2s_control_plane_install() {
-  local pod service cfg; pod=$(k2s_cfg '.smallsetup.podNetworkCIDR'); service=$(k2s_cfg '.smallsetup.servicesCIDR'); cfg=$(mktemp)
+  local pod service cfg cri_socket; pod=$(k2s_cfg '.smallsetup.podNetworkCIDR'); service=$(k2s_cfg '.smallsetup.servicesCIDR'); cfg=$(mktemp)
+  # the host can carry both container runtimes, so kubeadm is told which one the cluster uses
+  cri_socket=$(k2s_runtime_cri_socket) || { rm -f "$cfg"; return 1; }
   cat > "$cfg" <<EOF
 apiVersion: kubeadm.k8s.io/v1beta4
 kind: InitConfiguration
 nodeRegistration:
-  criSocket: unix:///var/run/crio/crio.sock
+  criSocket: $cri_socket
 ---
 apiVersion: kubeadm.k8s.io/v1beta4
 kind: ClusterConfiguration
@@ -99,7 +118,7 @@ networking:
   podSubnet: $pod
   serviceSubnet: $service
 EOF
-  systemctl enable --now crio || { rm -f "$cfg"; return 1; }
+  systemctl enable --now "$(k2s_runtime_service)" || { rm -f "$cfg"; return 1; }
   kubeadm init --config="$cfg" || { rm -f "$cfg"; return 1; }
   rm -f "$cfg"
   systemctl enable kubelet || true
@@ -138,6 +157,13 @@ k2s_install_cluster() {
   [[ ! -e /etc/kubernetes/admin.conf ]] || return 5
   k2s_log INFO 'Validating native Debian 13 host prerequisites.'
   k2s_require_host || return $?
+  # checked before anything on the machine is changed
+  if [[ "$K2S_LINUX_RUNTIME" == containerd ]] && k2s_runtime_containerd_is_foreign; then
+    k2s_log ERROR "This machine has a containerd that K2s did not install, for example as part of Docker. Remove it, or install with '--linux-runtime crio'."
+    return 5
+  fi
+  # recorded before anything is installed: stop and uninstall address this runtime even if the installation fails
+  printf '%s\n' "$K2S_LINUX_RUNTIME" > "$K2S_CONFIG_DIR/linux-runtime" || return 1
   k2s_merge_no_proxy || return $?
   if [[ "$K2S_LINUX_ONLY" != true ]]; then
     k2s_log INFO 'Preflighting managed KVM Windows worker.'
@@ -152,7 +178,7 @@ k2s_install_cluster() {
   k2s_enable_host_ssh || return $?
   k2s_log INFO 'Configuring K2s HTTP proxy service.'
   k2s_proxy_install || return $?
-  k2s_log INFO 'Provisioning Kubernetes and CRI-O packages.'
+  k2s_log INFO "Provisioning Kubernetes and container runtime packages ($K2S_LINUX_RUNTIME)."
   k2s_packages_install || return $?
   k2s_log INFO 'Initializing the Kubernetes control plane.'
   k2s_control_plane_install || return $?
@@ -196,7 +222,7 @@ k2s_install_cluster() {
   k2s_save_resolver || return 1
   k2s_dns_start || { k2s_restore_resolver; return 1; }
   k2s_windows_worker_install || return $?
-  jq -n --arg v "$K2S_VERSION" --arg n "$K2S_CLUSTER_NAME" --arg h "$K2S_CONTROL_PLANE_HOSTNAME" --argjson linux_only "$K2S_LINUX_ONLY" '{SetupType:"k2s",LinuxOnly:$linux_only,Version:$v,ClusterName:$n,ControlPlaneNodeHostname:$h,WSL:false}' > "$K2S_CONFIG_DIR/setup.json"; chmod 644 "$K2S_CONFIG_DIR/setup.json"
+  jq -n --arg v "$K2S_VERSION" --arg n "$K2S_CLUSTER_NAME" --arg h "$K2S_CONTROL_PLANE_HOSTNAME" --arg r "$K2S_LINUX_RUNTIME" --argjson linux_only "$K2S_LINUX_ONLY" '{SetupType:"k2s",LinuxOnly:$linux_only,Version:$v,ClusterName:$n,ControlPlaneNodeHostname:$h,WSL:false,LinuxContainerRuntime:$r}' > "$K2S_CONFIG_DIR/setup.json"; chmod 644 "$K2S_CONFIG_DIR/setup.json"
 }
 
 k2s_start_cluster() {
@@ -207,7 +233,7 @@ k2s_start_cluster() {
     k2s_windows_worker_network_create || return 1
   fi
   systemctl start k2s-httpproxy || return 1
-  systemctl start crio || return 1
+  k2s_runtime_start || return 1
   systemctl start kubelet || return 1
   local end=$((SECONDS + 60))
   until k2s_kubectl cluster-info >/dev/null 2>&1; do
@@ -217,7 +243,7 @@ k2s_start_cluster() {
   k2s_dns_start
   [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_start
 }
-k2s_stop_cluster() { [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop || true; k2s_dns_stop; systemctl stop kubelet 2>/dev/null || true; systemctl stop crio k2s-httpproxy k2s-proxy-network 2>/dev/null || true; }
+k2s_stop_cluster() { [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop || true; k2s_dns_stop; systemctl stop kubelet 2>/dev/null || true; k2s_runtime_stop; systemctl stop k2s-httpproxy k2s-proxy-network 2>/dev/null || true; }
 
 k2s_wait_for_api_port_release() {
   local deadline=$((SECONDS + 60))
@@ -228,29 +254,32 @@ k2s_wait_for_api_port_release() {
 }
 
 k2s_stop_cluster_for_uninstall() {
-  local container_id
+  local container_id cri_socket runtime_service
+  cri_socket=$(k2s_runtime_cri_socket) || return 1
+  runtime_service=$(k2s_runtime_service) || return 1
   [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop || true
   k2s_dns_stop || true
   systemctl disable --now kubelet 2>/dev/null || true
 
-  # Stop static-pod containers before CRI-O is disabled so kube-apiserver
+  # Stop static-pod containers before the container runtime is disabled so kube-apiserver
   # releases port 6443 deterministically for the next installation.
-  if command -v crictl >/dev/null 2>&1; then
-    for container_id in $(crictl --runtime-endpoint unix:///var/run/crio/crio.sock ps -q 2>/dev/null); do
-      crictl --runtime-endpoint unix:///var/run/crio/crio.sock stop "$container_id" 2>/dev/null || true
-      crictl --runtime-endpoint unix:///var/run/crio/crio.sock rm "$container_id" 2>/dev/null || true
+  if command -v crictl >/dev/null 2>&1 && k2s_runtime_is_managed; then
+    for container_id in $(crictl --runtime-endpoint "$cri_socket" ps -q 2>/dev/null); do
+      crictl --runtime-endpoint "$cri_socket" stop "$container_id" 2>/dev/null || true
+      crictl --runtime-endpoint "$cri_socket" rm "$container_id" 2>/dev/null || true
     done
     # Remove any residual pods/containers (etcd, apiserver, etc.) that would otherwise be
     # resumed on the next start and keep control-plane ports (6443/2379/2380/10257/10259) bound.
-    crictl --runtime-endpoint unix:///var/run/crio/crio.sock rm -fa 2>/dev/null || true
-    crictl --runtime-endpoint unix:///var/run/crio/crio.sock rmp -fa 2>/dev/null || true
+    crictl --runtime-endpoint "$cri_socket" rm -fa 2>/dev/null || true
+    crictl --runtime-endpoint "$cri_socket" rmp -fa 2>/dev/null || true
   fi
-  systemctl disable --now crio 2>/dev/null || true
+  k2s_runtime_disable "$(k2s_runtime_name)" || true
   systemctl stop k2s-httpproxy k2s-proxy-network 2>/dev/null || true
 
-  if ! k2s_wait_for_api_port_release; then
-    k2s_log WARN 'Port 6443 remained open after stopping CRI-O; forcing the K2s CRI-O service to stop.'
-    systemctl kill --kill-who=all --signal=SIGKILL crio 2>/dev/null || true
+  # the API server of a cluster runs only on a runtime that K2s manages
+  if k2s_runtime_is_managed && ! k2s_wait_for_api_port_release; then
+    k2s_log WARN "Port 6443 remained open after stopping $runtime_service; forcing the K2s $runtime_service service to stop."
+    systemctl kill --kill-who=all --signal=SIGKILL "$runtime_service" 2>/dev/null || true
     k2s_wait_for_api_port_release || { k2s_log ERROR 'Port 6443 remains in use after K2s service cleanup.'; return 1; }
   fi
 }
@@ -266,7 +295,8 @@ k2s_uninstall_cluster() {
   k2s_stop_cluster_for_uninstall || return $?
   [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_remove || true
   if [[ "$K2S_SKIP_PURGE" != true ]]; then
-    kubeadm reset -f 2>/dev/null || true
+    # nothing was set up on a containerd that K2s did not install
+    ! k2s_runtime_is_managed || kubeadm reset -f --cri-socket "$(k2s_runtime_cri_socket)" 2>/dev/null || true
     rm -rf /etc/kubernetes /var/lib/etcd /var/lib/kubelet /etc/cni/net.d/10-flannel.conflist /run/flannel
   fi
   ip link delete cni0 2>/dev/null || true

@@ -141,7 +141,7 @@ function Wait-ForControlPlanePodsReady {
 
             if (-not $SuppressRepairHint) {
                 if ("$result $describeResult" -match 'ErrImagePull|ImagePullBackOff|image not known|failed to pull|image .* not found') {
-                    Write-Log "[ControlPlane] Control-plane images appear to be missing from the CRI-O image store." -Console
+                    Write-Log "[ControlPlane] Control-plane images appear to be missing from the image store of the control-plane node." -Console
                 }
                 Write-ImageRepairHint
             }

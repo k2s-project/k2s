@@ -87,11 +87,12 @@ var _ = Describe("buildonly", func() {
 		Context("with all switches", func() {
 			It("returns expected command", func() {
 				const staticPartOfExpectedCmd = `\lib\scripts\windows\buildonly\install\install.ps1' -MasterVMProcessorCount 5 -MasterVMMemory 6GB -MasterDiskSize 7GB` +
-					` -Proxy 'my_proxy' -ShowLogs -DeleteFilesForOfflineInstallation -ForceOnlineInstallation -WSL -AppendLogFile`
+					` -Proxy 'my_proxy' -ShowLogs -DeleteFilesForOfflineInstallation -ForceOnlineInstallation -WSL -AppendLogFile -LinuxContainerRuntime crio`
 				expected := "&'" + utils.InstallDir() + staticPartOfExpectedCmd
 
 				config := &ic.InstallConfig{
-					Env: ic.EnvConfig{Proxy: "my_proxy"},
+					Env:          ic.EnvConfig{Proxy: "my_proxy"},
+					LinuxRuntime: "crio",
 					Behavior: ic.BehaviorConfig{
 						ShowOutput:                        true,
 						DeleteFilesForOfflineInstallation: true,

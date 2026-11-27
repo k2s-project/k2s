@@ -9,6 +9,7 @@ export K2S_INSTALL_DIR="${K2S_INSTALL_DIR:-$(cd "$script_dir/../../../../../../.
 export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/containerd.sh"
 
 output_json=false
 
@@ -39,7 +40,11 @@ done
 registry_dir="/etc/containers/registries.conf.d"
 registries=()
 
-if [[ -d "$registry_dir" ]]; then
+k2s_runtime_load || exit 1
+if [[ "$(k2s_runtime_name)" == containerd ]]; then
+  # containerd has one directory per registry
+  mapfile -t registries < <(k2s_containerd_list_registries)
+elif [[ -d "$registry_dir" ]]; then
   shopt -s nullglob
   conf_files=("$registry_dir"/*.conf)
   shopt -u nullglob

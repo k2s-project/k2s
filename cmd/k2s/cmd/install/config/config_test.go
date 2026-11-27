@@ -566,6 +566,16 @@ var _ = Describe("config", func() {
 					K8sBins:            "C:\\bins",
 				}))
 			})
+
+			It("converts the Linux container runtime of a config file", func() {
+				config := viper.New()
+				config.Set("linuxRuntime", "crio")
+
+				actual, err := (&viperConfigConverter{}).convert(config)
+
+				Expect(err).ToNot(HaveOccurred())
+				Expect(actual.LinuxRuntime).To(Equal("crio"))
+			})
 		})
 	})
 
@@ -619,6 +629,7 @@ var _ = Describe("config", func() {
 			Entry(common.OutputFlagName, common.OutputFlagName, false, func() any { return iConfig.Behavior.ShowOutput }),
 			Entry(AppendLogFlagName, AppendLogFlagName, false, func() any { return iConfig.Behavior.AppendLog }),
 			Entry(LinuxOnlyFlagName, LinuxOnlyFlagName, false, func() any { return iConfig.LinuxOnly }),
+			Entry(LinuxRuntimeFlagName, LinuxRuntimeFlagName, "crio", func() any { return iConfig.LinuxRuntime }),
 			Entry(ControlPlaneCPUsFlagName, ControlPlaneCPUsFlagName, "test-cp-cpu", func() any { return iConfig.Nodes[0].Resources.Cpu }),
 			Entry(ControlPlaneMemoryFlagName, ControlPlaneMemoryFlagName, "test-cp-memory", func() any { return iConfig.Nodes[0].Resources.Memory }),
 			Entry(ControlPlaneDiskSizeFlagName, ControlPlaneDiskSizeFlagName, "test-cp-disk", func() any { return iConfig.Nodes[0].Resources.Disk }),
@@ -1141,6 +1152,78 @@ var _ = Describe("config", func() {
 			config := &InstallConfig{Env: EnvConfig{Proxy: "http://proxy:8080 -Force"}}
 
 			Expect(validateEnvValues(config)).To(MatchError(ContainSubstring("invalid proxy")))
+		})
+	})
+
+	Describe("normalizeLinuxRuntime", func() {
+		DescribeTable("unifies the configured runtime",
+			func(configured string, expected string) {
+				config := &InstallConfig{LinuxRuntime: configured}
+
+				normalizeLinuxRuntime(config)
+
+				Expect(config.LinuxRuntime).To(Equal(expected))
+			},
+			Entry("defaults to crio when not configured", "", "crio"),
+			Entry("defaults to crio when blank", "  ", "crio"),
+			Entry("keeps containerd", "containerd", "containerd"),
+			Entry("ignores case and surrounding whitespace", " CONTAINERD ", "containerd"),
+		)
+	})
+
+	Describe("validateLinuxRuntime", func() {
+		DescribeTable("accepts supported runtimes",
+			func(runtime string) {
+				Expect(validateLinuxRuntime(&InstallConfig{LinuxRuntime: runtime})).To(Succeed())
+			},
+			Entry("containerd", "containerd"),
+			Entry("crio", "crio"),
+		)
+
+		DescribeTable("rejects unsupported runtimes",
+			func(runtime string) {
+				Expect(validateLinuxRuntime(&InstallConfig{LinuxRuntime: runtime})).To(MatchError(ContainSubstring("invalid Linux container runtime")))
+			},
+			Entry("unknown runtime", "foo"),
+			Entry("value carrying a script fragment", "crio; calc"),
+			Entry("value that was not normalized", ""),
+		)
+	})
+
+	Describe("normalize", func() {
+		var sut *installConfigAccess
+		var flags *pflag.FlagSet
+
+		BeforeEach(func() {
+			flags = pflag.NewFlagSet("test", pflag.ContinueOnError)
+			flags.String(LinuxRuntimeFlagName, "", LinuxRuntimeFlagUsage)
+
+			vConfig := viper.New()
+			Expect(vConfig.BindPFlags(flags)).To(Succeed())
+
+			sut = &installConfigAccess{
+				config:     vConfig,
+				converter:  &viperConfigConverter{},
+				overwriter: &cliParamsConfigOverwriter{},
+			}
+		})
+
+		It("applies the Linux container runtime requested on the command line", func() {
+			Expect(flags.Set(LinuxRuntimeFlagName, "crio")).To(Succeed())
+
+			actual, err := sut.normalize(flags)
+
+			Expect(err).ToNot(HaveOccurred())
+			Expect(actual.LinuxRuntime).To(Equal("crio"))
+		})
+
+		It("rejects an unsupported Linux container runtime", func() {
+			Expect(flags.Set(LinuxRuntimeFlagName, "foo")).To(Succeed())
+
+			actual, err := sut.normalize(flags)
+
+			Expect(actual).To(BeNil())
+			Expect(err).To(MatchError(ContainSubstring("invalid Linux container runtime 'foo'")))
 		})
 	})
 

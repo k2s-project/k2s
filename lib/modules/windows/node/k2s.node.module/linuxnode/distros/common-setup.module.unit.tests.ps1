@@ -3,6 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 BeforeAll {
+    # reloaded first: -Force below does not reload a nested module that this session loaded in an older state
+    Import-Module "$PSScriptRoot\..\runtime\container-runtime.module.psm1" -Force
     $modulePath = "$PSScriptRoot\common-setup.module.psm1"
     $moduleName = (Import-Module $modulePath -PassThru -Force).Name
 }
@@ -18,6 +20,9 @@ Describe 'Linux worker artifacts by architecture' -Tag 'unit', 'ci' {
             Mock Invoke-CmdOnVmViaSSHKey { [pscustomobject]@{ Success = $true; Output = '' } }
             Mock Assert-ProvisioningCommandResult {}
             Mock Copy-KubernetesImagesFromControlPlaneNodeToWindowsHost {}
+            # the runtime of the cluster comes from the setup of this machine otherwise
+            Mock Get-LinuxContainerRuntimeCriSocket { 'unix:///run/crio/crio.sock' }
+            Mock Get-LinuxContainerRuntimeImageImportCommand { "sudo buildah pull oci-archive:$ArchivePath 2>&1" }
         }
     }
 
@@ -279,6 +284,8 @@ Describe 'Debian13 shared image hardening order' -Tag 'unit', 'ci' {
             Mock Get-FlannelImages { $script:hardeningEvents.Add('flannel') }
             Mock Get-ClusterIPWebhookImages { $script:hardeningEvents.Add('webhook') }
             Mock Add-SupportForWSL { $script:hardeningEvents.Add('wsl') }
+            Mock Add-ContainerdRuntimeToKubeNode { $script:hardeningEvents.Add('containerd') }
+            Mock Disable-LinuxContainerRuntimesOnKubenode { $script:hardeningEvents.Add('runtimes-off') }
         }
     }
 
@@ -286,7 +293,7 @@ Describe 'Debian13 shared image hardening order' -Tag 'unit', 'ci' {
         InModuleScope $moduleName {
             New-VmImageForKubernetesNode -VmImageOutputPath 'C:\Temp\node.vhdx' -DnsIpAddresses '172.19.1.1'
 
-            ($script:hardeningEvents -join ',') | Should -Be 'prepare,kubernetes,mirrors,images,dns,buildah,cli,flannel,webhook,wsl,cleanup,seal'
+            ($script:hardeningEvents -join ',') | Should -Be 'prepare,kubernetes,mirrors,images,dns,buildah,cli,flannel,webhook,wsl,containerd,runtimes-off,cleanup,seal'
             Should -Invoke Invoke-CmdOnControlPlaneViaUserAndPwd -Times 0 -Exactly -ParameterFilter { $CmdToExecute -match 'apt-get autoremove' }
             Should -Invoke Invoke-CmdOnControlPlaneViaUserAndPwd -Times 2 -Exactly -ParameterFilter {
                 $CmdToExecute -like 'chmod +x /tmp/harden-node.sh*' -and $RemoteUser -eq 'remote@172.19.1.101' -and
@@ -312,7 +319,7 @@ Describe 'Debian13 shared image hardening order' -Tag 'unit', 'ci' {
                 Should -Invoke New-KubernetesNode -Times 0 -Exactly
             }
             else {
-                ($script:hardeningEvents -join ',') | Should -Be 'prepare,kubernetes,mirrors,images,dns,buildah,cli,flannel,webhook,wsl,cleanup'
+                ($script:hardeningEvents -join ',') | Should -Be 'prepare,kubernetes,mirrors,images,dns,buildah,cli,flannel,webhook,wsl,containerd,runtimes-off,cleanup'
             }
         }
     }
@@ -515,6 +522,8 @@ Describe 'Export-SystemImageArchivesToWindowsHost' -Tag 'unit', 'ci' {
         InModuleScope $moduleName {
             Mock Write-Log {}
             Mock Copy-FromRemoteComputerViaSSHKey { 'x' | Set-Content $Target }
+            # the runtime of the cluster comes from the setup of this machine otherwise
+            Mock Get-LinuxContainerRuntimeImageExportCommand { "sudo buildah push $Image oci-archive:${ArchivePath}:$Image 2>&1" }
         }
     }
 

@@ -55,6 +55,8 @@ func newExportFixture(t *testing.T) *exportFixture {
 		"lib/scripts/linux/debian/host/addon/Export-Addon.sh",
 		"lib/modules/linux/common/logging.sh",
 		"lib/modules/linux/cluster/addon-oci.sh",
+		"lib/modules/linux/node/runtime.sh",
+		"lib/modules/linux/node/containerd.sh",
 	)
 	fixture.write(t, "VERSION", testK2sVersion+"\n")
 	fixture.write(t, "cfg/config.json", `{"smallsetup":{"kubeSwitch":"172.19.1.1"}}`)
@@ -62,13 +64,18 @@ func newExportFixture(t *testing.T) *exportFixture {
 	fixture.write(t, "addons/common/manifests/addon-sync/gitops-sync/sync-job.yaml", "name: sync-ADDON_NAME_PLACEHOLDER\nexported: EXPORT_TIMESTAMP_PLACEHOLDER\n")
 	writeExecutable(t, filepath.Join(installDir, "lib/scripts/linux/debian/host/image/Export-Image.sh"), `#!/bin/sh
 while [ $# -gt 0 ]; do
-  case "$1" in -i) id=$2; shift 2 ;; -t) archive=$2; shift 2 ;; *) shift ;; esac
+  case "$1" in -i) id=$2; shift 2 ;; -n) id="name $2"; shift 2 ;; -t) archive=$2; shift 2 ;; *) shift ;; esac
 done
 printf '%s\n' "$id" >> "$K2S_TEST_RECORD_DIR/exported-images"
 printf 'image %s' "$id" > "$archive"
 `)
 
 	stubs := t.TempDir()
+	writeExecutable(t, filepath.Join(stubs, "nerdctl"), `#!/bin/sh
+printf '%s credentials=%s\n' "$*" "$DOCKER_CONFIG" >> "$K2S_TEST_RECORD_DIR/nerdctl"
+case " $* " in *" image inspect "*) [ -n "$K2S_TEST_IMAGE_PRESENT" ]; exit $? ;; esac
+if [ -n "$K2S_TEST_PULL_FAIL" ]; then echo "simulated pull failure" >&2; exit 1; fi
+`)
 	writeExecutable(t, filepath.Join(stubs, "buildah"), `#!/bin/sh
 printf '%s\n' "$*" >> "$K2S_TEST_RECORD_DIR/buildah"
 [ "$1" = pull ] || exit 0
@@ -536,6 +543,66 @@ func TestExport_ReportsPullFailures(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(fixture.outputDir); len(entries) != 0 {
 		t.Fatalf("a failed export must not leave files behind: %v", entries)
+	}
+}
+
+func TestExport_PullsAndExportsTheImagesOfAContainerdClusterByName(t *testing.T) {
+	fixture := newExportFixture(t)
+	fixture.write(t, "addons/metrics/addon.manifest.yaml", "metadata:\n  name: metrics\nspec:\n  implementations:\n    - name: metrics\n")
+	fixture.write(t, "addons/metrics/manifests/metrics.yaml", "spec:\n  containers:\n    - image: registry.k8s.io/metrics-server/metrics-server:v0.8.0\n")
+	writeSetupWithLinuxRuntime(t, fixture.provider.configDir, "containerd")
+
+	if err := fixture.provider.Export(AddonExportConfig{OutputDir: fixture.outputDir, Names: []string{"metrics"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// the image store of containerd that the kubelet reads, with the registry credentials of the node
+	image := "registry.k8s.io/metrics-server/metrics-server:v0.8.0"
+	wantCalls := []string{
+		"-n k8s.io image inspect " + image + " credentials=/root/.config/containers",
+		"-n k8s.io pull -q " + image + " credentials=/root/.config/containers",
+	}
+	if calls := fixture.recorded(t, "nerdctl"); !slices.Equal(calls, wantCalls) {
+		t.Fatalf("nerdctl calls = %q, want %q", calls, wantCalls)
+	}
+	if calls := fixture.recorded(t, "buildah"); len(calls) != 0 {
+		t.Fatalf("Buildah must not be used on a containerd cluster: %q", calls)
+	}
+	// containerd addresses an image by its name, Buildah by the ID that its pull reports
+	if exported := fixture.recorded(t, "exported-images"); !slices.Equal(exported, []string{"name " + image}) {
+		t.Fatalf("exported images = %q", exported)
+	}
+}
+
+func TestExport_DoesNotContactTheRegistryForAnImageInTheContainerdStore(t *testing.T) {
+	fixture := newExportFixture(t)
+	fixture.write(t, "addons/metrics/addon.manifest.yaml", "metadata:\n  name: metrics\nspec:\n  implementations:\n    - name: metrics\n")
+	fixture.write(t, "addons/metrics/manifests/metrics.yaml", "spec:\n  containers:\n    - image: registry.k8s.io/metrics-server/metrics-server:v0.8.0\n")
+	writeSetupWithLinuxRuntime(t, fixture.provider.configDir, "containerd")
+	t.Setenv("K2S_TEST_IMAGE_PRESENT", "true")
+	// a pull would fail: the machine is offline
+	t.Setenv("K2S_TEST_PULL_FAIL", "true")
+
+	if err := fixture.provider.Export(AddonExportConfig{OutputDir: fixture.outputDir, Names: []string{"metrics"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	image := "registry.k8s.io/metrics-server/metrics-server:v0.8.0"
+	wantCalls := []string{"-n k8s.io image inspect " + image + " credentials=/root/.config/containers"}
+	if calls := fixture.recorded(t, "nerdctl"); !slices.Equal(calls, wantCalls) {
+		t.Fatalf("nerdctl calls = %q, want %q", calls, wantCalls)
+	}
+	if exported := fixture.recorded(t, "exported-images"); !slices.Equal(exported, []string{"name " + image}) {
+		t.Fatalf("exported images = %q", exported)
+	}
+}
+
+// writeSetupWithLinuxRuntime writes the setup of a cluster whose Linux nodes run the given container runtime.
+func writeSetupWithLinuxRuntime(t *testing.T, configDir, runtime string) {
+	t.Helper()
+	content := fmt.Sprintf(`{"SetupType":"k2s","LinuxOnly":true,"LinuxContainerRuntime":%q}`, runtime)
+	if err := os.WriteFile(filepath.Join(configDir, "setup.json"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 

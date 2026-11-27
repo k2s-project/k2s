@@ -481,7 +481,8 @@ try {
             Write-Log "[AddonExport] === PULLING LINUX IMAGES ==="
             foreach ($image in $linuxImages) {
                 Write-Log "Pulling linux image $image"
-                $pull = Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -Retries 5 -CmdToExecute "sudo buildah pull $image 2>&1"
+                $pullProxyPrefix = Get-LinuxContainerRuntimeProxyEnvironmentPrefix -Reference $image
+                $pull = Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -Retries 5 -CmdToExecute (Get-LinuxContainerRuntimeImagePullCommand -Image $image -EnvironmentPrefix $pullProxyPrefix -OnlyIfMissing)
                 Write-Log "[AddonExport] Pull result for $image : Success=$($pull.Success) Output='$($pull.Output)'"
                 Write-Log $pull.Output
                 if (!$pull.Success) {

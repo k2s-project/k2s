@@ -6,7 +6,8 @@
 $infraModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\k2s.infra.module.psm1"
 $provisioningModule = "$PSScriptRoot\..\baseimage\provisioning.module.psm1"
 $vmModule = "$PSScriptRoot\..\vm\vm.module.psm1"
-Import-Module $infraModule, $provisioningModule, $vmModule
+$containerRuntimeModule = "$PSScriptRoot\..\runtime\container-runtime.module.psm1"
+Import-Module $infraModule, $provisioningModule, $vmModule, $containerRuntimeModule
 
 $kubernetesVersion = Get-DefaultK8sVersion
 
@@ -16,6 +17,7 @@ $wslConfigurationFilePath = '/etc/wsl.conf'
 $offlineK2sDebPackagesDirectory = 'apt-offline-k2s'
 $kubernetesDebPackagesDirectory = 'kubernetes'
 $buildahDebPackagesDirectory = 'buildah'
+$containerdArtifactsDirectory = 'containerd'
 
 $binPath = Get-KubeBinPath
 $directoryOfLinuxNodeArtifactsOnWindowsHost = "$binPath\linuxnode"
@@ -347,6 +349,15 @@ Function Get-BuildahDebPackagesPath {
     return "$basePath/$buildahDebPackagesDirectory"
 }
 
+Function Get-ContainerdArtifactsPath {
+    param (
+        [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
+        [string] $UserName = $(throw 'Argument missing: UserName')
+    )
+    $basePath = Get-OfflineK2sDebPackagesPath -UserName $UserName
+    return "$basePath/$containerdArtifactsDirectory"
+}
+
 Function Get-InstalledDistribution {
     param (
         [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
@@ -559,15 +570,27 @@ Function Copy-KubernetesImagesFromControlPlaneNodeToWindowsHost {
             throw "No kubeadm or flannel images could be found in the control plane."
         }
 
-        foreach ($imageFullName in $imageRefsToExport) {
-            $finalExportPath = "$imagesPath/$($imageFullName.Replace('/','_').Replace(':', '__')).tar"
+        # On a CRI-O cluster a failed export is only written to the log, as it always was.
+        $failOnExportError = (Get-ConfigLinuxContainerRuntime) -eq 'containerd'
+        try {
+            foreach ($imageFullName in $imageRefsToExport) {
+                $finalExportPath = "$imagesPath/$($imageFullName.Replace('/','_').Replace(':', '__')).tar"
 
-            $targetFilePath = "/tmp/$($imageFullName.Replace('/','_').Replace(':', '__')).tar"
-            &$executeRemoteCommand "sudo buildah push ${imageFullName} oci-archive:${targetFilePath}:${imageFullName} 2>&1"
-            Copy-FromRemoteComputerViaSSHKey -Source $targetFilePath -Target $finalExportPath -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress
-            
-            &$executeRemoteCommand "sudo rm -f ${targetFilePath}"
-        } 
+                $targetFilePath = "/tmp/$($imageFullName.Replace('/','_').Replace(':', '__')).tar"
+                $exportResult = &$executeRemoteCommand (Get-LinuxContainerRuntimeImageExportCommand -Image $imageFullName -ArchivePath $targetFilePath) -ReturnCommandOutput
+                Assert-ProvisioningCommandResult -Result $exportResult -RemoteUser "$controlPlaneUserName@$controlPlaneIpAddress" -IgnoreErrors:(!$failOnExportError)
+                Copy-FromRemoteComputerViaSSHKey -Source $targetFilePath -Target $finalExportPath -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress
+
+                &$executeRemoteCommand "sudo rm -f ${targetFilePath}"
+            }
+        }
+        catch {
+            if ($failOnExportError) {
+                # the next run would take an incomplete directory for all images of the control plane
+                Remove-Item -Path $imagesPath -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            throw
+        }
     }
 }
 
@@ -590,6 +613,12 @@ Function Copy-KubernetesImagesFromControlPlaneToRemoteComputer {
         (Invoke-CmdOnVmViaSSHKey -CmdToExecute $command -UserName $UserName -IpAddress $IpAddress -Retries $Retries -RepairCmd $RepairCmd -IgnoreErrors:$IgnoreErrors).Output | Write-Log
     }
 
+    # the images go into the store of the container runtime that the cluster uses
+    $importImageArchiveCmd = Get-LinuxContainerRuntimeImageImportCommand -ArchivePath '/tmp/import.tar'
+    # On a CRI-O cluster a failed import is only written to the log, as it always was. On a containerd
+    # cluster it stops the node from being added: without one of these images it does not become ready offline.
+    $failOnImportError = (Get-ConfigLinuxContainerRuntime) -eq 'containerd'
+
     $imagesPath = Get-DirectoryOfKubenodeImagesOnWindowsHost -Architecture $Architecture
     if ($UseNodePackageArtifacts) {
         $imageArchives = @(Get-ChildItem -LiteralPath $imagesPath -Filter '*.tar' -File -ErrorAction SilentlyContinue)
@@ -600,19 +629,21 @@ Function Copy-KubernetesImagesFromControlPlaneToRemoteComputer {
         Write-Log "[NodeAdd] Importing bundled container images for architecture '$Architecture' from '$imagesPath'"
         foreach ($imageArchive in $imageArchives) {
             Copy-ToRemoteComputerViaSshKey -Source $imageArchive.FullName -Target '/tmp/import.tar' -UserName $UserName -IpAddress $IpAddress
-            &$executeRemoteCommandOnRemoteComputer 'sudo buildah pull oci-archive:/tmp/import.tar 2>&1'
+            $importResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute $importImageArchiveCmd -UserName $UserName -IpAddress $IpAddress
             &$executeRemoteCommandOnRemoteComputer 'cd /tmp && sudo rm -rf import.tar'
+            Assert-ProvisioningCommandResult -Result $importResult -RemoteUser "$UserName@$IpAddress" -IgnoreErrors:(!$failOnImportError)
         }
         return
     }
 
     if ($Architecture -ne $ControlPlaneArchitecture) {
         $remoteUser = "$UserName@$IpAddress"
+        $criSocket = Get-LinuxContainerRuntimeCriSocket
         Write-Log "[NodeAdd] Worker architecture '$Architecture' differs from control-plane architecture '$ControlPlaneArchitecture'; pulling compatible Kubernetes and flannel images on the worker."
-        $kubernetesImageResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo kubeadm config images pull --cri-socket unix:///run/crio/crio.sock --kubernetes-version $kubernetesVersion" -UserName $UserName -IpAddress $IpAddress
+        $kubernetesImageResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo kubeadm config images pull --cri-socket $criSocket --kubernetes-version $kubernetesVersion" -UserName $UserName -IpAddress $IpAddress
         Assert-ProvisioningCommandResult -Result $kubernetesImageResult -RemoteUser $remoteUser
         foreach ($image in @('docker.io/flannel/flannel-cni-plugin:v1.10.0-flannel1', 'docker.io/flannel/flannel:v0.28.11')) {
-            $flannelImageResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo crictl --runtime-endpoint unix:///run/crio/crio.sock pull $image" -UserName $UserName -IpAddress $IpAddress
+            $flannelImageResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo crictl --runtime-endpoint $criSocket pull $image" -UserName $UserName -IpAddress $IpAddress
             Assert-ProvisioningCommandResult -Result $flannelImageResult -RemoteUser $remoteUser
         }
         return
@@ -625,8 +656,9 @@ Function Copy-KubernetesImagesFromControlPlaneToRemoteComputer {
         Write-Log "Copy container images from Windows host to the computer with IP address '$IpAddress'"
         Get-Item -path "$imagesPath\*.tar" | Select-Object -ExpandProperty 'FullName' | ForEach-Object {
             Copy-ToRemoteComputerViaSshKey -Source $_ -Target '/tmp/import.tar' -UserName $UserName -IpAddress $IpAddress
-            &$executeRemoteCommandOnRemoteComputer 'sudo buildah pull oci-archive:/tmp/import.tar 2>&1'
+            $importResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute $importImageArchiveCmd -UserName $UserName -IpAddress $IpAddress
             &$executeRemoteCommandOnRemoteComputer 'cd /tmp && sudo rm -rf import.tar'
+            Assert-ProvisioningCommandResult -Result $importResult -RemoteUser "$UserName@$IpAddress" -IgnoreErrors:(!$failOnImportError)
         }
     }
     else {
@@ -653,6 +685,14 @@ Function Remove-KubernetesArtifacts {
 
     &$executeRemoteCommand 'sudo systemctl stop crio'
     &$executeRemoteCommand 'sudo systemctl disable crio'
+
+    # only the containerd that K2s installed is removed; one that came with the machine stays
+    $containerdProbeResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute (Get-ContainerdOwnershipProbeCommand) -UserName $UserName -IpAddress $IpAddress -IgnoreErrors
+    if ($containerdProbeResult.Success) {
+        foreach ($containerdRemovalCommand in (Get-ContainerdRemovalCommands)) {
+            &$executeRemoteCommand $containerdRemovalCommand
+        }
+    }
 
     &$executeRemoteCommand 'sudo systemctl daemon-reload'
 
@@ -741,6 +781,212 @@ Function Install-BuildahDebPackages {
                         -Retries 2
 
     Write-Log '[BuildahInstall] Finished installing buildah packages'
+}
+
+<#
+.SYNOPSIS
+Downloads the upstream containerd runtime artifacts (containerd, runc, nerdctl, BuildKit) on a Linux node.
+.PARAMETER TargetPath
+Directory on the node receiving the artifacts and their checksum file.
+#>
+Function Get-ContainerdArtifactsFromInternet {
+    param (
+        [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
+        [string]$UserName = $(throw 'Argument missing: UserName'),
+        [string]$UserPwd = '',
+        [ValidateScript({ Get-IsValidIPv4Address($_) })]
+        [string]$IpAddress = $(throw 'Argument missing: IpAddress'),
+        [string]$Proxy = '',
+        [string]$TargetPath = $(throw 'Argument missing: TargetPath'),
+        [string]$InstalledDistribution = 'debian13'
+    )
+
+    Write-Log '[ContainerdArtifacts] Downloading containerd runtime artifacts'
+
+    $scriptSourcePath = "$(Get-LinuxScriptPath -InstalledDistribution $InstalledDistribution)\download-containerd-artifacts.sh"
+
+    Invoke-RemoteScript -LocalScriptPath $scriptSourcePath `
+                        -UserName $UserName `
+                        -IpAddress $IpAddress `
+                        -UserPwd $UserPwd `
+                        -Arguments @($TargetPath, $Proxy) `
+                        -CleanupAfterExecution `
+                        -Retries 2
+
+    Write-Log '[ContainerdArtifacts] Finished downloading containerd runtime artifacts'
+}
+
+<#
+.SYNOPSIS
+Installs the containerd runtime on a Linux node from previously downloaded artifacts.
+.DESCRIPTION
+The containerd and BuildKit services are installed, but neither enabled nor started.
+.PARAMETER SourcePath
+Directory on the node holding the artifacts and their checksum file.
+#>
+Function Install-ContainerdArtifacts {
+    param (
+        [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
+        [string]$UserName = $(throw 'Argument missing: UserName'),
+        [string]$UserPwd = '',
+        [ValidateScript({ Get-IsValidIPv4Address($_) })]
+        [string]$IpAddress = $(throw 'Argument missing: IpAddress'),
+        [string]$Proxy = '',
+        [string]$SourcePath = $(throw 'Argument missing: SourcePath'),
+        [string]$InstalledDistribution = 'debian13'
+    )
+
+    Write-Log "[ContainerdInstall] Installing the containerd runtime on '$IpAddress' from '$SourcePath'"
+
+    # the registry credential is read by the script on the node, so that it is not logged as an argument
+    $noProxy = Get-KubenodeNoProxy
+    $scriptSourcePath = "$(Get-LinuxScriptPath -InstalledDistribution $InstalledDistribution)\install-containerd-artifacts.sh"
+
+    Invoke-RemoteScript -LocalScriptPath $scriptSourcePath `
+                        -UserName $UserName `
+                        -IpAddress $IpAddress `
+                        -UserPwd $UserPwd `
+                        -Arguments @($SourcePath, $Proxy, $noProxy) `
+                        -CleanupAfterExecution `
+                        -Retries 2
+
+    Write-Log '[ContainerdInstall] Finished installing the containerd runtime'
+}
+
+<#
+.SYNOPSIS
+Provides the containerd runtime artifacts on a Linux worker node.
+.DESCRIPTION
+Copies the artifacts cached on the Windows host if they fit the architecture of the node; otherwise
+the node downloads them.
+.PARAMETER SourcePath
+Directory on the Windows host holding the package caches of the node's distribution and architecture.
+.PARAMETER TargetPath
+Directory on the node receiving the artifacts and their checksum file.
+#>
+Function Add-ContainerdArtifactsToRemoteComputer {
+    Param(
+        [string] $UserName = $(throw 'Argument missing: UserName'),
+        [string] $IpAddress = $(throw 'Argument missing: IpAddress'),
+        [string] $Proxy = '',
+        [string] $SourcePath = $(throw 'Argument missing: SourcePath'),
+        [string] $TargetPath = $(throw 'Argument missing: TargetPath'),
+        [string] $InstalledDistribution = $(throw 'Argument missing: InstalledDistribution'),
+        [string] $Architecture = 'amd64',
+        [switch] $UseNodePackageArtifacts = $false
+    )
+
+    $artifactsSourcePath = "$SourcePath\$containerdArtifactsDirectory"
+
+    $cachedArtifacts = @(Get-ChildItem -LiteralPath $artifactsSourcePath -File -ErrorAction SilentlyContinue)
+    $cacheIsComplete = @($cachedArtifacts | Where-Object { $_.Name -eq 'SHA256SUMS' }).Count -eq 1
+    $cacheFitsArchitecture = @($cachedArtifacts | Where-Object { $_.Name -like "containerd-*-linux-$Architecture.tar.gz" }).Count -eq 1
+    if ($cacheIsComplete -and $cacheFitsArchitecture) {
+        Write-Log "[NodeAdd] Copying the containerd artifacts from '$artifactsSourcePath' to node $IpAddress"
+        (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo rm -rf $TargetPath; sudo mkdir -p $TargetPath; sudo chown $UserName $TargetPath" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+        $cachedArtifacts | ForEach-Object { Copy-ToRemoteComputerViaSshKey -Source $_.FullName -Target $TargetPath -UserName $UserName -IpAddress $IpAddress }
+        return
+    }
+    if ($UseNodePackageArtifacts) {
+        throw "[NodeAdd] Node package containerd artifacts are missing or do not match worker architecture '$Architecture'"
+    }
+    if ($cachedArtifacts.Count -gt 0) {
+        Write-Log "[NodeAdd] Ignoring containerd artifact cache that is incomplete or does not match worker architecture '$Architecture'."
+    }
+    Get-ContainerdArtifactsFromInternet -UserName $UserName -IpAddress $IpAddress -Proxy $Proxy -TargetPath $TargetPath -InstalledDistribution $InstalledDistribution
+}
+
+<#
+.SYNOPSIS
+Makes a Linux container runtime the only active one on a Linux node.
+.DESCRIPTION
+A node image carries both runtimes with their services disabled. The runtime selected for the cluster
+is enabled here, because kubeadm and crictl need exactly one CRI endpoint on the node.
+.PARAMETER Runtime
+'containerd' or 'crio'. If omitted, the runtime of the installed cluster.
+#>
+function Set-LinuxContainerRuntimeOnKubenode {
+    param (
+        [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
+        [string]$UserName = $(throw 'Argument missing: UserName'),
+        [string]$UserPwd = '',
+        [ValidateScript({ Get-IsValidIPv4Address($_) })]
+        [string]$IpAddress = $(throw 'Argument missing: IpAddress'),
+        [ValidateSet('containerd', 'crio')]
+        [string]$Runtime = $(Get-ConfigLinuxContainerRuntime)
+    )
+    $remoteUser = "$UserName@$IpAddress"
+    $serviceName = Get-LinuxContainerRuntimeServiceName -Runtime $Runtime
+
+    Write-Log "[ContainerRuntime] Selecting '$Runtime' as the container runtime of node $IpAddress"
+
+    # the answer is printed, so that a failed connection is not taken for a missing runtime
+    $probeResult = Invoke-CmdOnVmWithSSHPwd -Command "systemctl cat $serviceName.service >/dev/null 2>&1 && echo installed || echo missing" -UserName $UserName -IpAddress $IpAddress -UserPwd $UserPwd -IgnoreErrors
+    if (!$probeResult.Success) {
+        throw "[ContainerRuntime] Node $IpAddress could not be asked for the container runtime '$Runtime'"
+    }
+    $probeAnswers = @($probeResult.Output) | ForEach-Object { "$_" -split "`r?`n" } | ForEach-Object { $_.Trim() }
+    if ($probeAnswers -notcontains 'installed') {
+        $otherRuntime = @(Get-SupportedLinuxContainerRuntimes | Where-Object { $_ -ne $Runtime })[0]
+        throw "[ContainerRuntime] The container runtime '$Runtime' is not installed on node $IpAddress. If this is the control plane of a new installation, its Linux node image was built by an earlier K2s version and has no '$Runtime': run 'k2s uninstall', then either 'k2s install --force-online-installation' to build a new image or 'k2s install --linux-runtime $otherRuntime'."
+    }
+
+    foreach ($command in (Get-LinuxContainerRuntimeSelectionCommands -Runtime $Runtime)) {
+        $result = Invoke-CmdOnVmWithSSHPwd -Command $command -UserName $UserName -IpAddress $IpAddress -UserPwd $UserPwd
+        Assert-ProvisioningCommandResult -Result $result -RemoteUser $remoteUser
+    }
+
+    Write-Log "[ContainerRuntime] '$Runtime' is the active container runtime of node $IpAddress"
+}
+
+<#
+.SYNOPSIS
+Fails if a Linux node has a containerd that K2s did not install.
+.DESCRIPTION
+To be called for a node of a containerd cluster before anything on the node is changed: K2s installs its
+containerd only on a node that has none, because another one, for example as part of Docker, would lose its
+configuration and its containers.
+#>
+function Assert-NoForeignContainerdOnLinuxNode {
+    param (
+        [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
+        [string]$UserName = $(throw 'Argument missing: UserName'),
+        [ValidateScript({ Get-IsValidIPv4Address($_) })]
+        [string]$IpAddress = $(throw 'Argument missing: IpAddress')
+    )
+    $probeResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute (Get-ContainerdForeignProbeCommand) -UserName $UserName -IpAddress $IpAddress -IgnoreErrors
+    if (!$probeResult.Success) {
+        throw "[ContainerRuntime] Node $IpAddress could not be checked for a containerd of its own"
+    }
+    if ("$($probeResult.Output)" -match '\bforeign (\S+)') {
+        throw "[ContainerRuntime] Node $IpAddress has a containerd that K2s did not install ('$($Matches[1])'), for example as part of Docker. Remove it from the node, or use a cluster with the CRI-O runtime ('k2s install --linux-runtime crio')."
+    }
+}
+
+<#
+.SYNOPSIS
+Stops and disables every container runtime of a Linux node image.
+.DESCRIPTION
+The image serves both runtimes. Set-LinuxContainerRuntimeOnKubenode enables the one that is selected
+for a cluster, so none may start on its own when a node boots from the image.
+#>
+function Disable-LinuxContainerRuntimesOnKubenode {
+    param (
+        [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
+        [string]$UserName = $(throw 'Argument missing: UserName'),
+        [string]$UserPwd = '',
+        [ValidateScript({ Get-IsValidIPv4Address($_) })]
+        [string]$IpAddress = $(throw 'Argument missing: IpAddress')
+    )
+    $remoteUser = "$UserName@$IpAddress"
+
+    Write-Log '[ContainerRuntime] Disabling the container runtimes of the Linux node image'
+    foreach ($runtime in (Get-SupportedLinuxContainerRuntimes)) {
+        foreach ($command in (Get-LinuxContainerRuntimeDisableCommands -Runtime $runtime)) {
+            $result = Invoke-CmdOnVmWithSSHPwd -Command $command -UserName $UserName -IpAddress $IpAddress -UserPwd $UserPwd
+            Assert-ProvisioningCommandResult -Result $result -RemoteUser $remoteUser
+        }
+    }
 }
 
 function Assert-ProvisioningCommandResult {
@@ -869,7 +1115,7 @@ function Export-SystemImageArchivesToWindowsHost {
         $remotePath = "/tmp/$fileName"
         $partialPath = "$finalPath.partial"
         Write-Log "[ImageArchive] Exporting '$imageRef'"
-        $pushResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo buildah push $imageRef oci-archive:${remotePath}:$imageRef 2>&1" -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress
+        $pushResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute (Get-LinuxContainerRuntimeImageExportCommand -Image $imageRef -ArchivePath $remotePath) -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress
         $pushResult.Output | Write-Log
         if (!$pushResult.Success) {
             throw "[ImageArchive] Could not export '$imageRef' on the control plane node"
@@ -1038,7 +1284,8 @@ function Get-FlannelImages {
         [string]$UserName = $(throw 'Argument missing: UserName'),
         [string]$UserPwd = $(throw 'Argument missing: UserPwd'),
         [ValidateScript({ Get-IsValidIPv4Address($_) })]
-        [string]$IpAddress = $(throw 'Argument missing: IpAddress')
+        [string]$IpAddress = $(throw 'Argument missing: IpAddress'),
+        [string]$CriSocket = ''
     )
     $remoteUser = "$UserName@$IpAddress"
     $remoteUserPwd = $UserPwd
@@ -1050,8 +1297,9 @@ function Get-FlannelImages {
 
     Write-Log 'Get images used by flannel'
 
-    &$executeRemoteCommand 'sudo crictl pull docker.io/flannel/flannel-cni-plugin:v1.10.0-flannel1'
-    &$executeRemoteCommand 'sudo crictl pull docker.io/flannel/flannel:v0.28.11'
+    $crictl = if ($CriSocket) { "sudo crictl --runtime-endpoint $CriSocket" } else { 'sudo crictl' }
+    &$executeRemoteCommand "$crictl pull docker.io/flannel/flannel-cni-plugin:v1.10.0-flannel1"
+    &$executeRemoteCommand "$crictl pull docker.io/flannel/flannel:v0.28.11"
 }
 
 <#
@@ -1210,7 +1458,8 @@ function Get-ClusterIPWebhookImages {
         [string]$UserName = $(throw 'Argument missing: UserName'),
         [string]$UserPwd = $(throw 'Argument missing: UserPwd'),
         [ValidateScript({ Get-IsValidIPv4Address($_) })]
-        [string]$IpAddress = $(throw 'Argument missing: IpAddress')
+        [string]$IpAddress = $(throw 'Argument missing: IpAddress'),
+        [string]$CriSocket = ''
     )
     $remoteUser = "$UserName@$IpAddress"
     $remoteUserPwd = $UserPwd
@@ -1222,7 +1471,8 @@ function Get-ClusterIPWebhookImages {
 
     Write-Log 'Get images used by clusterip-webhook'
 
-    &$executeRemoteCommand 'sudo crictl pull shsk2s.azurecr.io/clusterip-webhook:v1.3.13'
+    $crictl = if ($CriSocket) { "sudo crictl --runtime-endpoint $CriSocket" } else { 'sudo crictl' }
+    &$executeRemoteCommand "$crictl pull shsk2s.azurecr.io/clusterip-webhook:v1.3.13"
 }
 
 function AddRegistryMirrors {
@@ -1269,7 +1519,8 @@ function Get-KubernetesImages {
         [ValidateScript({ Get-IsValidIPv4Address($_) })]
         [string]$IpAddress = $(throw 'Argument missing: IpAddress'),
         [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
-        [string] $K8sVersion = $(throw 'Argument missing: K8sVersion')
+        [string] $K8sVersion = $(throw 'Argument missing: K8sVersion'),
+        [string]$CriSocket = ''
     )
     $remoteUser = "$UserName@$IpAddress"
     $remoteUserPwd = $UserPwd
@@ -1280,7 +1531,103 @@ function Get-KubernetesImages {
     }
 
     Write-Log 'Pull images used by K8s'
-    &$executeRemoteCommand "sudo kubeadm config images pull --kubernetes-version $K8sVersion" 
+    $criSocketArgument = if ($CriSocket) { " --cri-socket $CriSocket" } else { '' }
+    &$executeRemoteCommand "sudo kubeadm config images pull --kubernetes-version $K8sVersion$criSocketArgument" 
+}
+
+<#
+.SYNOPSIS
+Configures the registry mirrors from config.json for containerd on a Linux node.
+#>
+function Add-ContainerdRegistryMirrors {
+    param (
+        [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
+        [string]$UserName = $(throw 'Argument missing: UserName'),
+        [string]$UserPwd = '',
+        [ValidateScript({ Get-IsValidIPv4Address($_) })]
+        [string]$IpAddress = $(throw 'Argument missing: IpAddress')
+    )
+    $remoteUser = "$UserName@$IpAddress"
+
+    $executeRemoteCommand = { param($Command = $(throw 'Argument missing: Command'))
+        $result = Invoke-CmdOnVmWithSSHPwd -Command $Command -UserName $UserName -IpAddress $IpAddress -UserPwd $UserPwd
+        Assert-ProvisioningCommandResult -Result $result -RemoteUser $remoteUser
+    }
+
+    $mirrorRegistries = Get-MirrorRegistries
+    if ($null -eq $mirrorRegistries -or @($mirrorRegistries).Count -eq 0) {
+        Write-Log "[RegistryMirror] No mirrorRegistries configured in config.json, skipping containerd mirror setup on VM $IpAddress."
+        return
+    }
+
+    foreach ($registry in $mirrorRegistries) {
+        # without a dedicated server the registry itself is the fallback after the mirror
+        $server = if ([string]::IsNullOrWhiteSpace($registry.server)) { $registry.registry } else { $registry.server }
+        Write-Log "[RegistryMirror] Mapping registry '$($registry.registry)' to mirror '$($registry.mirror)' for containerd on VM $IpAddress."
+        $hostsToml = Get-ContainerdMirrorHostsToml -Mirror $registry.mirror -Server $server
+        # BuildKit pulls the base images of a build itself and needs the mirror as well
+        $commands = @(Get-ContainerdRegistryConfigCommands -Registry $registry.registry -HostsToml $hostsToml) +
+        @(Get-BuildKitRegistryConfigCommands -Registry $registry.registry -Mirror $registry.mirror -SkipVerify)
+        foreach ($command in $commands) {
+            &$executeRemoteCommand $command
+        }
+    }
+}
+
+<#
+.SYNOPSIS
+Adds the containerd runtime with the K2s system images to a Linux node image.
+.DESCRIPTION
+The node image carries both Linux container runtimes, each with the system images in its own store, so
+that an installation works offline with either of them. Expects the Kubernetes packages to be installed.
+containerd only runs while its images are pulled: a second running CRI endpoint makes kubeadm and crictl
+calls without an explicit socket ambiguous.
+#>
+function Add-ContainerdRuntimeToKubeNode {
+    param (
+        [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
+        [string]$UserName = $(throw 'Argument missing: UserName'),
+        [string]$UserPwd = $(throw 'Argument missing: UserPwd'),
+        [ValidateScript({ Get-IsValidIPv4Address($_) })]
+        [string]$IpAddress = $(throw 'Argument missing: IpAddress'),
+        [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
+        [string] $K8sVersion = $(throw 'Argument missing: K8sVersion'),
+        [string]$Proxy = ''
+    )
+    $remoteUser = "$UserName@$IpAddress"
+    $remoteUserPwd = $UserPwd
+
+    $executeRemoteCommand = { param($Command = $(throw 'Argument missing: Command'))
+        $result = Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $Command -RemoteUser $remoteUser -RemoteUserPwd $remoteUserPwd
+        Assert-ProvisioningCommandResult -Result $result -RemoteUser $remoteUser
+    }
+
+    Write-Log '[Containerd] Adding the containerd runtime to the Linux node image'
+
+    $artifactsPath = Get-ContainerdArtifactsPath -UserName $controlPlaneUserName
+    Get-ContainerdArtifactsFromInternet -UserName $UserName -UserPwd $UserPwd -IpAddress $IpAddress -Proxy $Proxy -TargetPath $artifactsPath
+    Install-ContainerdArtifacts -UserName $UserName -UserPwd $UserPwd -IpAddress $IpAddress -Proxy $Proxy -SourcePath $artifactsPath
+    Add-ContainerdRegistryMirrors -UserName $UserName -UserPwd $UserPwd -IpAddress $IpAddress
+
+    $serviceName = Get-LinuxContainerRuntimeServiceName -Runtime 'containerd'
+    $criSocket = Get-LinuxContainerRuntimeCriSocket -Runtime 'containerd'
+
+    Write-Log '[Containerd] Starting containerd to pull the system images into its image store'
+    &$executeRemoteCommand "if ! sudo systemctl start $serviceName; then sudo systemctl status $serviceName --no-pager -l; sudo journalctl -u $serviceName -b --no-pager -n 100; exit 1; fi"
+    &$executeRemoteCommand (Get-LinuxContainerRuntimeReadinessCommand -Runtime 'containerd')
+
+    Get-KubernetesImages -UserName $UserName -UserPwd $UserPwd -IpAddress $IpAddress -K8sVersion $K8sVersion -CriSocket $criSocket
+    Get-FlannelImages -UserName $UserName -UserPwd $UserPwd -IpAddress $IpAddress -CriSocket $criSocket
+    Get-ClusterIPWebhookImages -UserName $UserName -UserPwd $UserPwd -IpAddress $IpAddress -CriSocket $criSocket
+
+    # containerd downloads no layer whose files it has from another image; 'k2s image repair' needs archives of
+    # the system images, and an image without all of its content cannot be written to an archive
+    Write-Log '[Containerd] Fetching the content that the system images lack'
+    $proxyPrefix = if ([string]::IsNullOrWhiteSpace($Proxy)) { '' } else { "HTTP_PROXY=$Proxy HTTPS_PROXY=$Proxy NO_PROXY=$(Get-KubenodeNoProxy) " }
+    &$executeRemoteCommand (Get-ContainerdImageContentCompletionCommand -EnvironmentPrefix $proxyPrefix)
+
+    Write-Log '[Containerd] Stopping containerd; the installation enables the runtime selected for the cluster'
+    &$executeRemoteCommand "sudo systemctl stop $serviceName"
 }
 
 function Set-Nameserver {
@@ -1589,7 +1936,11 @@ Function Set-UpMasterNode {
 
     Write-Log "Start setting up computer '$IpAddress' as master node"
 
-    &$executeRemoteCommand 'sudo systemctl start crio' -IgnoreErrors
+    # the node carries both container runtimes, so each kubeadm call names the socket of the selected one
+    $runtimeServiceName = Get-LinuxContainerRuntimeServiceName
+    $criSocket = Get-LinuxContainerRuntimeCriSocket
+
+    &$executeRemoteCommand "sudo systemctl start $runtimeServiceName" -IgnoreErrors
 
     $initConfig = @"
 apiVersion: kubeadm.k8s.io/v1beta4
@@ -1600,6 +1951,7 @@ nodeRegistration:
   kubeletExtraArgs:
     - name: "config-dir"
       value: "/etc/kubernetes/kubelet.conf.d"
+  criSocket: "$criSocket"
 ---
 apiVersion: kubeadm.k8s.io/v1beta4
 kind: ClusterConfiguration
@@ -1629,11 +1981,12 @@ failCgroupV1: false
     # Pre-pull Kubernetes images with retries to isolate network issues from kubeadm init
     if ($ForceOnlineInstallation) {
         Write-Log "[KubeInit] Pre-pulling Kubernetes images for version $K8sVersion" -Console
+        $prePullCmd = "sudo kubeadm config images pull --kubernetes-version $K8sVersion --cri-socket $criSocket"
         if ([string]::IsNullOrWhiteSpace($remoteUserPwd)) {
-            $prePullResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo kubeadm config images pull --kubernetes-version $K8sVersion" -UserName $UserName -IpAddress $IpAddress -Retries 3 -Timeout 30
+            $prePullResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute $prePullCmd -UserName $UserName -IpAddress $IpAddress -Retries 3 -Timeout 30
         }
         else {
-            $prePullResult = Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute "sudo kubeadm config images pull --kubernetes-version $K8sVersion" -RemoteUser "$remoteUser" -RemoteUserPwd "$remoteUserPwd" -Retries 3 -Timeout 30
+            $prePullResult = Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $prePullCmd -RemoteUser "$remoteUser" -RemoteUserPwd "$remoteUserPwd" -Retries 3 -Timeout 30
         }
         $prePullResult.Output | Write-Log
         if (-not $prePullResult.Success) {
@@ -1651,7 +2004,7 @@ failCgroupV1: false
 
     # Run kubeadm init with retry (kubeadm reset between attempts to clean up partial state)
     $initCmd = 'sudo kubeadm init --config ~/tmp/kubeadm-init/kubeadm-init.yaml --ignore-preflight-errors=SystemVerification'
-    $resetCmd = 'sudo kubeadm reset --force'
+    $resetCmd = "sudo kubeadm reset --force --cri-socket $criSocket"
     Write-Log '[KubeInit] Initializing Kubernetes control plane' -Console
     if ([string]::IsNullOrWhiteSpace($remoteUserPwd)) {
         $initResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute $initCmd -UserName $UserName -IpAddress $IpAddress -Retries 1 -Timeout 30 -RepairCmd $resetCmd
@@ -2047,13 +2400,17 @@ function New-VmImageForKubernetesNode {
         Invoke-Debian13NodeHardening -Stage prepare -InstalledDistribution 'debian13' -UserName $vmUserName -UserPwd $vmUserPwd -IpAddress $vmIpAddress
 
         $addToKubeNode = {
+            # both runtimes end up in the image, so each pull names the store it fills
+            $crioSocket = Get-LinuxContainerRuntimeCriSocket -Runtime 'crio'
             AddRegistryMirrors -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd
-            Get-KubernetesImages -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd -K8sVersion $kubernetesVersion
+            Get-KubernetesImages -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd -K8sVersion $kubernetesVersion -CriSocket $crioSocket
             Install-DnsServer -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd
             Install-Tools -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd -Proxy $Proxy
-            Get-FlannelImages -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd
-            Get-ClusterIPWebhookImages -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd
+            Get-FlannelImages -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd -CriSocket $crioSocket
+            Get-ClusterIPWebhookImages -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd -CriSocket $crioSocket
             Add-SupportForWSL -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd
+            Add-ContainerdRuntimeToKubeNode -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd -K8sVersion $kubernetesVersion -Proxy $Proxy
+            Disable-LinuxContainerRuntimesOnKubenode -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd
         }
 
         $kubeNodeParameters = @{
@@ -2446,7 +2803,7 @@ function Set-ProxySettingsOnKubenode {
     Set-ProxySettingsForContainers -ProxySettings $ProxySettings -IpAddress $IpAddress -UserName $UserName
 
     (Invoke-CmdOnVmViaSSHKey 'sudo systemctl daemon-reload' -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
-    (Invoke-CmdOnVmViaSSHKey 'sudo systemctl restart crio' -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+    (Invoke-CmdOnVmViaSSHKey "sudo systemctl restart $(Get-LinuxContainerRuntimeServiceName)" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
 }
 
 function Remove-ProxySettingsOnKubenode {
@@ -2465,7 +2822,10 @@ function Remove-ProxySettingsOnKubenode {
     Set-ProxySettingsForContainers -ProxySettings $proxySettings -IpAddress $IpAddress -UserName $UserName -UserPwd $UserPwd -CommandExecutionTimeoutSeconds $CommandExecutionTimeoutSeconds
 
     (Invoke-CmdOnVmWithSSHPwd -Command 'sudo systemctl daemon-reload' -IpAddress $IpAddress -UserName $UserName -UserPwd $UserPwd -ExecutionTimeoutSeconds $CommandExecutionTimeoutSeconds).Output | Write-Log
-    (Invoke-CmdOnVmWithSSHPwd -Command 'sudo systemctl restart crio' -IpAddress $IpAddress -UserName $UserName -UserPwd $UserPwd -ExecutionTimeoutSeconds $CommandExecutionTimeoutSeconds).Output | Write-Log
+    # also runs on a node image, where no runtime is selected: a runtime that is not running stays stopped
+    $runtimeServiceNames = @(Get-SupportedLinuxContainerRuntimes | ForEach-Object { Get-LinuxContainerRuntimeServiceName -Runtime $_ }) -join ' '
+    $restartRunningRuntimesCmd = "for service in $runtimeServiceNames; do if systemctl is-active --quiet `$service; then sudo systemctl restart `$service; fi; done"
+    (Invoke-CmdOnVmWithSSHPwd -Command $restartRunningRuntimesCmd -IpAddress $IpAddress -UserName $UserName -UserPwd $UserPwd -ExecutionTimeoutSeconds $CommandExecutionTimeoutSeconds).Output | Write-Log
 }
 
 function Set-ProxySettingsForApt {
@@ -2528,18 +2888,25 @@ function Set-ProxySettingsForContainerRuntime {
     # Container runtime
     if ($removeProxySettings) {
         Write-Log 'Delete proxy settings for container runtime'
-        (Invoke-CmdOnVmWithSSHPwd -Command 'sudo rm -f /etc/systemd/system/crio.service.d/http-proxy.conf' -UserName $UserName -IpAddress $IpAddress -UserPwd $UserPwd -ExecutionTimeoutSeconds $CommandExecutionTimeoutSeconds).Output | Write-Log
+        # a node image carries both runtimes and must not keep the settings of either
+        $proxyDropIns = @(foreach ($runtime in (Get-SupportedLinuxContainerRuntimes)) {
+                foreach ($service in (Get-LinuxContainerRuntimeServiceNames -Runtime $runtime)) { "/etc/systemd/system/$service.service.d/http-proxy.conf" }
+            }) -join ' '
+        (Invoke-CmdOnVmWithSSHPwd -Command "sudo rm -f $proxyDropIns" -UserName $UserName -IpAddress $IpAddress -UserPwd $UserPwd -ExecutionTimeoutSeconds $CommandExecutionTimeoutSeconds).Output | Write-Log
     }
     else {
         Write-Log 'Set proxy settings for container runtime'
-        (Invoke-CmdOnVmViaSSHKey 'sudo mkdir -p /etc/systemd/system/crio.service.d' -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
-        (Invoke-CmdOnVmViaSSHKey 'sudo touch /etc/systemd/system/crio.service.d/http-proxy.conf' -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
-        (Invoke-CmdOnVmViaSSHKey 'echo [Service] | sudo tee /etc/systemd/system/crio.service.d/http-proxy.conf' -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
-        (Invoke-CmdOnVmViaSSHKey "echo Environment=\'HTTP_PROXY=$ProxySettings\' | sudo tee -a /etc/systemd/system/crio.service.d/http-proxy.conf" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
-        (Invoke-CmdOnVmViaSSHKey "echo Environment=\'HTTPS_PROXY=$ProxySettings\' | sudo tee -a /etc/systemd/system/crio.service.d/http-proxy.conf" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
-        (Invoke-CmdOnVmViaSSHKey "echo Environment=\'http_proxy=$ProxySettings\' | sudo tee -a /etc/systemd/system/crio.service.d/http-proxy.conf" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
-        (Invoke-CmdOnVmViaSSHKey "echo Environment=\'https_proxy=$ProxySettings\' | sudo tee -a /etc/systemd/system/crio.service.d/http-proxy.conf" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
-        (Invoke-CmdOnVmViaSSHKey "echo Environment=\'no_proxy=.local\' | sudo tee -a /etc/systemd/system/crio.service.d/http-proxy.conf" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+        foreach ($service in (Get-LinuxContainerRuntimeServiceNames)) {
+            $proxyDropIn = "/etc/systemd/system/$service.service.d/http-proxy.conf"
+            (Invoke-CmdOnVmViaSSHKey "sudo mkdir -p /etc/systemd/system/$service.service.d" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+            (Invoke-CmdOnVmViaSSHKey "sudo touch $proxyDropIn" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+            (Invoke-CmdOnVmViaSSHKey "echo [Service] | sudo tee $proxyDropIn" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+            (Invoke-CmdOnVmViaSSHKey "echo Environment=\'HTTP_PROXY=$ProxySettings\' | sudo tee -a $proxyDropIn" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+            (Invoke-CmdOnVmViaSSHKey "echo Environment=\'HTTPS_PROXY=$ProxySettings\' | sudo tee -a $proxyDropIn" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+            (Invoke-CmdOnVmViaSSHKey "echo Environment=\'http_proxy=$ProxySettings\' | sudo tee -a $proxyDropIn" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+            (Invoke-CmdOnVmViaSSHKey "echo Environment=\'https_proxy=$ProxySettings\' | sudo tee -a $proxyDropIn" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+            (Invoke-CmdOnVmViaSSHKey "echo Environment=\'no_proxy=.local\' | sudo tee -a $proxyDropIn" -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+        }
     }
 }
 
@@ -2853,4 +3220,10 @@ Get-KubernetesPackageCachePath,
 Get-BuildahPackageCachePath,
 Get-CrioOfflineImageRetentionCommands,
 Set-CrioOfflineImageRetention,
-Export-SystemImageArchivesToWindowsHost
+Export-SystemImageArchivesToWindowsHost,
+Get-ContainerdArtifactsPath,
+Add-ContainerdArtifactsToRemoteComputer,
+Install-ContainerdArtifacts,
+Add-ContainerdRegistryMirrors,
+Set-LinuxContainerRuntimeOnKubenode,
+Assert-NoForeignContainerdOnLinuxNode

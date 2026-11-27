@@ -89,7 +89,13 @@ foreach ($nodeName in $nodeList) {
     Write-Output "[Registry] === Registries on '$nodeName' (kind=$($nodeInfo.Kind), os=$($nodeInfo.OS)) ==="
 
     if ($nodeInfo.OS -eq 'linux') {
-        $listLinuxRegistriesCmd = 'sudo sh -c ''for f in /etc/containers/registries.conf.d/*.conf; do [ -f "$f" ] && basename "$f"; done'''
+        $linuxRuntime = Get-ConfigLinuxContainerRuntime
+        $listLinuxRegistriesCmd = if ($linuxRuntime -eq 'containerd') {
+            Get-ContainerdRegistryListCommand
+        }
+        else {
+            'sudo sh -c ''for f in /etc/containers/registries.conf.d/*.conf; do [ -f "$f" ] && basename "$f"; done'''
+        }
 
         if ($nodeInfo.Kind -eq 'ControlPlane') {
             $registryListRaw = (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute $listLinuxRegistriesCmd -IgnoreErrors).Output
@@ -101,14 +107,16 @@ foreach ($nodeName in $nodeList) {
         $registryDirs = @()
         if ($null -ne $registryListRaw) {
             $rawText = ($registryListRaw | Out-String)
-            $registryDirs = @($rawText -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -match '\.conf$' })
+            # CRI-O has one '<registry>.conf' file per registry, containerd one directory with the name of the registry
+            $entryPattern = if ($linuxRuntime -eq 'containerd') { '^[A-Za-z0-9][A-Za-z0-9._:-]*$' } else { '\.conf$' }
+            $registryDirs = @($rawText -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -match $entryPattern })
         }
 
         $registryDirs = @($registryDirs | Where-Object { $_ -notin @('crio.conf', 'shortnames.conf') })
 
         if ($registryDirs -and $registryDirs.Count -gt 0) {
             foreach ($registryFile in $registryDirs) {
-                $registryName = $registryFile -replace '\.conf$', ''
+                $registryName = if ($linuxRuntime -eq 'containerd') { $registryFile } else { $registryFile -replace '\.conf$', '' }
                 Write-Log " - $registryName" -Console
             }
         }

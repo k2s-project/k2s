@@ -4,7 +4,8 @@
 $configModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\config\config.module.psm1"
 $vmModule = "$PSScriptRoot\..\..\..\..\node\k2s.node.module\linuxnode\vm\vm.module.psm1"
 $pathModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\path\path.module.psm1"
-Import-Module $configModule, $vmModule, $pathModule
+$containerRuntimeModule = "$PSScriptRoot\..\..\..\..\node\k2s.node.module\linuxnode\runtime\container-runtime.module.psm1"
+Import-Module $configModule, $vmModule, $pathModule, $containerRuntimeModule
 
 $setupJsonFile = Get-SetupConfigFilePath
 $kubePath = Get-KubePath
@@ -105,9 +106,7 @@ function Remove-RegistryAuthToContainerdConfigToml {
     $containerdConfig = "$kubePath\cfg\containerd\config.toml"
     Write-Log "Changing $containerdConfig"
 
-    $dockerConfig = $authJson | ConvertFrom-Json
-    $dockerAuth = $dockerConfig.psobject.properties['auths'].value
-    $authk2s = $dockerAuth.psobject.properties["$registryName"].value
+    $authk2s = Get-RegistryAuthEntry -RegistryName $registryName -AuthJson $authJson
     
     # Only proceed if auth entry exists for this registry
     if ($null -ne $authk2s) {
@@ -239,6 +238,121 @@ function Disconnect-Buildah {
     (Invoke-CmdOnControlPlaneViaSSHKey "sudo buildah logout --authfile /root/.config/containers/auth.json '$registry'").Output | Write-Log
 }
 
+<#
+.SYNOPSIS
+Logs in to a registry on the Linux control plane, with the tool of its container runtime.
+.DESCRIPTION
+CRI-O: Buildah. containerd: nerdctl; containerd also gets the credentials, so that the kubelet can pull
+the images of pods from the registry as on the Windows node.
+.PARAMETER Insecure
+containerd only: accept a registry without a trusted certificate or with plain HTTP. CRI-O reads that from the registry configuration.
+#>
+function Connect-LinuxRegistry {
+    param (
+        [Parameter(Mandatory = $false)]
+        [string]$username = '',
+        [Parameter(Mandatory = $false)]
+        [string]$password = '',
+        [Parameter(Mandatory = $false)]
+        [string]$registry,
+        [Parameter(Mandatory = $false)]
+        [switch]$Insecure
+    )
+
+    if ((Get-ConfigLinuxContainerRuntime) -ne 'containerd') {
+        Connect-Buildah -username $username -password $password -registry $registry
+        return
+    }
+
+    $proxyPrefix = Get-LinuxContainerRuntimeProxyEnvironmentPrefix -Runtime 'containerd' -Reference $registry
+    $loginCommand = Get-ContainerdRegistryLoginCommand -Registry $registry -UserName $username -Password $password -EnvironmentPrefix $proxyPrefix -Insecure:$Insecure
+    $retries = 5
+    $success = $false
+    while ($retries -gt 0) {
+        $retries--
+        $success = (Invoke-CmdOnControlPlaneViaSSHKey $loginCommand -NoLog -IgnoreErrors).Success
+        if ($success) {
+            Write-Log 'nerdctl login on the Linux control plane succeeded'
+            break
+        }
+        Start-Sleep 1
+    }
+
+    if (!$success) {
+        throw "Login to registry $registry not possible! Please check credentials!"
+    }
+
+    foreach ($command in (Get-ContainerdRegistryAuthCommands -Registry $registry -UserName $username -Password $password)) {
+        if (!(Invoke-CmdOnControlPlaneViaSSHKey $command -NoLog -IgnoreErrors).Success) {
+            throw "The credentials of registry $registry could not be added to containerd on the Linux control plane!"
+        }
+    }
+}
+
+<#
+.SYNOPSIS
+Removes the credentials of a registry from the Linux control plane, with the tool of its container runtime.
+#>
+function Disconnect-LinuxRegistry {
+    param (
+        [Parameter(Mandatory = $false)]
+        [string]$registry
+    )
+
+    if ((Get-ConfigLinuxContainerRuntime) -ne 'containerd') {
+        Disconnect-Buildah -registry $registry
+        return
+    }
+
+    (Invoke-CmdOnControlPlaneViaSSHKey (Get-ContainerdRegistryLogoutCommand -Registry $registry) -IgnoreErrors).Output | Write-Log
+}
+
+<#
+.SYNOPSIS
+Returns the credentials of a registry in the format of the auth file of the Linux control plane.
+.DESCRIPTION
+CRI-O: the auth file, in which Buildah stores the credentials under the name of the registry.
+containerd: nerdctl can store them under another name, so the credentials are taken from the login that was made with them.
+#>
+function Get-RegistryAuthJson {
+    param (
+        [Parameter(Mandatory = $true)]
+        [string]$RegistryName,
+        [Parameter(Mandatory = $false)]
+        [string]$UserName = '',
+        [Parameter(Mandatory = $false)]
+        [string]$Password = ''
+    )
+
+    if ((Get-ConfigLinuxContainerRuntime) -ne 'containerd') {
+        return (Invoke-CmdOnControlPlaneViaSSHKey 'sudo cat /root/.config/containers/auth.json' -NoLog).Output | Out-String
+    }
+
+    $auth = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("${UserName}:$Password"))
+    return @{ auths = @{ $RegistryName = @{ auth = $auth } } } | ConvertTo-Json -Depth 3
+}
+
+# Returns the entry of a registry in the content of an auth file, or $null. Buildah stores the credentials under the
+# name of the registry; nerdctl adds the HTTPS port to a name without a port.
+function Get-RegistryAuthEntry {
+    param (
+        [string]$RegistryName,
+        [string]$AuthJson
+    )
+
+    $auths = ($AuthJson | ConvertFrom-Json).psobject.properties['auths'].value
+    if ($null -eq $auths) {
+        return $null
+    }
+    foreach ($name in @($RegistryName, "${RegistryName}:443")) {
+        $entry = $auths.psobject.properties[$name]
+        if ($null -ne $entry) {
+            return $entry.value
+        }
+    }
+    return $null
+}
+
 function Get-ConfiguredRegistryFromImageName {
     param (
         [Parameter()]
@@ -302,15 +416,18 @@ function Set-Registry {
         $SkipVerify = $true
     }
 
-    (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'mkdir -p /etc/containers/registries.conf.d').Output | Write-Log
-    (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "echo -e `'[[registry]]\nlocation=\""$Name\""\ninsecure=$($SkipVerify.ToString().ToLower())`' | sudo tee /etc/containers/registries.conf.d/$fileName.conf").Output | Write-Log
+    $linuxRuntime = Get-ConfigLinuxContainerRuntime
+    if ($linuxRuntime -ne 'containerd') {
+        (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'mkdir -p /etc/containers/registries.conf.d').Output | Write-Log
+        (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "echo -e `'[[registry]]\nlocation=\""$Name\""\ninsecure=$($SkipVerify.ToString().ToLower())`' | sudo tee /etc/containers/registries.conf.d/$fileName.conf").Output | Write-Log
 
-    if ($Mirror -and $Server) {
-        (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "echo -e `'[[registry.mirror]]\nlocation=\""$Mirror\""\ninsecure=$($SkipVerify.ToString().ToLower())`' | sudo tee -a /etc/containers/registries.conf.d/$fileName.conf").Output | Write-Log
+        if ($Mirror -and $Server) {
+            (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "echo -e `'[[registry.mirror]]\nlocation=\""$Mirror\""\ninsecure=$($SkipVerify.ToString().ToLower())`' | sudo tee -a /etc/containers/registries.conf.d/$fileName.conf").Output | Write-Log
+        }
+
+        (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'sudo systemctl daemon-reload').Output | Write-Log
+        (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'sudo systemctl restart crio').Output | Write-Log
     }
-
-    (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'sudo systemctl daemon-reload').Output | Write-Log
-    (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'sudo systemctl restart crio').Output | Write-Log
 
     ########################
     # Windows (containerd) #
@@ -352,6 +469,27 @@ server = "${protocol}://$Server"  # default after trying hosts
     }
     
     $content | Set-Content -Path "$(Get-SystemDriveLetter):\etc\containerd\certs.d\$folderName\hosts.toml"
+
+    ######################
+    # Linux (containerd) #
+    ######################
+    if ($linuxRuntime -eq 'containerd') {
+        # the Linux node gets the hosts.toml of the Windows node; BuildKit has its own registry settings
+        $commands = @(Get-ContainerdRegistryConfigCommands -Registry $Name -HostsToml ($content -replace "`r", ''))
+        if ($Mirror -and $Server) {
+            $commands += Get-BuildKitRegistryConfigCommands -Registry $Name -Mirror $Mirror -SkipVerify:$SkipVerify
+        }
+        else {
+            $commands += Get-BuildKitRegistryConfigCommands -Registry $Name -PlainHttp:(!$Https) -SkipVerify:$SkipVerify
+        }
+        foreach ($command in $commands) {
+            $result = Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute $command
+            $result.Output | Write-Log
+            if (!$result.Success) {
+                throw "The registry '$Name' could not be configured on the Linux control plane"
+            }
+        }
+    }
 }
 
 function Remove-Registry {
@@ -361,12 +499,20 @@ function Remove-Registry {
         $Name
     )
 
-    # Linux (cri-o)
-    $fileName = $Name -replace ':', ''
-    (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "sudo rm -rf /etc/containers/registries.conf.d/$fileName.conf").Output | Write-Log
+    if ((Get-ConfigLinuxContainerRuntime) -eq 'containerd') {
+        # Linux (containerd)
+        foreach ($command in (Get-ContainerdRegistryRemovalCommands -Registry $Name)) {
+            (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute $command).Output | Write-Log
+        }
+    }
+    else {
+        # Linux (cri-o)
+        $fileName = $Name -replace ':', ''
+        (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "sudo rm -rf /etc/containers/registries.conf.d/$fileName.conf").Output | Write-Log
 
-    (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'sudo systemctl daemon-reload').Output | Write-Log
-    (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'sudo systemctl restart crio').Output | Write-Log
+        (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'sudo systemctl daemon-reload').Output | Write-Log
+        (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'sudo systemctl restart crio').Output | Write-Log
+    }
 
     # Windows (containerd)
     $folderName = $Name -replace ':', ''
@@ -381,6 +527,9 @@ Remove-RegistryAuthToContainerdConfigToml,
 Connect-Docker,
 Connect-Buildah,
 Disconnect-Buildah,
+Connect-LinuxRegistry,
+Disconnect-LinuxRegistry,
+Get-RegistryAuthJson,
 Connect-Nerdctl,
 Disconnect-Nerdctl,
 Get-ConfiguredRegistryFromImageName,

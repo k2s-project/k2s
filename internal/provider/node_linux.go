@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText:  © 2025 The K2s Authors
+// SPDX-FileCopyrightText:  © 2026 The K2s Authors
 // SPDX-License-Identifier: Apache-2.0
 
 //go:build linux
@@ -17,10 +17,11 @@ import (
 
 type linuxNodeProvider struct {
 	installDir string
+	configDir  string
 }
 
 func newLinuxNodeProvider(cfg ProviderConfig) *linuxNodeProvider {
-	return &linuxNodeProvider{installDir: cfg.InstallDir}
+	return &linuxNodeProvider{installDir: cfg.InstallDir, configDir: cfg.ConfigDir}
 }
 
 // sshCmdToNode runs command on the target node (identified by user/ip) via SSH,
@@ -59,10 +60,6 @@ func normalizeArch(unameM string) string {
 	default:
 		return strings.TrimSpace(unameM)
 	}
-}
-
-func kubeadmJoinCommand(tokenCommand string) string {
-	return strings.TrimSpace(tokenCommand) + " --cri-socket unix:///run/crio/crio.sock"
 }
 
 // assertSupportedNodeArchitecture fails fast if the target node's architecture/distro
@@ -120,11 +117,13 @@ func (p *linuxNodeProvider) Add(cfg NodeAddConfig) error {
 	}
 
 	slog.Info("[Node] Adding node", "ip", cfg.IpAddress, "user", cfg.UserName, "package", cfg.NodePackagePath)
+	// the script reads the container runtime of the cluster from the setup in the config directory
 	cmd := exec.Command("bash", script,
 		"--ip-address", cfg.IpAddress,
 		"--user", cfg.UserName,
 		"--node-package", cfg.NodePackagePath,
 		"--install-dir", p.installDir,
+		"--config-dir", p.configDir,
 	)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

@@ -10,6 +10,7 @@ export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/command.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/containerd.sh"
 
 image_id=""
 image_name=""
@@ -50,6 +51,13 @@ else
   exit 1
 fi
 
+k2s_runtime_load || exit 1
+# Buildah removes from the image store of CRI-O; a containerd node does not use that store
+use_buildah=false
+if [[ "$(k2s_runtime_name)" != containerd ]] && command -v buildah >/dev/null 2>&1; then
+  use_buildah=true
+fi
+
 k2s_log INFO "Removing container image $ref"
 
 # If forced, remove any containers referencing the image first (crictl rmi does not support --force)
@@ -69,8 +77,43 @@ if [[ "$force" == true ]] && command -v crictl >/dev/null 2>&1; then
   done
 fi
 
+# On containerd a name is removed with nerdctl, which leaves the image its other names; crictl removes them all.
+if [[ "$(k2s_runtime_name)" == containerd && -z "$image_id" ]]; then
+  # The last name of an image goes with crictl, which removes the image: after nerdctl the image would
+  # stay on the node without a name. An image from an archive of Buildah can carry the localhost/ prefix.
+  name_candidates=("$ref")
+  if [[ "$ref" != localhost/* ]]; then
+    name_candidates+=("localhost/$ref")
+  fi
+  for candidate in "${name_candidates[@]}"; do
+    image_status="$(crictl inspecti "$candidate" 2>/dev/null || true)"
+    [[ -n "$image_status" ]] || continue
+    cri_image_id="$(echo "$image_status" | jq -r '.status.id // empty')"
+    name_count="$(echo "$image_status" | jq -r '.status.repoTags[]?' | grep -c . || true)"
+    if [[ -n "$cri_image_id" && "$name_count" -le 1 ]]; then
+      k2s_run crictl rmi "$cri_image_id"
+      exit 0
+    fi
+    break
+  done
+
+  nerdctl_args=()
+  if [[ "$force" == true ]]; then
+    nerdctl_args+=("--force")
+  fi
+  if k2s_containerd_nerdctl rmi "${nerdctl_args[@]}" "$ref" >/dev/null 2>&1; then
+    exit 0
+  fi
+  # an image from an archive of Buildah can carry the localhost/ prefix
+  if [[ "$ref" != localhost/* ]] && k2s_containerd_nerdctl rmi "${nerdctl_args[@]}" "localhost/$ref" >/dev/null 2>&1; then
+    exit 0
+  fi
+  k2s_run k2s_containerd_nerdctl rmi "${nerdctl_args[@]}" "$ref"
+  exit 0
+fi
+
 # Try buildah rmi first (untags specific tag without deleting the underlying image or other tags)
-if command -v buildah >/dev/null 2>&1; then
+if [[ "$use_buildah" == true ]]; then
   buildah_args=()
   if [[ "$force" == true ]]; then
     buildah_args+=("--force")
@@ -98,7 +141,7 @@ if [[ "$ref" != localhost/* ]]; then
 fi
 
 # If all failed, run buildah rmi or crictl rmi directly to surface output and exit code
-if command -v buildah >/dev/null 2>&1; then
+if [[ "$use_buildah" == true ]]; then
   if [[ "$ref" != localhost/* ]] && buildah inspect "localhost/$ref" >/dev/null 2>&1; then
     k2s_run buildah rmi "${buildah_args[@]}" "localhost/$ref"
   elif ! k2s_run buildah rmi "${buildah_args[@]}" "$ref"; then

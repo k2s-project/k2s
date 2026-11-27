@@ -69,6 +69,19 @@ function Remove-RegistryOnLinuxTarget {
         [string]$Registry
     )
 
+    if ((Get-ConfigLinuxContainerRuntime) -eq 'containerd') {
+        $commands = @(Get-ContainerdRegistryLogoutCommand -Registry $Registry) + @(Get-ContainerdRegistryRemovalCommands -Registry $Registry)
+        foreach ($command in $commands) {
+            if ($NodeInfo.Kind -eq 'ControlPlane') {
+                (Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute $command -NoLog -IgnoreErrors).Output | Write-Log
+            }
+            elseif ($NodeInfo.Kind -eq 'LinuxWorker') {
+                (Invoke-CmdOnVmViaSSHKey -CmdToExecute $command -IpAddress $NodeInfo.IpAddress -UserName $NodeInfo.Username -NoLog -IgnoreErrors).Output | Write-Log
+            }
+        }
+        return
+    }
+
     $fileName = $Registry -replace ':', ''
     $removeRegistryCmd = "sudo rm -rf /etc/containers/registries.conf.d/$fileName.conf"
     $logoutBuildahCmd = "sudo buildah logout --authfile /root/.config/containers/auth.json '$Registry'"
@@ -176,7 +189,7 @@ if ($nodeList.Count -eq 0) {
     Remove-RegistryAuthToContainerdConfigToml -RegistryName $RegistryName -authJson $authJson
 
     Disconnect-Nerdctl -registry $RegistryName
-    Disconnect-Buildah -registry $RegistryName
+    Disconnect-LinuxRegistry -registry $RegistryName
 
     Remove-Registry -Name $RegistryName
     Remove-RegistryFromSetupJson -Name $RegistryName

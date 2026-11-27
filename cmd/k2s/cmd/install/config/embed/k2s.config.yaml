@@ -18,6 +18,7 @@ nodes:
       memory: 8GB # default startup memory
       disk: 64GB # default
 windowsQCOW2Path: # native Linux only; prepared Windows worker QCOW2 image
+linuxRuntime: crio # default; container runtime of the Linux nodes: crio | containerd
 env:
   httpProxy: # default
   additionalHooksDir: # default

@@ -1,8 +1,46 @@
-# SPDX-FileCopyrightText: © 2024 The K2s Authors
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
 # SPDX-License-Identifier: Apache-2.0
 
 # Load the module to be tested
 Import-Module "$PSScriptRoot\config.module.psm1"
+
+Describe 'Get-ConfigLinuxContainerRuntime' -Tag 'unit', 'ci' {
+    It 'returns crio for a setup that predates the runtime selection' {
+        Mock Get-ConfigValue -ModuleName 'config.module' { return $null } -ParameterFilter { $Key -eq 'LinuxContainerRuntime' }
+
+        Get-ConfigLinuxContainerRuntime | Should -Be 'crio'
+    }
+
+    It 'returns the runtime stored in the setup config' {
+        Mock Get-ConfigValue -ModuleName 'config.module' { return 'containerd' } -ParameterFilter { $Key -eq 'LinuxContainerRuntime' }
+
+        Get-ConfigLinuxContainerRuntime | Should -Be 'containerd'
+    }
+
+    It 'fails for a stored value that is no supported runtime' {
+        Mock Get-ConfigValue -ModuleName 'config.module' { return 'docker' } -ParameterFilter { $Key -eq 'LinuxContainerRuntime' }
+
+        { Get-ConfigLinuxContainerRuntime } | Should -Throw "*Unsupported Linux container runtime 'docker'*"
+    }
+}
+
+Describe 'Set-ConfigLinuxContainerRuntime' -Tag 'unit', 'ci' {
+    It 'stores a supported runtime in the setup config' {
+        Mock Set-ConfigValue -ModuleName 'config.module' { }
+
+        Set-ConfigLinuxContainerRuntime -Value 'containerd'
+
+        Should -Invoke Set-ConfigValue -ModuleName 'config.module' -Times 1 -Exactly -ParameterFilter { $Key -eq 'LinuxContainerRuntime' -and $Value -eq 'containerd' }
+    }
+
+    It 'rejects an unsupported runtime' {
+        Mock Set-ConfigValue -ModuleName 'config.module' { }
+
+        { Set-ConfigLinuxContainerRuntime -Value 'docker' } | Should -Throw
+
+        Should -Invoke Set-ConfigValue -ModuleName 'config.module' -Times 0 -Exactly
+    }
+}
 
 Describe "Get-MinimalProvisioningBaseMemorySize" {
     It "should return 2GB " {

@@ -27,6 +27,7 @@ type Operation struct {
 	SkipStart            bool     `json:"skipStart"`
 	SkipPurge            bool     `json:"skipPurge"`
 	LinuxOnly            bool     `json:"linuxOnly"`
+	LinuxRuntime         string   `json:"linuxRuntime,omitempty"`
 	WorkerCPUCount       string   `json:"workerCPUCount"`
 	WorkerMemory         string   `json:"workerMemory"`
 	WorkerDiskSize       string   `json:"workerDiskSize"`

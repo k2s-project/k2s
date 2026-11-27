@@ -64,6 +64,21 @@ if ((Test-IsAddonEnabled -Addon ([pscustomobject] @{Name = 'gpu-node' })) -eq $t
     exit 1
 }
 
+# the GPU setup of this addon configures CRI-O on the Linux nodes
+$linuxRuntime = Get-ConfigLinuxContainerRuntime
+if ($linuxRuntime -ne 'crio') {
+    $errMsg = "Addon 'gpu-node' is available with the CRI-O runtime only; the Linux nodes of this cluster run '$linuxRuntime'."
+
+    if ($EncodeStructuredOutput -eq $true) {
+        $err = New-Error -Severity Warning -Code (Get-ErrCodeAddonEnableFailed) -Message $errMsg
+        Send-ToCli -MessageType $MessageType -Message @{Error = $err }
+        return
+    }
+
+    Write-Log $errMsg -Error
+    exit 1
+}
+
 # Optional node-targeted mode: target only explicitly listed nodes.
 if ($null -ne $Config -and $null -ne $Config.Node -and ![string]::IsNullOrWhiteSpace([string]$Config.Node)) {
     $Node = [string]$Config.Node

@@ -10,6 +10,7 @@ export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/command.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/containerd.sh"
 
 image_id=""
 image_name=""
@@ -62,6 +63,9 @@ fi
 
 mkdir -p "$(dirname "$tar_path")"
 
+k2s_runtime_load || exit 1
+linux_runtime="$(k2s_runtime_name)"
+
 archive_format="oci-archive"
 if [[ "$docker_archive" == true ]]; then
   archive_format="docker-archive"
@@ -70,8 +74,8 @@ fi
 resolved_id=""
 resolved_full_name=""
 
-# 1. Resolve via buildah (matching PowerShell's 'sudo buildah images' resolution)
-if command -v buildah >/dev/null 2>&1; then
+# 1. Resolve via buildah (matching PowerShell's 'sudo buildah images' resolution); Buildah lists the store of CRI-O
+if [[ "$linux_runtime" != containerd ]] && command -v buildah >/dev/null 2>&1; then
   if [[ -n "$image_id" ]]; then
     match="$(buildah images --json 2>/dev/null | jq -c --arg id "$image_id" '
       [.[] | select(.id | startswith($id))] |
@@ -110,6 +114,30 @@ if [[ -z "$resolved_id" ]] && command -v crictl >/dev/null 2>&1; then
   if [[ -n "$inspect_json" ]]; then
     resolved_id="$(echo "$inspect_json" | jq -r '.status.id // empty')"
     resolved_full_name="$(echo "$inspect_json" | jq -r '.status.repoTags[0] // empty')"
+    if [[ "$linux_runtime" == containerd && -n "$image_name" ]]; then
+      # An image of containerd can have several names, and the export writes the one it is addressed by:
+      # the requested name, then that name as containerd completes it, and only then a name that ends with it.
+      repo_tags="$(echo "$inspect_json" | jq -r '.status.repoTags[]?')"
+      name_found=false
+      for candidate in "$image_name" "$image_name:latest" "docker.io/library/$image_name" "docker.io/library/$image_name:latest" \
+        "docker.io/$image_name" "docker.io/$image_name:latest"; do
+        if grep -Fxq -- "$candidate" <<< "$repo_tags"; then
+          resolved_full_name="$candidate"
+          name_found=true
+          break
+        fi
+      done
+      if [[ "$name_found" == false ]]; then
+        while IFS= read -r repo_tag; do
+          case "$repo_tag" in
+            */"$image_name" | */"$image_name:latest")
+              resolved_full_name="$repo_tag"
+              break
+              ;;
+          esac
+        done <<< "$repo_tags"
+      fi
+    fi
   fi
 fi
 
@@ -126,7 +154,15 @@ fi
 
 k2s_log INFO "Exporting image $resolved_id as $archive_format to $tar_path ($resolved_full_name)"
 
-if command -v buildah >/dev/null 2>&1; then
+if [[ "$linux_runtime" == containerd ]]; then
+  # The export needs all content of the image; what the image lacks is fetched from its registry first.
+  if ! k2s_containerd_complete_image_content "$resolved_full_name"; then
+    k2s_log ERROR "The content of image $resolved_full_name is not complete on this node and could not be fetched from its registry"
+  fi
+  # containerd addresses an image by its name, and its archive serves both archive formats. Only the platform
+  # of the node is in the image store; without it the export looks for all platforms of the image.
+  k2s_run ctr -n "$K2S_CONTAINERD_NAMESPACE" images export --platform "linux/$(dpkg --print-architecture)" "$tar_path" "$resolved_full_name"
+elif command -v buildah >/dev/null 2>&1; then
   # Exact bash command executed by PowerShell over SSH:
   # sudo buildah push ${imageId} ${archiveFormat}:${remoteTarPath}:${imageFullName} 2>&1
   k2s_run buildah push "$resolved_id" "${archive_format}:${tar_path}:${resolved_full_name}"

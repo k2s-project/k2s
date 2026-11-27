@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText:  © 2024 The K2s Authors
+// SPDX-FileCopyrightText:  © 2026 The K2s Authors
 // SPDX-License-Identifier: Apache-2.0
 
 package buildonly
@@ -55,6 +55,7 @@ func bindFlags(cmd *cobra.Command) {
 	cmd.Flags().StringSlice(ic.NoProxyFlagName, []string{}, ic.NoProxyFlagUsage)
 	cmd.Flags().StringP(ic.ConfigFileFlagName, ic.ConfigFileFlagShorthand, "", ic.ConfigFileFlagUsage)
 	cmd.Flags().Bool(ic.WslFlagName, false, ic.WslFlagUsage)
+	cmd.Flags().String(ic.LinuxRuntimeFlagName, "", ic.LinuxRuntimeFlagUsage)
 	cmd.Flags().Bool(ic.AppendLogFlagName, false, ic.AppendLogFlagUsage)
 
 	cmd.Flags().SortFlags = false
@@ -111,6 +112,9 @@ func buildInstallCmd(c *ic.InstallConfig) (cmd string, err error) {
 	}
 	if c.Behavior.AppendLog {
 		cmd += " -AppendLogFile"
+	}
+	if c.LinuxRuntime != "" {
+		cmd += " -LinuxContainerRuntime " + c.LinuxRuntime
 	}
 	return cmd, nil
 }

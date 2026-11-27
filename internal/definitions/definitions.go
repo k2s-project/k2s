@@ -21,6 +21,14 @@ const (
 	SetupCorruptedKey              = "Corrupted"
 	LegacyClusterName              = "kubernetes"
 
+	// Container runtimes selectable for the Linux nodes of a cluster.
+	LinuxRuntimeContainerd = "containerd"
+	LinuxRuntimeCrio       = "crio"
+	// DefaultLinuxRuntime is used for new installations that do not select a runtime.
+	DefaultLinuxRuntime = LinuxRuntimeCrio
+	// LegacyLinuxRuntime is the runtime of installations whose setup config predates the runtime selection.
+	LegacyLinuxRuntime = LinuxRuntimeCrio
+
 	// SetupConfigDirEnvVar overrides the K2s setup config directory ('configDir.k2s')
 	// for child processes (e.g. the PowerShell upgrade scripts). When set, it takes
 	// precedence over the 'configDir.k2s' entry of the running package's cfg/config.json.

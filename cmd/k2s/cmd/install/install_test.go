@@ -64,4 +64,39 @@ var _ = Describe("install", func() {
 			})
 		})
 	})
+
+	Describe("linux-runtime flag", func() {
+		BeforeEach(func() {
+			DeferCleanup(func() {
+				flag := InstallCmd.Flags().Lookup(ic.LinuxRuntimeFlagName)
+				Expect(flag.Value.Set("")).To(Succeed())
+				flag.Changed = false
+			})
+		})
+
+		It("selects crio when the flag is not given", func() {
+			installConfig, err := ic.NewInstallConfigAccess().Load(kind, InstallCmd.Flags())
+
+			Expect(err).ToNot(HaveOccurred())
+			Expect(installConfig.LinuxRuntime).To(Equal("crio"))
+		})
+
+		It("selects containerd on request", func() {
+			Expect(InstallCmd.Flags().Set(ic.LinuxRuntimeFlagName, "containerd")).To(Succeed())
+
+			installConfig, err := ic.NewInstallConfigAccess().Load(kind, InstallCmd.Flags())
+
+			Expect(err).ToNot(HaveOccurred())
+			Expect(installConfig.LinuxRuntime).To(Equal("containerd"))
+		})
+
+		It("fails to load the install config for an unsupported runtime", func() {
+			Expect(InstallCmd.Flags().Set(ic.LinuxRuntimeFlagName, "foo")).To(Succeed())
+
+			installConfig, err := ic.NewInstallConfigAccess().Load(kind, InstallCmd.Flags())
+
+			Expect(installConfig).To(BeNil())
+			Expect(err).To(MatchError(ContainSubstring("invalid Linux container runtime 'foo'")))
+		})
+	})
 })

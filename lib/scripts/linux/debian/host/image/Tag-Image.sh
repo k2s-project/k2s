@@ -10,6 +10,7 @@ export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/command.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/containerd.sh"
 
 source_id=""
 source_name=""
@@ -55,8 +56,13 @@ if [[ -z "$target_name" ]]; then
   exit 1
 fi
 
+k2s_runtime_load || exit 1
+
 k2s_log INFO "Tagging container image $source_ref as $target_name"
-if command -v buildah >/dev/null 2>&1; then
+if [[ "$(k2s_runtime_name)" == containerd ]]; then
+  # the image store of containerd that the kubelet reads; Buildah works on the store of CRI-O
+  k2s_run k2s_containerd_nerdctl tag "$source_ref" "$target_name"
+elif command -v buildah >/dev/null 2>&1; then
   if [[ "$source_ref" != localhost/* ]] && ! buildah inspect "$source_ref" >/dev/null 2>&1 && buildah inspect "localhost/$source_ref" >/dev/null 2>&1; then
     source_ref="localhost/$source_ref"
   fi

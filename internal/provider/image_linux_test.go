@@ -183,6 +183,65 @@ func TestLinuxImageProvider_DelegatesToScripts(t *testing.T) {
 	}
 }
 
+func TestLinuxContainerRuntime_ReadsTheSetupOfTheCluster(t *testing.T) {
+	for name, test := range map[string]struct {
+		setup string
+		want  string
+	}{
+		"containerd cluster":      {setup: `{"LinuxContainerRuntime":"containerd"}`, want: definitions.LinuxRuntimeContainerd},
+		"CRI-O cluster":           {setup: `{"LinuxContainerRuntime":"crio"}`, want: definitions.LinuxRuntimeCrio},
+		"setup without a runtime": {setup: `{"SetupType":"k2s"}`, want: definitions.LinuxRuntimeCrio},
+		"no setup":                {want: definitions.LinuxRuntimeCrio},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configDir := t.TempDir()
+			if test.setup != "" {
+				if err := os.WriteFile(filepath.Join(configDir, definitions.K2sRuntimeConfigFileName), []byte(test.setup), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if got := linuxContainerRuntime(configDir); got != test.want {
+				t.Fatalf("linuxContainerRuntime() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestLinuxImageProvider_TellsTheScriptsTheRuntimeOfTheCluster(t *testing.T) {
+	p := &linuxImageProvider{installDir: t.TempDir(), configDir: t.TempDir()}
+	writeSetupWithLinuxRuntime(t, p.configDir, definitions.LinuxRuntimeContainerd)
+	record := filepath.Join(t.TempDir(), "runtime")
+	writeExecutable(t, p.scriptPath("Pull-Image.sh"), "#!/usr/bin/env bash\nprintf '%s' \"$K2S_LINUX_RUNTIME\" > '"+record+"'\n")
+
+	if err := p.Pull(ImagePullConfig{ImageName: "test"}); err != nil {
+		t.Fatalf("Pull() failed: %v", err)
+	}
+
+	got, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != definitions.LinuxRuntimeContainerd {
+		t.Fatalf("the script got the runtime %q, want %q", got, definitions.LinuxRuntimeContainerd)
+	}
+}
+
+func TestLinuxImageProvider_UsesBuildahOnlyOnTheImageStoreOfCrio(t *testing.T) {
+	stubs := t.TempDir()
+	writeExecutable(t, filepath.Join(stubs, "buildah"), "#!/bin/sh\n")
+	t.Setenv("PATH", stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	for runtime, want := range map[string]bool{definitions.LinuxRuntimeContainerd: false, definitions.LinuxRuntimeCrio: true} {
+		p := &linuxImageProvider{installDir: t.TempDir(), configDir: t.TempDir()}
+		writeSetupWithLinuxRuntime(t, p.configDir, runtime)
+
+		if got := p.usesBuildah(); got != want {
+			t.Fatalf("usesBuildah() on a %s cluster = %t, want %t", runtime, got, want)
+		}
+	}
+}
+
 func TestFlexibleSize(t *testing.T) {
 	tests := []struct {
 		name     string

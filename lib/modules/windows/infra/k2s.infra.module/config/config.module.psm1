@@ -467,6 +467,34 @@ function Set-ConfigWslFlag {
     Set-ConfigValue -Path $SetupJsonFile -Key 'WSL' -Value $Value
 }
 
+<#
+.SYNOPSIS
+    Returns the container runtime of the Linux nodes.
+.OUTPUTS
+    'containerd' or 'crio'
+.NOTES
+    Setups installed before the runtime became selectable have no such entry; they run CRI-O.
+    Another value fails: commands for the Linux nodes are built from the runtime.
+#>
+function Get-ConfigLinuxContainerRuntime {
+    $runtime = Get-ConfigValue -Path $SetupJsonFile -Key 'LinuxContainerRuntime'
+    if ([string]::IsNullOrWhiteSpace($runtime)) {
+        return 'crio'
+    }
+    if ($runtime -notin @('containerd', 'crio')) {
+        throw "Unsupported Linux container runtime '$runtime' in '$SetupJsonFile'"
+    }
+    return $runtime
+}
+
+function Set-ConfigLinuxContainerRuntime {
+    param (
+        [ValidateSet('containerd', 'crio')]
+        [string] $Value = $(throw 'Please provide the config value.')
+    )
+    Set-ConfigValue -Path $SetupJsonFile -Key 'LinuxContainerRuntime' -Value $Value
+}
+
 
 # Windows container image build is enabled or disabled. If enabled docker is installed.
 function Get-ConfigWinBuildEnabledFlag {
@@ -699,6 +727,8 @@ Get-SSHKeyFileName,
 Set-ConfigSetupType,
 Get-ConfigWslFlag,
 Set-ConfigWslFlag,
+Get-ConfigLinuxContainerRuntime,
+Set-ConfigLinuxContainerRuntime,
 Get-ConfigLinuxOnly,
 Set-ConfigLinuxOnly,
 Get-RootConfigk2s,

@@ -62,6 +62,7 @@ type InstallConfig struct {
 	Env              EnvConfig              `mapstructure:"env" json:"env" yaml:"env"`
 	Behavior         BehaviorConfig         `mapstructure:"installBehavior" json:"installBehavior" yaml:"installBehavior"`
 	LinuxOnly        bool                   `mapstructure:"linuxOnly" json:"linuxOnly" yaml:"linuxOnly"`
+	LinuxRuntime     string                 `mapstructure:"linuxRuntime" json:"linuxRuntime" yaml:"linuxRuntime"`
 	WindowsQCOW2Path string                 `mapstructure:"windowsQCOW2Path" json:"windowsQCOW2Path" yaml:"windowsQCOW2Path"`
 	KubeletOverrides KubeletOverridesConfig `mapstructure:"kubeletOverrides" json:"kubeletOverrides" yaml:"kubeletOverrides"`
 }
@@ -173,6 +174,9 @@ const (
 	LinuxOnlyFlagName  = "linux-only"
 	LinuxOnlyFlagUsage = "No Windows worker node will be set up"
 
+	LinuxRuntimeFlagName  = "linux-runtime"
+	LinuxRuntimeFlagUsage = "Container runtime of the Linux nodes: 'crio' (default) or 'containerd'"
+
 	AppendLogFlagName  = "append-log"
 	AppendLogFlagUsage = "Append logs to existing log file"
 
@@ -246,8 +250,12 @@ func (i *installConfigAccess) normalize(flags *pflag.FlagSet) (*InstallConfig, e
 	}
 
 	autoEnableDynamicMemory(config)
+	normalizeLinuxRuntime(config)
 
 	if err := validateResourceValues(config); err != nil {
+		return nil, err
+	}
+	if err := validateLinuxRuntime(config); err != nil {
 		return nil, err
 	}
 	if err := validateEnvValues(config); err != nil {
@@ -525,6 +533,8 @@ func overwriteConfigWithCliParam(iConfig *InstallConfig, vConfig *viper.Viper, f
 		iConfig.Behavior.AppendLog = vConfig.GetBool(flagName)
 	case LinuxOnlyFlagName:
 		iConfig.LinuxOnly = vConfig.GetBool(flagName)
+	case LinuxRuntimeFlagName:
+		iConfig.LinuxRuntime = vConfig.GetString(flagName)
 	case ControlPlaneCPUsFlagName:
 		(iConfig.getNodeByRolePanic(ControlPlaneRoleName)).Resources.Cpu = vConfig.GetString(flagName)
 	case ControlPlaneDiskSizeFlagName:

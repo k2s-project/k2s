@@ -17,7 +17,6 @@ readonly K2S_WORKER_NODE_MODULE_LOADED=1
 
 readonly K2S_NODE_REMOTE_DIR='/tmp/k2s-node'
 readonly K2S_NODE_KUBECONFIG='/etc/kubernetes/admin.conf'
-readonly K2S_NODE_CRI_SOCKET='unix:///run/crio/crio.sock'
 
 # Set by k2s_node_configure before any remote call.
 K2S_NODE_USER=''
@@ -114,22 +113,41 @@ k2s_node_copy_artifacts() {
   tar -C "$scripts_dir" -cf - . | k2s_node_ssh "tar -C $K2S_NODE_REMOTE_DIR/scripts -xf -" || return 1
 }
 
-# Installs buildah first (the image import needs it), then the Kubernetes packages. The scripts are the
-# node-extension scripts of cfg/nodeextension/debian13: they only install packages the node does not have.
+# Installs buildah first (the CRI-O image import needs it), then the Kubernetes packages. The scripts are
+# the node-extension scripts of cfg/nodeextension/debian13: they only install packages the node does not have.
+# A containerd cluster additionally gets the containerd runtime; it takes over the registry credential of
+# the Kubernetes packages, so it comes last.
 k2s_node_install_packages() {
   local registry_token="$1"
   k2s_log INFO "Installing buildah packages on $K2S_NODE_IP."
   k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-buildah-packages.sh $K2S_NODE_REMOTE_DIR/packages/debian13/buildah" || return 1
   k2s_log INFO "Installing Kubernetes packages on $K2S_NODE_IP."
   k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-k8s-packages.sh $K2S_NODE_REMOTE_DIR/packages/debian13/kubernetes '' '$registry_token' false" || return 1
+  if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    k2s_log INFO "Installing the containerd runtime on $K2S_NODE_IP."
+    k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-containerd-artifacts.sh $K2S_NODE_REMOTE_DIR/packages/debian13/containerd" || return 1
+  fi
 }
 
-# Imports every image archive into the container storage that CRI-O uses.
+# Makes the runtime of the cluster the only active one on the worker. The steps are those of this
+# host's runtime module, which is run on the worker for that.
+k2s_node_select_runtime() {
+  local runtime
+  runtime="$(k2s_runtime_name)"
+  k2s_log INFO "Selecting the container runtime '$runtime' on $K2S_NODE_IP."
+  {
+    printf 'set -euo pipefail\nk2s_log() { shift; printf "%%s\\n" "$*" >&2; }\nK2S_LINUX_RUNTIME=%q\n' "$runtime"
+    cat "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
+    printf 'k2s_runtime_select\n'
+  } | k2s_node_ssh 'sudo bash -s' || { k2s_log ERROR "Could not select the container runtime '$runtime' on $K2S_NODE_IP."; return 1; }
+}
+
+# Imports every image archive into the image store of the cluster's container runtime.
 k2s_node_import_images() {
   local archive count=0
   while IFS= read -r archive; do
     k2s_log INFO "Importing image $(basename "$archive")."
-    k2s_node_ssh "sudo buildah pull oci-archive:$archive" </dev/null >/dev/null || { k2s_log ERROR "Could not import $(basename "$archive") on $K2S_NODE_IP."; return 1; }
+    k2s_node_ssh "sudo $(k2s_runtime_image_import_command "$archive")" </dev/null >/dev/null || { k2s_log ERROR "Could not import $(basename "$archive") on $K2S_NODE_IP."; return 1; }
     count=$((count + 1))
   done < <(k2s_node_ssh "ls $K2S_NODE_REMOTE_DIR/images/*.tar")
   [[ $count -gt 0 ]] || { k2s_log ERROR "No image archives were found in the node package."; return 1; }
@@ -159,7 +177,7 @@ discovery:
     caCertHashes:
       - $quoted_hash
 nodeRegistration:
-  criSocket: $K2S_NODE_CRI_SOCKET
+  criSocket: $(k2s_runtime_cri_socket)
   kubeletExtraArgs:
     - name: node-ip
       value: $quoted_node_ip

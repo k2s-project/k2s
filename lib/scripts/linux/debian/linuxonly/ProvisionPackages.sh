@@ -63,6 +63,27 @@ case "$operation" in
       k2s_log INFO "Downloading buildah packages to $buildah_dir"
       bash "$node_extension_dir/download-buildah-packages.sh" "$buildah_dir" "$proxy"
     fi
+
+    if [[ "${K2S_LINUX_RUNTIME:-crio}" == containerd ]]; then
+      k2s_require_file "$node_extension_dir/download-containerd-artifacts.sh" || exit 1
+
+      containerd_dir="$target_dir/containerd"
+      for candidate in \
+        "$K2S_INSTALL_DIR/bin/linuxnode/packages/debian13/containerd" \
+        "$K2S_INSTALL_DIR/packages/debian13/containerd" \
+        "$K2S_INSTALL_DIR/packages/containerd"; do
+        if [[ -f "$candidate/SHA256SUMS" ]]; then
+          k2s_log INFO "Detected offline containerd artifacts at '$candidate'."
+          mkdir -p "$containerd_dir"
+          cp "$candidate"/* "$containerd_dir/"
+          break
+        fi
+      done
+
+      # verifies the artifacts that are already there and fetches only the missing ones
+      k2s_log INFO "Providing containerd artifacts in $containerd_dir"
+      bash "$node_extension_dir/download-containerd-artifacts.sh" "$containerd_dir" "$proxy"
+    fi
     ;;
   install)
     [[ $# -ge 1 ]] || { usage; exit 2; }
@@ -94,6 +115,14 @@ case "$operation" in
     else
       k2s_log ERROR "Buildah deb packages not found in $buildah_dir"
       exit 1
+    fi
+
+    if [[ "${K2S_LINUX_RUNTIME:-crio}" == containerd ]]; then
+      k2s_require_file "$node_extension_dir/install-containerd-artifacts.sh" || exit 1
+
+      # after the Kubernetes packages: the script takes over their registry credential and pause image
+      k2s_log INFO "Installing containerd artifacts from $target_dir/containerd"
+      bash "$node_extension_dir/install-containerd-artifacts.sh" "$target_dir/containerd" "${2:-}" "${5:-}"
     fi
     ;;
   *)

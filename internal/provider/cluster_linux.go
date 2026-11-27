@@ -47,6 +47,7 @@ func (p *linuxClusterProvider) Install(cfg ClusterInstallConfig) error {
 		NoProxy:              cfg.NoProxy,
 		SkipStart:            cfg.SkipStart,
 		LinuxOnly:            cfg.LinuxOnly,
+		LinuxRuntime:         cfg.LinuxRuntime,
 		WorkerCPUCount:       cfg.WorkerCPUCount,
 		WorkerMemory:         cfg.WorkerMemory,
 		WorkerDiskSize:       cfg.WorkerDiskSize,

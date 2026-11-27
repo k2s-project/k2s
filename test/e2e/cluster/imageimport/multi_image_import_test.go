@@ -76,6 +76,13 @@ type buildahImage struct {
 	Names []string `json:"names"`
 }
 
+type crictlImageList struct {
+	Images []struct {
+		ID       string   `json:"id"`
+		RepoTags []string `json:"repoTags"`
+	} `json:"images"`
+}
+
 type storageLayer struct {
 	ID         string `json:"id"`
 	Parent     string `json:"parent"`
@@ -128,7 +135,7 @@ func newLayer(files map[string][]byte, compressed bool) archiveLayer {
 	return layer
 }
 
-// newImage creates an image config; configDiffIDs overrides the layer diff IDs to create an entry Buildah must reject.
+// newImage creates an image config; configDiffIDs overrides the layer diff IDs to create an entry that cannot be imported.
 func newImage(tag, runID string, layers []archiveLayer, configDiffIDs []string) *archiveImage {
 	diffIDs := configDiffIDs
 	if diffIDs == nil {
@@ -249,10 +256,21 @@ func mustExecOnControlPlane(command string) string {
 
 // listControlPlaneImages returns the sorted image names per full image ID (without 'sha256:' prefix).
 func listControlPlaneImages() map[string][]string {
+	result := map[string][]string{}
+	if controlPlaneUsesContainerd() {
+		var list crictlImageList
+		Expect(json.Unmarshal([]byte(mustExecOnControlPlane("sudo crictl images -o json")), &list)).To(Succeed())
+		for _, image := range list.Images {
+			names := append([]string{}, image.RepoTags...)
+			sort.Strings(names)
+			result[strings.TrimPrefix(image.ID, "sha256:")] = names
+		}
+		return result
+	}
+
 	var images []buildahImage
 	Expect(json.Unmarshal([]byte(mustExecOnControlPlane("sudo buildah images --json --no-trunc")), &images)).To(Succeed())
 
-	result := map[string][]string{}
 	for _, image := range images {
 		names := append([]string{}, image.Names...)
 		sort.Strings(names)
@@ -302,7 +320,7 @@ var _ = Describe("k2s image import of multi-image Docker archives", Label("image
 
 		gamma = newImage(repository+"/gamma:v1", runID, []archiveLayer{newLayer(map[string][]byte{"k2s-e2e/gamma.bin": randomBytes(1024)}, false)}, nil)
 		brokenLayer := newLayer(map[string][]byte{"k2s-e2e/broken.bin": randomBytes(1024)}, false)
-		// the config declares two layers while the manifest entry references one, so Buildah rejects this entry
+		// the config declares two layers while the manifest entry references one, so this image cannot be imported
 		broken = newImage(repository+"/broken:v1", runID, []archiveLayer{brokenLayer}, []string{brokenLayer.diffID, "sha256:" + sha256Hex(randomBytes(32))})
 
 		delta = newImage(repository+"/delta:v1", runID, []archiveLayer{newLayer(map[string][]byte{"k2s-e2e/delta.bin": randomBytes(1024)}, true)}, nil)
@@ -341,7 +359,11 @@ var _ = Describe("k2s image import of multi-image Docker archives", Label("image
 				GinkgoWriter.Printf("keeping image %s, it has names outside of %s: %v\n", id, repository, names)
 				continue
 			}
-			output, err := execOnControlPlane("sudo buildah rmi " + id)
+			removeCommand := "sudo buildah rmi " + id
+			if controlPlaneUsesContainerd() {
+				removeCommand = "sudo crictl rmi sha256:" + id
+			}
+			output, err := execOnControlPlane(removeCommand)
 			GinkgoWriter.Printf("cleanup of image %s: err=%v output=%s\n", id, err, output)
 		}
 	})
@@ -356,11 +378,15 @@ var _ = Describe("k2s image import of multi-image Docker archives", Label("image
 		expectImageTaggedOnce(images, beta)
 
 		for _, image := range []*archiveImage{alpha, beta} {
-			Expect(mustExecOnControlPlane("sudo crictl inspecti -o json "+image.tag)).To(ContainSubstring(image.id()), "CRI-O must see %s", image.tag)
+			Expect(mustExecOnControlPlane("sudo crictl inspecti -o json "+image.tag)).To(ContainSubstring(image.id()), "the container runtime must see %s", image.tag)
 		}
 	})
 
 	It("stores the layer shared by both images only once", func() {
+		if controlPlaneUsesContainerd() {
+			Skip("the check reads the layer records of the CRI-O image store; containerd addresses a layer by its digest")
+		}
+
 		storageInfo := strings.Fields(mustExecOnControlPlane("sudo buildah info --format '{{.store.GraphRoot}} {{.store.GraphDriverName}}'"))
 		Expect(storageInfo).To(HaveLen(2))
 		graphRoot, driver := storageInfo[0], storageInfo[1]
@@ -395,13 +421,16 @@ var _ = Describe("k2s image import of multi-image Docker archives", Label("image
 		}
 	})
 
-	It("fails when an archive entry cannot be imported but keeps the other entries", func(ctx context.Context) {
+	It("fails when an archive entry cannot be imported", func(ctx context.Context) {
 		createdImageIDs = append(createdImageIDs, gamma.id(), broken.id())
 
 		suite.K2sCli().ExpectedExitCode(cli.ExitCodeFailure).Exec(ctx, "image", "import", "-t", failingArchivePath, "--docker-archive", "-o")
 
 		images := listControlPlaneImages()
-		expectImageTaggedOnce(images, gamma)
+		if !controlPlaneUsesContainerd() {
+			// Buildah imports entry by entry, so the other entries are kept; containerd imports an archive as a whole
+			expectImageTaggedOnce(images, gamma)
+		}
 		Expect(images).ToNot(HaveKey(broken.id()))
 		for _, names := range images {
 			Expect(names).ToNot(ContainElement(broken.tag))
@@ -427,3 +456,8 @@ var _ = Describe("k2s image import of multi-image Docker archives", Label("image
 		}
 	})
 })
+
+// controlPlaneUsesContainerd tells which image store the imports go to: the one of containerd or the one of CRI-O.
+func controlPlaneUsesContainerd() bool {
+	return suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxContainerRuntime() == definitions.LinuxRuntimeContainerd
+}

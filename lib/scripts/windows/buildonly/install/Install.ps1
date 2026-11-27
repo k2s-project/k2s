@@ -31,6 +31,9 @@ Param(
     [switch] $WSL = $false,
     [parameter(Mandatory = $false, HelpMessage = 'Append to log file (do not start from scratch)')]
     [switch] $AppendLogFile = $false,
+    [parameter(Mandatory = $false, HelpMessage = 'Container runtime of the Linux nodes')]
+    [ValidateSet('containerd', 'crio')]
+    [string] $LinuxContainerRuntime = 'crio',
     [parameter(Mandatory = $true, HelpMessage = 'Internal normalized effective install configuration path')]
     [string] $EffectiveInstallConfigPath
 )
@@ -100,6 +103,7 @@ $controlPlaneNodeParams = @{
     CheckOnly = $false
     ShowLogs = $ShowLogs
     WSL = $WSL
+    LinuxContainerRuntime = $LinuxContainerRuntime
     EffectiveInstallConfigPath = $EffectiveInstallConfigPath
 }
 & "$PSScriptRoot\..\..\..\control-plane\Install.ps1" @controlPlaneNodeParams

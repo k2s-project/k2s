@@ -187,6 +187,7 @@ func newImportFixture(t *testing.T) *importFixture {
 		"lib/modules/linux/common/logging.sh",
 		"lib/modules/linux/infra/ssh.sh",
 		"lib/modules/linux/cluster/addon-oci.sh",
+		"lib/modules/linux/node/runtime.sh",
 	)
 	writeExecutable(t, filepath.Join(installDir, "lib/scripts/linux/debian/host/image/Import-Image.sh"),
 		"#!/bin/sh\ncontent=$(cat \"$2\")\nprintf '%s=%s\\n' \"$(basename \"$2\")\" \"$content\" >> \"$K2S_TEST_RECORD_DIR/imported-images\"\n[ \"$content\" != broken ]\n")
@@ -914,6 +915,32 @@ func TestImport_WorkerFallsBackToDockerArchiveAndCleansUp(t *testing.T) {
 	commands := fixture.recorded(t, "commands")
 	if len(commands) != 3 || !strings.Contains(commands[0], "oci-archive:") || !strings.Contains(commands[1], "docker-archive:") || !strings.HasPrefix(commands[2], "sudo rm -f /var/tmp/k2s-image-import-") {
 		t.Fatalf("commands = %q", commands)
+	}
+}
+
+func TestImport_LoadsImagesIntoContainerdOnAWorkerOfAContainerdCluster(t *testing.T) {
+	fixture := newImportFixture(t)
+	writeSetupWithLinuxRuntime(t, fixture.provider.configDir, "containerd")
+	writeClusterDescriptor(t, fixture, linuxWorkerDescriptor)
+	artifact := writeArtifact(t, testAddon{name: "metrics", implementation: "metrics", layers: []testLayer{
+		{mediaType: linuxImagesMediaType, content: tarOf(t, tarEntry{"./one_v1.tar", "image-one"})}}})
+
+	if err := fixture.provider.Import(AddonImportConfig{ArtifactFile: artifact, Nodes: "worker-1", SshPrivateKeyPath: "/keys/id_rsa"}); err != nil {
+		t.Fatal(err)
+	}
+
+	copied, commands := fixture.recorded(t, "copied"), fixture.recorded(t, "commands")
+	if len(copied) != 1 || len(commands) != 2 {
+		t.Fatalf("copied = %q, commands = %q", copied, commands)
+	}
+	remote, _, _ := strings.Cut(copied[0], "=")
+	// one import for every archive format, into the image store of containerd that the kubelet reads; containerd
+	// does not write the unpacked files to the disk by itself, so the command ends with a sync
+	if want := "sudo ctr -n k8s.io images import " + remote + " && sync 2>&1"; commands[0] != want {
+		t.Fatalf("commands[0] = %q, want %q", commands[0], want)
+	}
+	if want := "sudo rm -f " + remote; commands[1] != want {
+		t.Fatalf("commands[1] = %q, want %q", commands[1], want)
 	}
 }
 

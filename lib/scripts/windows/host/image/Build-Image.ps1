@@ -427,19 +427,27 @@ if ($Windows) {
     New-WindowsImage -InputFolder $InputFolder -Dockerfile 'Dockerfile.ForBuild.tmp' -ImageName $ImageName -ImageTag $ImageTag -NoCacheFlag $NoCacheFlag -BuildArgsString $buildArgsString
 }
 else {
-    Write-Log 'Building container image using Buildah inside control plane VM' -Console
+    $linuxRuntime = Get-ConfigLinuxContainerRuntime
+    $buildTool = if ($linuxRuntime -eq 'containerd') { 'nerdctl build' } else { 'buildah bud' }
+    Write-Log "Building container image using '$buildTool' inside control plane VM" -Console
     Write-Log "with gitconfig and npmrc: $GitConfigWithSecretsArg $NpmSecretsArg"
     $buildContextFolder = $(Split-Path -Leaf $InputFolder)
-    $buildahBudCommand = "cd ~/tmp/docker-build; sudo buildah bud -f Dockerfile.ForBuild.tmp --force-rm --no-cache $GitConfigWithSecretsArg $NpmSecretsArg -t ${ImageName}:$ImageTag $buildContextFolder $RemoveColorSequences 2>&1"
+    $buildCommand = Get-LinuxContainerRuntimeImageBuildCommand -Runtime $linuxRuntime -Image "${ImageName}:$ImageTag" -Dockerfile 'Dockerfile.ForBuild.tmp' -Context $buildContextFolder -BuildArguments $buildArgsString -SecretArguments "$GitConfigWithSecretsArg $NpmSecretsArg" -Proxy "http://$(Get-ConfiguredKubeSwitchIP):8181"
+    $linuxBuildCommand = "cd ~/tmp/docker-build; $buildCommand $RemoveColorSequences 2>&1"
     if ($buildArgsString -ne '') {
-        $buildahBudCommand = "cd ~/tmp/docker-build; sudo buildah bud $buildArgsString -f Dockerfile.ForBuild.tmp --force-rm --no-cache $GitConfigWithSecretsArg $NpmSecretsArg -t ${ImageName}:$ImageTag $buildContextFolder $RemoveColorSequences 2>&1"
-        Write-Log $buildahBudCommand
+        Write-Log $linuxBuildCommand
     }
-    (Invoke-CmdOnControlPlaneViaSSHKey "$buildahBudCommand").Output | Write-Log
-    if ($LASTEXITCODE -ne 0) { throw "error while creating image with 'buildah bud' in linux VM. Error code returned was $LastExitCode" }
+    (Invoke-CmdOnControlPlaneViaSSHKey "$linuxBuildCommand").Output | Write-Log
+    if ($LASTEXITCODE -ne 0) { throw "error while creating image with '$buildTool' in linux VM. Error code returned was $LastExitCode" }
+
+    $syncCommand = Get-LinuxContainerRuntimeImageStoreSyncCommand -Runtime $linuxRuntime
+    if ($syncCommand -ne '') {
+        # a power loss shall not damage the image that was just built
+        (Invoke-CmdOnControlPlaneViaSSHKey $syncCommand -IgnoreErrors).Output | Write-Log
+    }
 
     Write-Log ''
-    (Invoke-CmdOnControlPlaneViaSSHKey "sudo buildah images | grep ${ImageName}").Output | Write-Log
+    (Invoke-CmdOnControlPlaneViaSSHKey "$(Get-LinuxContainerRuntimeImageListCommand -Runtime $linuxRuntime) | grep ${ImageName}").Output | Write-Log
 }
 
 # Cleanup on host
@@ -476,7 +484,8 @@ if ($Push) {
         $success = $?
     }
     else {
-        $success = (Invoke-CmdOnControlPlaneViaSSHKey "sudo buildah push ${ImageName}:$ImageTag 2>&1").Success
+        $pushProxyPrefix = Get-LinuxContainerRuntimeProxyEnvironmentPrefix -Reference $ImageName
+        $success = (Invoke-CmdOnControlPlaneViaSSHKey (Get-LinuxContainerRuntimeImagePushCommand -Image "${ImageName}:$ImageTag" -EnvironmentPrefix $pushProxyPrefix)).Success
     }
 
     if (!$success) {

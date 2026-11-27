@@ -26,7 +26,7 @@ The *k2s* CLI is compiled as a native *Linux* binary and uses *Go* APIs directly
 | Component | Location |
 |-----------|----------|
 | Control plane (kubelet, kube-apiserver, etcd, …) | Linux host |
-| Linux container runtime (CRI-O / containerd) | Linux host |
+| Linux container runtime (CRI-O by default, containerd on request) | Linux host |
 | Windows worker (optional) | Windows VM via KVM |
 | CLI | `k2s` (Linux binary) |
 

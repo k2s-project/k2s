@@ -94,6 +94,9 @@ func (p *windowsClusterProvider) Install(cfg ClusterInstallConfig) error {
 	if cfg.AppendLog {
 		cmd += " -AppendLogFile"
 	}
+	if cfg.LinuxRuntime != "" {
+		cmd += " -LinuxContainerRuntime " + cfg.LinuxRuntime
+	}
 	cmd += " -EffectiveInstallConfigPath " + utils.EscapeWithSingleQuotes(snapshot.Path())
 
 	if err := powershell.ExecutePs(cmd, cfg.StdWriter); err != nil {

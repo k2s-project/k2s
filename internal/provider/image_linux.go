@@ -30,6 +30,8 @@ import (
 const (
 	winVMIP = "172.19.1.101"
 	sshUser = "remote"
+	// linuxRuntimeEnvVar tells a script the container runtime of the cluster, see lib/modules/linux/node/runtime.sh.
+	linuxRuntimeEnvVar = "K2S_LINUX_RUNTIME"
 )
 
 type linuxImageProvider struct {
@@ -49,9 +51,35 @@ func newLinuxImageProvider(cfg ProviderConfig) *linuxImageProvider {
 func (p *linuxImageProvider) runScript(script string, showOutput bool, args ...string) error {
 	return bash.NewScript(script).
 		WithArgs(args...).
+		WithEnv(linuxRuntimeEnvVar, linuxContainerRuntime(p.configDir)).
 		WithShowLogs(showOutput).
 		WithStdWriter(p.stdWriter).
 		Exec()
+}
+
+// linuxContainerRuntime returns the container runtime of the Linux nodes from the setup of the cluster.
+// A setup without a recorded runtime predates the runtime selection and runs CRI-O.
+func linuxContainerRuntime(configDir string) string {
+	if configDir == "" {
+		configDir = host.K2sConfigDir()
+	}
+	cfgMap, err := kJson.FromFile[map[string]any](filepath.Join(configDir, definitions.K2sRuntimeConfigFileName))
+	if err == nil {
+		if runtime, ok := (*cfgMap)["LinuxContainerRuntime"].(string); ok && runtime != "" {
+			return runtime
+		}
+	}
+	return definitions.LegacyLinuxRuntime
+}
+
+// usesBuildah reports whether Buildah works on the image store of this node. That is the store of
+// CRI-O; a containerd node can carry Buildah as well, but does not use that store.
+func (p *linuxImageProvider) usesBuildah() bool {
+	if linuxContainerRuntime(p.configDir) == definitions.LinuxRuntimeContainerd {
+		return false
+	}
+	_, err := exec.LookPath("buildah")
+	return err == nil
 }
 
 func (p *linuxImageProvider) scriptPath(script string) string {
@@ -85,8 +113,8 @@ func (p *linuxImageProvider) List(cfg ImageListConfig) (*ImageListResult, error)
 	slog.Debug("[Image] Listing images (Linux)")
 	result := &ImageListResult{}
 
-	// List images on the local Linux node via buildah or crictl
-	linuxImages, err := listLinuxImages()
+	// List images on the local Linux node via crictl, and via buildah on a CRI-O node
+	linuxImages, err := listLinuxImages(p.usesBuildah())
 	if err != nil {
 		slog.Warn("[Image] Could not list Linux node images", "error", err)
 	} else {
@@ -166,7 +194,7 @@ func (p *linuxImageProvider) Remove(cfg ImageRemoveConfig) error {
 		return p.runScript(script, cfg.ShowOutput, args...)
 	}
 
-	if _, err := exec.LookPath("buildah"); err == nil {
+	if p.usesBuildah() {
 		args := []string{"rmi"}
 		if cfg.Force {
 			args = append(args, "--force")
@@ -464,7 +492,7 @@ func (p *linuxImageProvider) Clean(cfg ImageCleanConfig) error {
 		return p.runScript(script, cfg.ShowOutput)
 	}
 
-	if _, err := exec.LookPath("buildah"); err == nil {
+	if p.usesBuildah() {
 		buildahImages, err := listBuildahImages()
 		if err == nil {
 			cleaned := make(map[string]bool)
@@ -626,7 +654,9 @@ func (p *linuxImageProvider) isLinuxOnly() bool {
 
 // ---------- helpers ----------
 
-func listLinuxImages() ([]ContainerImage, error) {
+// listLinuxImages lists the images of the local node: with crictl the images of its container runtime,
+// and with Buildah, if it works on the image store of the node, also the images that it built.
+func listLinuxImages(withBuildah bool) ([]ContainerImage, error) {
 	var combined []ContainerImage
 	seen := make(map[string]bool)
 
@@ -650,7 +680,7 @@ func listLinuxImages() ([]ContainerImage, error) {
 	}
 
 	var buildahErr, crictlErr error
-	if _, err := exec.LookPath("buildah"); err == nil {
+	if withBuildah {
 		bImages, err := listBuildahImages()
 		if err == nil {
 			addImages(bImages)

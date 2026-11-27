@@ -236,6 +236,32 @@ var _ = Describe("config pkg", func() {
 				Expect(config.ClusterConfig().Name()).To(Equal(inputConfig["ClusterName"]))
 				Expect(config.ControlPlaneConfig().Hostname()).To(Equal(inputConfig["ControlPlaneNodeHostname"]))
 			})
+
+			It("returns the legacy Linux container runtime, since the entry is missing", func() {
+				config, err := config.ReadRuntimeConfig(dir)
+
+				Expect(err).ToNot(HaveOccurred())
+				Expect(config.InstallConfig().LinuxContainerRuntime()).To(Equal(definitions.LegacyLinuxRuntime))
+			})
+		})
+
+		When("config file has a Linux container runtime entry", func() {
+			var dir string
+
+			BeforeEach(func() {
+				dir = GinkgoT().TempDir()
+
+				blob, err := json.Marshal(map[string]any{"SetupType": "test-name", "LinuxContainerRuntime": "containerd"})
+				Expect(err).ToNot(HaveOccurred())
+				Expect(os.WriteFile(filepath.Join(dir, definitions.K2sRuntimeConfigFileName), blob, os.ModePerm)).To(Succeed())
+			})
+
+			It("returns the configured runtime", func() {
+				config, err := config.ReadRuntimeConfig(dir)
+
+				Expect(err).ToNot(HaveOccurred())
+				Expect(config.InstallConfig().LinuxContainerRuntime()).To(Equal("containerd"))
+			})
 		})
 
 		When("config file has entry 'Corrupted' (errors during installation)", func() {

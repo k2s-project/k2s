@@ -10,6 +10,7 @@ export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/command.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -23,13 +24,16 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+k2s_runtime_load || exit 1
+
 k2s_log INFO "Cleaning non-Kubernetes container images"
 
 failed=0
 cleaned_any=false
 
-# Clean non-Kubernetes images from buildah if available
-if command -v buildah >/dev/null 2>&1; then
+# Clean non-Kubernetes images from buildah if available; Buildah lists the image store of CRI-O,
+# which a containerd node does not use
+if [[ "$(k2s_runtime_name)" != containerd ]] && command -v buildah >/dev/null 2>&1; then
   buildah_json="$(buildah images --json 2>/dev/null || true)"
   if [[ -n "$buildah_json" && "$buildah_json" != "[]" && "$buildah_json" != "null" ]]; then
     buildah_non_k8s_ids=$(echo "$buildah_json" | jq -r '

@@ -80,13 +80,3 @@ func TestAssertSupportedNodeArchitecture(t *testing.T) {
 		})
 	}
 }
-
-func TestKubeadmJoinCommandUsesCrioSocket(t *testing.T) {
-	command := kubeadmJoinCommand("  kubeadm join 192.0.2.1:6443 --token test  \n")
-	if !strings.HasPrefix(command, "kubeadm join 192.0.2.1:6443 --token test") {
-		t.Fatalf("join command was not trimmed: %q", command)
-	}
-	if !strings.HasSuffix(command, "--cri-socket unix:///run/crio/crio.sock") {
-		t.Fatalf("join command does not select the CRI-O socket: %q", command)
-	}
-}

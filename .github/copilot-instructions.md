@@ -30,6 +30,7 @@ K2s is a dual-platform Kubernetes distribution supporting both Windows and Linux
 
 - **Windows host (default)**: bundles a Linux control-plane VM (Hyper-V or WSL 2, CRI-O) plus a Windows worker on the host (containerd). Setup variants: `k2s` (mixed OS), `--linux-only`, `--wsl`, and `buildonly`.
 - **Linux host (experimental, Debian 13)**: runs the control plane natively (CRI-O) and optionally provisions a Windows worker VM via libvirt/KVM. The Linux provider registry prints an `[EXPERIMENTAL]` warning on every invocation — keep it until the feature is promoted.
+- **Linux container runtime**: all Linux nodes of a cluster run CRI-O by default; `k2s install --linux-runtime containerd` selects containerd, which is planned to become the default. Never hard-code a runtime: on the Windows host use `Get-ConfigLinuxContainerRuntime` and the command builders in `lib/modules/windows/node/k2s.node.module/linuxnode/runtime/container-runtime.module.psm1`, in Bash `lib/modules/linux/node/runtime.sh` and `containerd.sh`, in Go `InstallConfig().LinuxContainerRuntime()` (see "Linux Container Runtime" in `docs/dev-guide/architecture.md`).
 
 The repository delivers:
 - The `k2s` CLI (Go, Cobra) — the single user-facing entry point. Built as `k2s.exe` (Windows) and `k2s` (Linux) from the same sources via build tags.

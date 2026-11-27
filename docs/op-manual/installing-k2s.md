@@ -83,10 +83,13 @@ To inspect the different install options, run:
     *K2s* will start automatically after the installation has finished.
 
 !!! note "Control-plane base-image preparation"
-    When `k2s install` prepares a new control-plane base image, Buildah is installed
+    When `k2s install` prepares a new control-plane base image, it installs both
+    Linux container runtimes, *containerd* and *CRI-O*, and loads the system
+    images into the image store of each. The installation then enables the
+    runtime selected with `--linux-runtime` (default `crio`). Buildah is installed
     separately from the Kubernetes packages. Registry configuration is restored
     after the Buildah packages are installed. Preparation stops on failed registry
-    updates, CRI-O restart/readiness checks, or required image pulls instead of
+    updates, container runtime restart/readiness checks, or required image pulls instead of
     producing an unusable base image. CRI-O restart failures include service status
     and recent journal output in `k2s.log`.
 
@@ -243,7 +246,8 @@ To build and test containers without a *K8s* cluster, run:
 
 The native Linux-host implementation supports **Debian 13**. The Kubernetes
 control plane runs directly on the host and uses **CRI-O** as its container
-runtime. By default, K2s also provisions one K2s-managed Windows worker with
+runtime (`--linux-runtime containerd` selects **containerd** instead, see
+[Container Runtime of the Linux Nodes](#container-runtime-of-the-linux-nodes)). By default, K2s also provisions one K2s-managed Windows worker with
 libvirt/KVM. Use `--linux-only` to install the native control plane without a
 Windows worker.
 
@@ -270,8 +274,12 @@ implementation. The sibling `Start.sh`, `Stop.sh`, `Status.sh`, and
 `lib/scripts/linux/debian/host/` scripts delegate to these entry points; they
 do not maintain a separate native Linux implementation.
 
-The installer downloads the version-pinned Kubernetes and CRI-O Debian
-packages, then starts a local `httpproxy` service on `127.0.0.1:8181`. The
+The installer downloads the version-pinned Kubernetes, CRI-O and Buildah Debian
+packages and, for *containerd*, the version-pinned and checksum-verified
+releases of containerd, runc, nerdctl and BuildKit. An installation with
+*containerd* stops on a host that already has a containerd that K2s did not
+install, for example the one of Docker. The installer then starts a local
+`httpproxy` service on `127.0.0.1:8181`. The
 service forwards external traffic through `--proxy` when supplied. The given
 `--no-proxy` values are merged with K2s internal addresses and applied only to
 K2s services; the installer does not change global proxy environment settings.
@@ -352,6 +360,32 @@ To install the cluster without automatically starting it (useful for pre-provisi
 ```
 
 Start the cluster later with `k2s start`.
+
+### Container Runtime of the Linux Nodes
+
+The Linux nodes of the cluster (the control plane and Linux worker nodes) run *CRI-O* by default. To install a cluster whose Linux nodes run *containerd*, the container runtime that the *Windows* nodes use as well, select it at installation:
+
+```console
+<repo>\k2s.exe install --linux-runtime containerd
+```
+
+or in the install config file:
+
+```yaml
+linuxRuntime: containerd
+```
+
+The runtime applies to all Linux nodes of the cluster and cannot be changed after installation. The option is available for all installation variants, including `k2s install buildonly` and the [Linux Host](#experimental-linux-host). On a *Windows* host, installing with either runtime works offline: the control-plane base image contains both. A base image that an earlier *K2s* version built has no *containerd*; build a new one with `--force-online-installation`.
+
+With *containerd*, `k2s image build` builds Linux images with *nerdctl* and *BuildKit* instead of *Buildah*. An image that is built or tagged with a name without a registry gets the registry `docker.io` (for example `docker.io/library/myimage:1`), as on the *Windows* nodes; with *CRI-O* it gets `localhost` (`localhost/myimage:1`). Use image names with a registry in your workloads to be independent of this.
+
+!!! warning "Not yet available with *containerd*"
+    *containerd* is planned to become the default runtime of the Linux nodes. Until then, a cluster installed with `--linux-runtime containerd` has these limits:
+
+    - A Linux machine that already has a containerd that *K2s* did not install, for example as part of Docker, cannot become a node: the installation on a Linux host and `k2s node add` stop before they change the machine.
+    - `k2s node add --node-package` is not supported, because node packages do not contain *containerd*; Linux nodes are added online.
+    - The `gpu-node` addon and the GPU setup of Linux worker nodes are not available; a node with a GPU is added without GPU support.
+    - Delta packages do not update such a cluster.
 
 ### Using Locally-Built Kubernetes Binaries
 

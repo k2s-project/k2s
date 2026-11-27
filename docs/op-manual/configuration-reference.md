@@ -22,6 +22,7 @@ nodes:
       cpu: 6                  # Virtual CPUs for the Linux VM (default: 6)
       memory: 6GB             # RAM for the Linux VM (minimum: 2GB, default: 6GB)
       disk: 50GB              # Disk for the Linux VM (minimum: 10GB, default: 50GB)
+linuxRuntime: crio            # Container runtime of the Linux nodes: crio (default) or containerd
 env:
   httpProxy:                  # HTTP proxy URL (e.g. http://proxy:8080)
   additionalHooksDir:         # Path to directory with custom hook scripts
@@ -62,6 +63,7 @@ nodes:
       cpu: 6
       memory: 6GB
       disk: 50GB
+linuxRuntime: crio
 env:
   httpProxy:
 installBehavior:
@@ -83,6 +85,7 @@ installBehavior:
 | `nodes[].resources.cpu` | integer | Virtual CPU count for the Linux control-plane VM |
 | `nodes[].resources.memory` | string | RAM with unit suffix (e.g. `6GB`) |
 | `nodes[].resources.disk` | string | Disk size with unit suffix (e.g. `50GB`) |
+| `linuxRuntime` | string | Container runtime of the Linux nodes: `crio` (default) or `containerd`. Same as `--linux-runtime` |
 | `env.httpProxy` | string | HTTP proxy for network access during install, in the form `[scheme://][user[:password]@]host[:port]`. Percent-encode special characters in the user and password (e.g. `$` as `%24`) |
 | `env.additionalHooksDir` | string | Path to custom hook scripts (see [Hook System](hook-system.md)) |
 | `env.restartPostInstallCount` | integer | Automatic restarts after install (useful for stabilization) |
@@ -97,7 +100,7 @@ installBehavior:
 | `kubeletOverrides.<role>.config.kubeReserved.cpu` | quantity string | CPU reserved for Kubernetes processes |
 | `kubeletOverrides.<role>.config.kubeReserved.memory` | quantity string | Memory reserved for Kubernetes processes |
 
-Malformed `cpu`, `memory`, `disk`, `restartPostInstallCount` and `httpProxy` values as well as unknown roles, fields, invalid quantity strings, and mistyped values are rejected before installation starts. Omitting `kubeletOverrides` preserves previous behavior. See [Customizing Kubelet Configuration](customizing-kubelet.md) for topology and lifecycle details.
+Malformed `cpu`, `memory`, `disk`, `restartPostInstallCount`, `httpProxy` and `linuxRuntime` values as well as unknown roles, fields, invalid quantity strings, and mistyped values are rejected before installation starts. Omitting `kubeletOverrides` preserves previous behavior. See [Customizing Kubelet Configuration](customizing-kubelet.md) for topology and lifecycle details.
 
 ---
 
@@ -115,6 +118,7 @@ After installation, *K2s* persists cluster state in `setup.json`, located in the
 | `InstallFolder` | string | *K2s* installation directory |
 | `WSL` | boolean | Whether WSL 2 mode is active |
 | `LinuxOnly` | boolean | Whether the cluster runs Linux-only (no Windows worker) |
+| `LinuxContainerRuntime` | string | Container runtime of the Linux nodes: `containerd` or `crio`. A setup without this entry, created by an earlier *K2s* version, runs `crio` |
 | `HostGW` | boolean | Whether flannel host-gateway mode is enabled |
 | `Registries` | array | Configured container registries |
 | `EnabledAddons` | array | List of enabled addons with implementation names |
@@ -258,6 +262,8 @@ Notable configuration features in the template:
 - **Registry mirror config path** — `C:\etc\containerd\certs.d` for per-registry TLS/mirror configuration
 - **Platform support** — configured for `windows/amd64` and `linux/amd64`
 - **gRPC limits** — 16 MB max send/receive message size
+
+The template applies to the *Windows* nodes. On *Linux* nodes that run *containerd*, K2s generates `/etc/containerd/config.toml` during installation and marks it with the first line `# Managed by K2s`. It uses the systemd cgroup driver, the Kubernetes pause image, and the directory `/etc/containerd/certs.d` for per-registry configuration. With `image_pull_with_sync_fs`, containerd writes a pulled image to the disk before it reports the pull as done, so that a power loss right after a pull does not damage the image. *BuildKit*, which builds Linux images into the image store of containerd, is configured in `/etc/buildkit/buildkitd.toml`. `k2s image registry add` and `k2s image registry rm` maintain the entries of a registry in these files; do not edit them between the `# K2s registry` marker lines.
 
 ---
 

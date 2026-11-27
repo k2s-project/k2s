@@ -27,6 +27,10 @@ function Repair-LinuxWorkerNodeRegistriesConfig {
 
     # Remove all unqualified-search-registries lines and add a single one at the top
     (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo sh -c 'grep -v \"^[[:space:]]*unqualified-search-registries[[:space:]]*=\" /etc/containers/registries.conf > /tmp/registries.conf.k2s; echo \"unqualified-search-registries = [\\\"docker.io\\\", \\\"quay.io\\\"]\" | cat - /tmp/registries.conf.k2s > /tmp/registries.conf.final; mv /tmp/registries.conf.final /etc/containers/registries.conf; rm -f /tmp/registries.conf.k2s'" -UserName $UserName -IpAddress $IpAddress -IgnoreErrors).Output | Write-Log
+    if ((Get-ConfigLinuxContainerRuntime) -ne 'crio') {
+        # only CRI-O reads registries.conf, and a restart would start it next to the runtime of the cluster
+        return
+    }
     Write-Log "[RegistryConfig] Restarting crio after registries.conf normalization on node $IpAddress."
     (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo systemctl restart crio' -UserName $UserName -IpAddress $IpAddress -IgnoreErrors).Output | Write-Log
 }
@@ -34,7 +38,7 @@ function Repair-LinuxWorkerNodeRegistriesConfig {
 function Add-LinuxWorkerNodeRegistryMirrors {
     <#
     .SYNOPSIS
-        Configures CRI-O registry mirrors on an external Linux worker node.
+        Configures the registry mirrors of the container runtime on an external Linux worker node.
     .DESCRIPTION
         External (bare-metal / existing-VM) worker nodes are not built from the K2s node
         base image, so 'AddRegistryMirrors' (which runs during New-VmImageForKubernetesNode)
@@ -45,11 +49,19 @@ function Add-LinuxWorkerNodeRegistryMirrors {
         This writes the same /etc/containers/registries.conf.d/*.conf mirror entries that the
         managed node receives, using the mirrorRegistries block from cfg/config.json, and
         restarts crio. Idempotent: re-running overwrites the per-registry drop-in files.
+
+        On a containerd cluster the same mirrors are written as containerd hosts.toml files.
     #>
     Param(
         [string] $UserName = $(throw 'Argument missing: UserName'),
         [string] $IpAddress = $(throw 'Argument missing: IpAddress')
     )
+
+    if ((Get-ConfigLinuxContainerRuntime) -eq 'containerd') {
+        Write-Log "[RegistryMirror] Configuring containerd registry mirrors on node $IpAddress" -Console
+        Add-ContainerdRegistryMirrors -UserName $UserName -IpAddress $IpAddress
+        return
+    }
 
     $mirrorRegistries = Get-MirrorRegistries
     if ($null -eq $mirrorRegistries -or @($mirrorRegistries).Count -eq 0) {
@@ -286,6 +298,11 @@ function Add-LinuxWorkerNode {
         throw "[NodeAdd] Unsupported worker architecture '$Architecture'"
     }
 
+    if ((Get-ConfigLinuxContainerRuntime) -eq 'containerd') {
+        # checked before anything on the machine is changed
+        Assert-NoForeignContainerdOnLinuxNode -UserName $UserName -IpAddress $IpAddress
+    }
+
     $nodeParams = @{
         Name = $NodeName
         IpAddress = $IpAddress
@@ -329,6 +346,13 @@ function Add-LinuxWorkerNode {
             }
         } catch {
             Write-Log "[GPU] GPU detection failed: $_ - GPU packages will be skipped" -Console
+        }
+
+        # the GPU setup of a worker configures CRI-O and would start it beside another runtime
+        $linuxRuntime = Get-ConfigLinuxContainerRuntime
+        if ($gpuDetected -and $linuxRuntime -ne 'crio') {
+            Write-Log "[GPU] GPU support of a Linux worker node is available with the CRI-O runtime only; this cluster runs '$linuxRuntime', so node $IpAddress is added without GPU support" -Console
+            $gpuDetected = $false
         }
 
         Install-LinuxPackagesAndAddContainerImagesIntoRemoteComputer -UserName $UserName -IpAddress $IpAddress -Proxy $Proxy -InstalledDistribution $installedDistributionOnRemoteComputer -Architecture $Architecture -NodePackagePath $NodePackagePath -SkipGpuPackages:(!$gpuDetected)
@@ -771,6 +795,14 @@ function Install-LinuxPackagesAndAddContainerImagesIntoRemoteComputer {
     $buildahDebPackagesTargetPath = Get-BuildahDebPackagesPath -UserName $UserName
     Add-BuildahArtifactsToRemoteComputer -UserName $UserName -IpAddress $IpAddress -SourcePath $windowsHostDebPackagesSourcePath -TargetPath $buildahDebPackagesTargetPath -InstalledDistribution $installedDistributionOnRemoteComputer -Architecture $Architecture -ControlPlaneArchitecture $controlPlaneArchitecture -UseNodePackageArtifacts:(![string]::IsNullOrWhiteSpace($NodePackagePath))
     Install-BuildahDebPackages -UserName $UserName -IpAddress $IpAddress -SourcePath $buildahDebPackagesTargetPath -InstalledDistribution $installedDistributionOnRemoteComputer
+
+    if ((Get-ConfigLinuxContainerRuntime) -eq 'containerd') {
+        $containerdArtifactsTargetPath = Get-ContainerdArtifactsPath -UserName $UserName
+        Add-ContainerdArtifactsToRemoteComputer -UserName $UserName -IpAddress $IpAddress -Proxy $Proxy -SourcePath $windowsHostDebPackagesSourcePath -TargetPath $containerdArtifactsTargetPath -InstalledDistribution $installedDistributionOnRemoteComputer -Architecture $Architecture -UseNodePackageArtifacts:(![string]::IsNullOrWhiteSpace($NodePackagePath))
+        Install-ContainerdArtifacts -UserName $UserName -IpAddress $IpAddress -Proxy $Proxy -SourcePath $containerdArtifactsTargetPath -InstalledDistribution $installedDistributionOnRemoteComputer
+    }
+    # the images below go into the image store of the runtime of the cluster, which has to run for that
+    Set-LinuxContainerRuntimeOnKubenode -UserName $UserName -IpAddress $IpAddress
 
     Copy-KubernetesImagesFromControlPlaneToRemoteComputer -UserName $UserName -IpAddress $IpAddress -Architecture $Architecture -ControlPlaneArchitecture $controlPlaneArchitecture -UseNodePackageArtifacts:(![string]::IsNullOrWhiteSpace($NodePackagePath))
 }

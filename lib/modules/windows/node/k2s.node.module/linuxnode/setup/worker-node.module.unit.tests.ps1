@@ -26,9 +26,11 @@ Describe 'Add-LinuxWorkerNode failure cleanup' -Tag 'unit', 'ci', 'worker-node' 
                 function Join-LinuxNode { param([Parameter(ValueFromRemainingArguments)]$Rest) }
                 function Remove-NodeConfig { param([string]$Name, [Parameter(ValueFromRemainingArguments)]$Rest) }
                 function Invoke-CmdOnVmViaSSHKey { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+                function Get-ConfigLinuxContainerRuntime { }
 
                 # Arrange: Add-NodeConfig succeeds, first provisioning step throws.
                 Mock Write-Log {}
+                Mock Get-ConfigLinuxContainerRuntime { 'crio' }
                 Mock Add-NodeConfig {}
                 Mock Invoke-Debian13NodeHardening {}
                 Mock Set-UpComputerBeforeProvisioning { throw 'join failed' }
@@ -77,10 +79,13 @@ Describe 'Add-LinuxWorkerNode Debian13 hardening' -Tag 'unit', 'ci', 'worker-nod
             function script:Install-LinuxPackagesAndAddContainerImagesIntoRemoteComputer { param([string]$Architecture, [Parameter(ValueFromRemainingArguments)]$Rest) }
             function script:Join-LinuxNode { param([Parameter(ValueFromRemainingArguments)]$Rest) }
             function script:Invoke-CmdOnVmViaSSHKey { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+            function script:Get-ConfigLinuxContainerRuntime { }
 
             $script:hardeningEvents = [System.Collections.Generic.List[string]]::new()
             $script:failedHardeningStage = ''
             Mock Write-Log {}
+            # the runtime of the cluster comes from the setup of this machine otherwise
+            Mock Get-ConfigLinuxContainerRuntime { 'crio' }
             Mock Add-NodeConfig { $script:hardeningEvents.Add('config') }
             Mock Invoke-Debian13NodeHardening {
                 $script:hardeningEvents.Add($Stage)
@@ -145,6 +150,71 @@ Describe 'Add-LinuxWorkerNode Debian13 hardening' -Tag 'unit', 'ci', 'worker-nod
                 Should -Invoke Set-UpComputerBeforeProvisioning -Times 0 -Exactly
                 Should -Invoke Install-LinuxPackagesAndAddContainerImagesIntoRemoteComputer -Times 0 -Exactly
             }
+        }
+    }
+}
+
+Describe 'Add-LinuxWorkerNode on a containerd cluster' -Tag 'unit', 'ci', 'worker-node', 'container-runtime' {
+    BeforeEach {
+        InModuleScope $moduleName {
+            function script:Add-NodeConfig { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+            function script:Get-ConfigLinuxContainerRuntime { }
+            function script:Assert-NoForeignContainerdOnLinuxNode { param($UserName, $IpAddress) }
+            function script:Invoke-Debian13NodeHardening { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+            function script:Set-UpComputerBeforeProvisioning { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+            function script:Install-LinuxPackagesAndAddContainerImagesIntoRemoteComputer { param([switch]$SkipGpuPackages, [Parameter(ValueFromRemainingArguments)]$Rest) }
+            function script:Join-LinuxNode { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+            function script:Invoke-CmdOnVmViaSSHKey { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+            function script:Initialize-GpuWorkerNode { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+
+            Mock Write-Log {}
+            Mock Get-ConfigLinuxContainerRuntime { 'containerd' }
+            Mock Assert-NoForeignContainerdOnLinuxNode {}
+            Mock Add-NodeConfig {}
+            Mock Invoke-Debian13NodeHardening {}
+            Mock Set-UpComputerBeforeProvisioning {}
+            # the node has an NVIDIA GPU
+            Mock Invoke-CmdOnVmViaSSHKey { [pscustomobject]@{ Success = $true; Output = 'GPU 0: NVIDIA RTX A2000' } }
+            Mock Install-LinuxPackagesAndAddContainerImagesIntoRemoteComputer {}
+            Mock Repair-LinuxWorkerNodeRegistriesConfig {}
+            Mock Add-LinuxWorkerNodeRegistryMirrors {}
+            Mock Clear-LinuxWorkerNodeRoutes {}
+            Mock Join-LinuxNode {}
+            Mock Initialize-GpuWorkerNode {}
+        }
+    }
+
+    It 'refuses a node with a containerd of its own before anything is changed' {
+        InModuleScope $moduleName {
+            Mock Assert-NoForeignContainerdOnLinuxNode { throw 'Node 172.19.1.101 has a containerd that K2s did not install' }
+
+            { Add-LinuxWorkerNode -NodeName worker -UserName remote -IpAddress '172.19.1.101' -WindowsHostIpAddress '172.19.1.1' -installedDistributionOnRemoteComputer debian13 } |
+                Should -Throw '*has a containerd that K2s did not install*'
+
+            Should -Invoke Add-NodeConfig -Times 0 -Exactly
+            Should -Invoke Set-UpComputerBeforeProvisioning -Times 0 -Exactly
+        }
+    }
+
+    It 'adds a node with an NVIDIA GPU without the GPU setup, which configures CRI-O' {
+        InModuleScope $moduleName {
+            Add-LinuxWorkerNode -NodeName worker -UserName remote -IpAddress '172.19.1.101' -WindowsHostIpAddress '172.19.1.1' -installedDistributionOnRemoteComputer debian13 -NodeType VM-EXISTING
+
+            Should -Invoke Install-LinuxPackagesAndAddContainerImagesIntoRemoteComputer -Times 1 -Exactly -ParameterFilter { $SkipGpuPackages }
+            Should -Invoke Initialize-GpuWorkerNode -Times 0 -Exactly
+            Should -Invoke Join-LinuxNode -Times 1 -Exactly
+        }
+    }
+
+    It 'keeps the GPU setup of a node of a CRI-O cluster and does not look for a containerd there' {
+        InModuleScope $moduleName {
+            Mock Get-ConfigLinuxContainerRuntime { 'crio' }
+
+            Add-LinuxWorkerNode -NodeName worker -UserName remote -IpAddress '172.19.1.101' -WindowsHostIpAddress '172.19.1.1' -installedDistributionOnRemoteComputer debian13 -NodeType VM-EXISTING
+
+            Should -Invoke Install-LinuxPackagesAndAddContainerImagesIntoRemoteComputer -Times 1 -Exactly -ParameterFilter { !$SkipGpuPackages }
+            Should -Invoke Initialize-GpuWorkerNode -Times 1 -Exactly
+            Should -Invoke Assert-NoForeignContainerdOnLinuxNode -Times 0 -Exactly
         }
     }
 }

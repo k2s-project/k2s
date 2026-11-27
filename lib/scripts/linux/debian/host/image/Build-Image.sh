@@ -11,6 +11,7 @@ export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/validation.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/command.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/containerd.sh"
 
 dir="."
 dockerfile=""
@@ -61,6 +62,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 k2s_require_directory "$dir" || exit 1
+k2s_runtime_load || exit 1
+linux_runtime="$(k2s_runtime_name)"
 
 full_image=""
 if [[ -n "$name" && -n "$tag" ]]; then
@@ -71,7 +74,7 @@ elif [[ -n "$tag" ]]; then
   full_image="${tag}"
 fi
 
-if ! command -v buildah >/dev/null 2>&1 && ! command -v nerdctl >/dev/null 2>&1; then
+if [[ "$linux_runtime" != containerd ]] && ! command -v buildah >/dev/null 2>&1 && ! command -v nerdctl >/dev/null 2>&1; then
   k2s_log INFO "buildah is not installed; installing buildah..."
   if command -v apt-get >/dev/null 2>&1; then
     k2s_run env DEBIAN_FRONTEND=noninteractive apt-get install -y \
@@ -118,7 +121,14 @@ if [[ -n "$dockerfile" && "$dockerfile" == *"PreCompile"* && -f "$dockerfile" ]]
 fi
 
 builder=""
-if command -v buildah >/dev/null 2>&1; then
+if [[ "$linux_runtime" == containerd ]]; then
+  # nerdctl builds into the image store of containerd that the kubelet reads; Buildah builds into the store of CRI-O
+  if ! command -v nerdctl >/dev/null 2>&1; then
+    k2s_log ERROR "nerdctl is required to build an image on a containerd node but is not installed."
+    exit 127
+  fi
+  builder="nerdctl"
+elif command -v buildah >/dev/null 2>&1; then
   builder="buildah"
 elif command -v nerdctl >/dev/null 2>&1; then
   builder="nerdctl"
@@ -127,7 +137,14 @@ else
   exit 127
 fi
 
-build_cmd=("$builder")
+builder_cmd=("$builder")
+if [[ "$linux_runtime" == containerd ]]; then
+  builder_cmd=(k2s_containerd_nerdctl)
+  # nerdctl builds with the BuildKit service, which runs only for builds; stopping the cluster stops it again
+  k2s_run systemctl start buildkit
+fi
+
+build_cmd=("${builder_cmd[@]}")
 if [[ "$builder" == "buildah" ]]; then
   build_cmd+=("bud" "--layers")
 else
@@ -140,6 +157,13 @@ fi
 if [[ -n "$full_image" ]]; then
   build_cmd+=("-t" "$full_image")
 fi
+if [[ "$linux_runtime" == containerd ]]; then
+  # BuildKit gives its own proxy to no build step: the steps get the proxy of the node as build arguments,
+  # which a Dockerfile does not have to declare. The arguments of the caller follow and win.
+  while IFS= read -r proxy_assignment; do
+    build_cmd+=("--build-arg" "$proxy_assignment")
+  done < <(k2s_containerd_proxy_env)
+fi
 if [[ ${#build_args[@]} -gt 0 ]]; then
   build_cmd+=("${build_args[@]}")
 fi
@@ -147,6 +171,8 @@ build_cmd+=("$dir")
 
 k2s_log INFO "Building container image with $builder"
 k2s_run "${build_cmd[@]}"
+# containerd does not write the files of the built image to the disk by itself
+k2s_runtime_sync_image_store
 
 if [[ "$push" == true ]]; then
   if [[ -z "$full_image" ]]; then
@@ -154,5 +180,5 @@ if [[ "$push" == true ]]; then
     exit 1
   fi
   k2s_log INFO "Pushing container image $full_image with $builder"
-  k2s_run "$builder" push "$full_image"
+  k2s_run "${builder_cmd[@]}" push "$full_image"
 fi

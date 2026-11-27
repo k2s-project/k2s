@@ -445,6 +445,20 @@ Describe 'Image commands of a Linux node' -Tag 'unit', 'ci', 'container-runtime'
         Get-LinuxContainerRuntimeImageBuildCommand -Runtime 'crio' -Image 'app:1' -Dockerfile 'Dockerfile' -Context 'app' -Proxy $proxy | Should -Not -Match 'proxy'
     }
 
+    It 'gives nerdctl the proxy for a containerd build, because nerdctl fetches the access token of a registry' {
+        $proxy = 'http://172.19.1.1:8181'
+        $command = Get-LinuxContainerRuntimeImageBuildCommand -Runtime 'containerd' -Image 'app:1' -Dockerfile 'Dockerfile' -Context 'app' -Proxy $proxy
+
+        # stand-ins: nerdctl prints the proxy settings that it runs with; sudo takes the assignments as sudo does
+        $standIns = 'systemctl() { :; }; nerdctl() { echo nerdctl: $HTTP_PROXY $HTTPS_PROXY $NO_PROXY $DOCKER_CONFIG; }; ' + $sudoStandIn
+        $output = & $bashPath -c "$standIns; $command"
+
+        $LASTEXITCODE | Should -Be 0
+        $output | Should -Be "nerdctl: $proxy $proxy k2s.registry.local,localhost,127.0.0.1 /root/.config/containers"
+        Get-LinuxContainerRuntimeImageBuildCommand -Runtime 'containerd' -Image 'app:1' -Dockerfile 'Dockerfile' -Context 'app' |
+            Should -BeLikeExactly '* && sudo DOCKER_CONFIG=/root/.config/containers nerdctl -n k8s.io build *'
+    }
+
     It 'pulls an image of a containerd node only if it is not in the image store, when asked to' {
         $command = Get-LinuxContainerRuntimeImagePullCommand -Runtime 'containerd' -Image 'nginx:1.29' -OnlyIfMissing
 

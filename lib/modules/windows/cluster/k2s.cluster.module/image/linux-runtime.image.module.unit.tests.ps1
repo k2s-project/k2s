@@ -132,4 +132,24 @@ Describe 'Remove-ImageOnLinuxViaSSH' -Tag 'unit', 'ci', 'image', 'container-runt
 
         @($script:commands) | Should -Be @('command -v buildah >/dev/null 2>&1', "sudo buildah rmi 'docker.io/library/nginx:1.29' 2>&1")
     }
+
+    It 'stops only the pods that use the image when the removal is forced' {
+        Mock Start-Sleep {}
+        # the node answers with an empty text for a pod that has no container of the image
+        Mock Invoke-CmdOnControlPlaneViaSSHKey {
+            $script:commands.Add($CmdToExecute)
+            $output = switch -Wildcard ($CmdToExecute) {
+                'sudo crictl pods -q*' { @('pod-with-image', 'pod-without-image'); break }
+                '*crictl ps -a -q -p pod-with-image *' { 'container-of-image'; break }
+                '*crictl ps -a -q*' { ''; break }
+                default { 'remote result' }
+            }
+            [pscustomobject]@{ Success = $true; Output = $output }
+        }
+
+        Remove-ImageOnLinuxViaSSH -ImageId '0123456789ab' -ImageReference '0123456789ab' -NodeName 'kubemaster' -Force -IsControlPlane | Out-Null
+
+        @($script:commands | Where-Object { $_ -match 'crictl (stopp|rmp) ' }) |
+            Should -Be @('sudo crictl stopp pod-with-image 2>/dev/null', 'sudo crictl rmp pod-with-image 2>/dev/null')
+    }
 }

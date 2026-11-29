@@ -140,7 +140,7 @@ func (p *linuxSystemProvider) Restore(_ SystemRestoreConfig) error {
 		"cluster restore on Linux hosts is not yet implemented")
 }
 
-func (p *linuxSystemProvider) CertificateRenew(_ SystemCertRenewConfig) error {
+func (p *linuxSystemProvider) CertificateRenew(cfg SystemCertRenewConfig) error {
 	slog.Info("[System] Renewing Kubernetes certificates")
 	if err := exec.Command("kubeadm", "certs", "renew", "all").Run(); err != nil {
 		return err
@@ -174,6 +174,23 @@ func (p *linuxSystemProvider) CertificateRenew(_ SystemCertRenewConfig) error {
 	}
 
 	slog.Info("[System] clusterip-webhook certificate renewed successfully")
+	return p.renewWebhookClientCertificate(cfg.Force)
+}
+
+// renewWebhookClientCertificate renews the client certificate with which kube-apiserver authenticates to the
+// ClusterIP webhook (mutual TLS) when it expires within 30 days, or always with force, and verifies it. On failure the
+// script restores the previous certificate; a new client CA is never created.
+func (p *linuxSystemProvider) renewWebhookClientCertificate(force bool) error {
+	slog.Info("[ClusterIP-Webhook] Renewing the kube-apiserver client certificate if required", "force", force)
+	script, err := webhookAuthScriptPath(p.installDir)
+	if err != nil {
+		return err
+	}
+	output, runErr := linuxRunCombinedOutput("bash", webhookAuthRenewArgs(script, force)...)
+	if err := webhookAuthOutcome("renew", output, runErr); err != nil {
+		return err
+	}
+	slog.Info("[ClusterIP-Webhook] kube-apiserver client certificate is valid and verified")
 	return nil
 }
 

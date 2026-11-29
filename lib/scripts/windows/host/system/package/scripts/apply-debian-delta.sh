@@ -176,7 +176,15 @@ if [[ -n "$KUBE_VERSION" ]]; then
     # --certificate-renewal=false: preserve existing certificates
     # --etcd-upgrade=false: do not upgrade etcd (already handled by package)
     # --ignore-preflight-errors: skip CoreDNS plugin migration warnings and image pull attempts (air-gapped)
-    if kubeadm upgrade apply "v${KUBE_VERSION}" --yes --certificate-renewal=false --etcd-upgrade=false --ignore-preflight-errors=CoreDNSUnsupportedPlugins,ImagePull 2>&1; then
+    # --patches: kubeadm regenerates the kube-apiserver manifest; the K2s patch keeps the client certificate
+    #            with which kube-apiserver authenticates to the ClusterIP webhook (clusterip-webhook-auth.sh)
+    KUBEADM_UPGRADE_ARGS=(--yes --certificate-renewal=false --etcd-upgrade=false --ignore-preflight-errors=CoreDNSUnsupportedPlugins,ImagePull)
+    K2S_KUBEADM_PATCH_DIR="/etc/kubernetes/k2s-kubeadm-patches"
+    if [[ -f "$K2S_KUBEADM_PATCH_DIR/kube-apiserver+json.json" && ! -L "$K2S_KUBEADM_PATCH_DIR/kube-apiserver+json.json" ]]; then
+        echo "[debian-delta] Applying kubeadm patches from $K2S_KUBEADM_PATCH_DIR"
+        KUBEADM_UPGRADE_ARGS+=(--patches "$K2S_KUBEADM_PATCH_DIR")
+    fi
+    if kubeadm upgrade apply "v${KUBE_VERSION}" "${KUBEADM_UPGRADE_ARGS[@]}" 2>&1; then
         echo "[debian-delta] kubeadm upgrade completed successfully"
 
         # Cleanup imported image archives to free disk space

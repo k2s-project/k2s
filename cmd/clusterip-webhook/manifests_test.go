@@ -25,6 +25,8 @@ import (
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
@@ -140,6 +142,53 @@ var _ = Describe("webhook manifests", func() {
 
 			Expect(exitCode).To(BeZero(), "%s: %s", container.Name, output)
 		}
+	})
+
+	It("exclude from both webhooks exactly the namespaces that the handlers refuse", func() {
+		Expect(webhooks.Webhooks).To(HaveLen(2))
+		for _, hook := range webhooks.Webhooks {
+			Expect(hook.NamespaceSelector).NotTo(BeNil(), hook.Name)
+			Expect(hook.NamespaceSelector.MatchLabels).To(BeEmpty(), hook.Name)
+			Expect(hook.NamespaceSelector.MatchExpressions).To(HaveLen(1), hook.Name)
+			requirement := hook.NamespaceSelector.MatchExpressions[0]
+			Expect(requirement.Key).To(Equal(corev1.LabelMetadataName), hook.Name)
+			Expect(requirement.Operator).To(Equal(metav1.LabelSelectorOpNotIn), hook.Name)
+			Expect(requirement.Values).To(ConsistOf(excludedNamespaces), hook.Name)
+		}
+	})
+
+	It("run a single webhook instance, which a rollout replaces instead of adding a second one", func() {
+		Expect(deployment.Spec.Replicas).To(HaveValue(BeEquivalentTo(1)))
+		Expect(deployment.Spec.Strategy.Type).To(Equal(appsv1.RollingUpdateDeploymentStrategyType))
+		Expect(deployment.Spec.Strategy.RollingUpdate).NotTo(BeNil())
+		Expect(deployment.Spec.Strategy.RollingUpdate.MaxSurge).To(HaveValue(Equal(intstr.FromInt32(0))))
+	})
+
+	It("let both containers update only the webhook configuration that holds the marker keys", func() {
+		var account corev1.ServiceAccount
+		var role rbacv1.ClusterRole
+		var binding rbacv1.ClusterRoleBinding
+		loadManifest("rbac.yaml", &account, &role, &binding)
+
+		Expect(argument(initCert, "webhook-name")).To(Equal(webhooks.Name))
+		Expect(webhook.Args).NotTo(ContainElement(HavePrefix("--webhook-name=")), "the webhook publishes the marker keys under the default name")
+		Expect(defaultWebhookName).To(Equal(webhooks.Name))
+
+		Expect(deployment.Spec.Template.Spec.ServiceAccountName).To(Equal(account.Name))
+		Expect(binding.RoleRef.Name).To(Equal(role.Name))
+		Expect(binding.Subjects).To(ContainElement(rbacv1.Subject{Kind: rbacv1.ServiceAccountKind, Name: account.Name, Namespace: account.Namespace}))
+		var configurationRules []rbacv1.PolicyRule
+		for _, rule := range role.Rules {
+			if slices.Contains(rule.Resources, "mutatingwebhookconfigurations") {
+				configurationRules = append(configurationRules, rule)
+			}
+		}
+		Expect(configurationRules).To(Equal([]rbacv1.PolicyRule{{
+			APIGroups:     []string{"admissionregistration.k8s.io"},
+			Resources:     []string{"mutatingwebhookconfigurations"},
+			ResourceNames: []string{webhooks.Name},
+			Verbs:         []string{"get", "update"},
+		}}))
 	})
 })
 

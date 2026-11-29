@@ -278,6 +278,50 @@ function Restore-CoreDnsEtcdConfiguration {
 	}
 }
 
+# Whether a result of Invoke-CmdOnControlPlaneViaSSHKey reports success. With -IgnoreErrors the helper never throws.
+function Test-UpdateRemoteSuccess {
+	param([AllowNull()]$Result)
+	return ($null -ne $Result) -and ($Result.Success -is [bool]) -and $Result.Success
+}
+
+<#
+.SYNOPSIS
+	Makes the webhook client authentication helpers of the target installation available.
+.DESCRIPTION
+	Invoke-ClusterIPWebhookAuthCommand, Assert-ClusterIPWebhookAuthResult and Assert-ClusterIPWebhookVerifyResult
+	are exported by the common-setup module of the node module. Start-ClusterUpdate.ps1 does not import the node
+	module, so the module of the target installation is imported if the helpers are missing.
+.OUTPUTS
+	[bool] $true if all helpers are available.
+#>
+function Import-ClusterIPWebhookAuthHelper {
+	param(
+		[Parameter(Mandatory = $true)]
+		[string]$TargetInstallPath
+	)
+	$helpers = @('Invoke-ClusterIPWebhookAuthCommand', 'Assert-ClusterIPWebhookAuthResult', 'Assert-ClusterIPWebhookVerifyResult')
+	$missing = @($helpers | Where-Object { -not (Get-Command -Name $_ -ErrorAction SilentlyContinue) })
+	if ($missing.Count -gt 0) {
+		$commonSetupModule = Join-Path $TargetInstallPath 'lib\modules\windows\node\k2s.node.module\linuxnode\distros\common-setup.module.psm1'
+		if (-not (Test-Path -LiteralPath $commonSetupModule)) {
+			Write-Log "[Webhook][Error] '$commonSetupModule' not found" -Console
+			return $false
+		}
+		try {
+			Import-Module $commonSetupModule -Force -ErrorAction Stop
+		} catch {
+			Write-Log ("[Webhook][Error] Cannot import '{0}': {1}" -f $commonSetupModule, $_.Exception.Message) -Console
+			return $false
+		}
+		$missing = @($helpers | Where-Object { -not (Get-Command -Name $_ -ErrorAction SilentlyContinue) })
+	}
+	if ($missing.Count -gt 0) {
+		Write-Log ("[Webhook][Error] Missing webhook client authentication helpers: {0}" -f ($missing -join ', ')) -Console
+		return $false
+	}
+	return $true
+}
+
 <#
 .SYNOPSIS
 	Restores the ClusterIP mutating webhook after kubeadm upgrade.
@@ -292,12 +336,19 @@ function Restore-CoreDnsEtcdConfiguration {
 	service CIDR instead of the /24 subnets enforced by the webhook.
 
 	The webhook Deployment uses an init container that generates a fresh TLS
-	certificate on each Pod start. This function:
+	certificate on each Pod start. The webhook requires a client certificate
+	from kube-apiserver (mTLS). This function:
 	1. Copies webhook manifests from the target installation to the control plane
-	2. Re-applies namespace, RBAC and webhook configuration
-	3. Applies the Deployment (with init-cert init container)
-	4. Triggers a rollout restart to generate a fresh certificate
-	5. Validates the webhook caBundle is set
+	2. Re-applies namespace and RBAC
+	3. Provisions the kube-apiserver client credentials, configures kube-apiserver
+	   and publishes the client CA ConfigMap (clusterip-webhook-auth.sh provision,
+	   ensure-apiserver, publish); an existing CA and client certificate are kept
+	4. Creates the webhook configuration if it does not exist
+	5. Applies the Deployment (with init-cert init container)
+	6. Triggers a rollout restart to generate a fresh certificate
+	7. Validates the webhook caBundle is set
+	8. Verifies the webhook client authentication (clusterip-webhook-auth.sh verify)
+	The Deployment is never applied if step 2 or 3 fails.
 .PARAMETER TargetInstallPath
 	Path to the target K2s installation (e.g. C:\k).
 .PARAMETER ShowLogs
@@ -306,7 +357,8 @@ function Restore-CoreDnsEtcdConfiguration {
 	[bool] Success indicator.
 .NOTES
 	Requires Invoke-CmdOnControlPlaneViaSSHKey and Copy-ToControlPlaneViaSSHKey
-	to be available (vm module).
+	to be available (vm module) and the webhook client authentication helpers of
+	the target installation (common-setup module).
 #>
 function Restore-ClusterIPWebhook {
 	[CmdletBinding()]
@@ -344,6 +396,14 @@ function Restore-ClusterIPWebhook {
 			return $true
 		}
 
+		# The webhook Deployment requires a client certificate from kube-apiserver and the client CA ConfigMap.
+		# Both are provisioned with clusterip-webhook-auth.sh of the target installation before the Deployment
+		# is applied; the helpers come from its common-setup module.
+		if (-not (Import-ClusterIPWebhookAuthHelper -TargetInstallPath $TargetInstallPath)) {
+			Write-Log '[Webhook][Error] ClusterIP webhook client authentication helpers not available in the target installation; the webhook Deployment is not applied' -Console:$consoleSwitch
+			return $false
+		}
+
 		$remoteDir = '/tmp/clusterip-webhook-update'
 		(Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute "mkdir -p $remoteDir" -Timeout 30 -IgnoreErrors:$true).Output | Out-Null
 
@@ -370,6 +430,25 @@ function Restore-ClusterIPWebhook {
 		Write-Log ('[Webhook] namespace apply: success={0} output={1}' -f $nsResult.Success, ($nsResult.Output | Out-String).Trim()) -Console:$consoleSwitch
 		$rbacResult = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute "kubectl apply -f $remoteDir/rbac.yaml" -Timeout 30 -Retries 3 -IgnoreErrors:$true
 		Write-Log ('[Webhook] rbac apply: success={0} output={1}' -f $rbacResult.Success, ($rbacResult.Output | Out-String).Trim()) -Console:$consoleSwitch
+		if (-not (Test-UpdateRemoteSuccess -Result $nsResult) -or -not (Test-UpdateRemoteSuccess -Result $rbacResult)) {
+			Write-Log '[Webhook][Error] Applying the webhook namespace or RBAC failed; the webhook Deployment is not applied' -Console:$consoleSwitch
+			return $false
+		}
+
+		# Step 1b: Provision the kube-apiserver client credentials, configure kube-apiserver and publish the client CA.
+		# All three are idempotent: an existing installation keeps its CA and client certificate. Every failure stops
+		# here, before the Deployment that requires the client CA ConfigMap is applied.
+		foreach ($authCommand in @('provision', 'ensure-apiserver', 'publish')) {
+			Write-Log "[Webhook] Running clusterip-webhook-auth.sh $authCommand" -Console:$consoleSwitch
+			try {
+				$authResult = Invoke-ClusterIPWebhookAuthCommand -Command $authCommand -InstallationPath $TargetInstallPath -Operation 'Update'
+				Assert-ClusterIPWebhookAuthResult -Result $authResult -Command $authCommand -Operation 'Update'
+			} catch {
+				Write-Log ("[Webhook][Error] {0}" -f $_.Exception.Message) -Console
+				Write-Log '[Webhook][Error] The webhook Deployment is not applied: it requires the kube-apiserver client credentials and the client CA ConfigMap' -Console
+				return $false
+			}
+		}
 
 		# Step 2: Apply webhook configuration only if it doesn't exist yet.
 		# Re-applying would reset caBundle to "" causing a TLS race condition until the init
@@ -421,6 +500,16 @@ function Restore-ClusterIPWebhook {
 			return $false
 		}
 		Write-Log '[Webhook] Webhook caBundle validated successfully' -Console:$consoleSwitch
+
+		# Step 7: Verify that kube-apiserver authenticates to the webhook and unauthenticated calls are rejected.
+		Write-Log '[Webhook] Verifying the webhook client authentication' -Console:$consoleSwitch
+		try {
+			$verification = Invoke-ClusterIPWebhookAuthCommand -Command 'verify' -InstallationPath $TargetInstallPath -Operation 'Update'
+			Assert-ClusterIPWebhookVerifyResult -Result $verification -Operation 'Update'
+		} catch {
+			Write-Log ("[Webhook][Error] {0}" -f $_.Exception.Message) -Console
+			return $false
+		}
 
 		# Cleanup
 		(Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute "rm -rf $remoteDir" -Timeout 30 -IgnoreErrors:$true).Output | Out-Null

@@ -17,6 +17,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log"
 	"maps"
@@ -36,6 +37,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -128,7 +130,7 @@ var _ = Describe("admission server", func() {
 			}
 
 			Expect(fixture.clientset.Actions()).To(BeEmpty())
-			Expect(fixture.cachedWorkloads()).To(BeEmpty())
+			Expect(fixture.passes()).To(BeZero())
 			Expect(fixture.reservations()).To(BeEmpty())
 		},
 		Entry("without a client certificate", noClientCertificate, "certificate required"),
@@ -148,7 +150,7 @@ var _ = Describe("admission server", func() {
 		Expect(fixture.clientset.Actions()).To(BeEmpty())
 	})
 
-	It("serves both admission endpoints to the client certificate of the kube-apiserver", func() {
+	It("serves both admission endpoints to the client certificate of the kube-apiserver without changing Services", func() {
 		config := fixture.clientConfig(apiServerClient)
 
 		service, err := fixture.post(config, "/mutate", serviceReview(false))
@@ -156,27 +158,34 @@ var _ = Describe("admission server", func() {
 		Expect(assignedClusterIP(service)).To(Equal("172.21.0.50"))
 		Expect(fixture.reservations()).To(HaveKey("172.21.0.50"))
 
-		workload, err := fixture.post(config, "/mutate-workload", workloadReview())
+		workload, err := fixture.post(config, "/mutate-workload", workloadReview(false))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(workload.Response.Allowed).To(BeTrue())
-		Expect(fixture.changes()).To(Equal([]string{"delete services", "create services"}))
+		Expect(workload.Response.Patch).To(BeEmpty())
+		// The workload request only schedules a pass, which reads the persisted state.
+		Expect(fixture.passes()).To(Equal(1))
+		Expect(fixture.changes()).To(BeEmpty())
 	})
 
-	It("assigns an address to a dry-run Service without changing Services, the OS cache or the reservations", func() {
-		fixture.handler.cache.Store("default", map[string]string{"app": "cached"}, "windows")
+	It("assigns an address to a dry-run Service without a marker and without changing Services, passes or the reservations", func() {
 		fixture.reserve("172.21.0.50", time.Minute)
 		fixture.reserve("172.21.0.51", -time.Minute)
-		cachedWorkloads, reservations := fixture.cachedWorkloads(), fixture.reservations()
+		reservations := fixture.reservations()
 		config := fixture.clientConfig(apiServerClient)
 
 		for range 2 {
 			service, err := fixture.post(config, "/mutate", serviceReview(true))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(assignedClusterIP(service)).To(Equal("172.21.0.52"))
+			Expect(patchPaths(service.Response)).To(Equal([]string{"/spec/clusterIP"}))
+
+			workload, err := fixture.post(config, "/mutate-workload", workloadReview(true))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(workload.Response.Allowed).To(BeTrue())
 		}
 
 		Expect(fixture.changes()).To(BeEmpty())
-		Expect(fixture.cachedWorkloads()).To(Equal(cachedWorkloads))
+		Expect(fixture.passes()).To(BeZero())
 		Expect(fixture.reservations()).To(Equal(reservations))
 	})
 })
@@ -242,6 +251,15 @@ var _ = Describe("webhook start-up", func() {
 		Expect(output).NotTo(ContainSubstring("Failed to load client CA"))
 		Expect(output).To(ContainSubstring(nextStep))
 	})
+
+	It("fails when the reconcile window is negative", func() {
+		exitCode, output := runWebhook("--reconcile-window=-1s")
+
+		Expect(exitCode).To(Equal(1), output)
+		Expect(output).To(ContainSubstring("Invalid reconcile window"))
+		Expect(output).NotTo(ContainSubstring("Failed to load client CA"))
+		Expect(output).NotTo(ContainSubstring(nextStep))
+	})
 })
 
 // admissionFixture runs the admission server as main() creates it, in front of
@@ -302,7 +320,16 @@ func newAdmissionFixture() *admissionFixture {
 			Ports:     []corev1.ServicePort{{Port: 80, Protocol: corev1.ProtocolTCP}},
 		},
 	})
-	fixture.handler = &WebhookHandler{clientset: fixture.clientset, allocator: allocator, cache: NewOSCache(cacheTTL)}
+	fixture.handler = &WebhookHandler{clientset: fixture.clientset, allocator: allocator}
+	signer, err := newMarkerSigner()
+	Expect(err).NotTo(HaveOccurred())
+	fixture.handler.markers = newMarkerKeys(signer, fixture.clientset, "k2s-webhook")
+	fixture.handler.markers.setPublished(true)
+	// The worker is not started and every trigger schedules one immediate pass,
+	// so that the specs observe the passes that requests schedule.
+	fixture.handler.reconciler = newReconciler(fixture.clientset, allocator, fixture.handler.markers, defaultReconcileWindow)
+	fixture.handler.reconciler.passDelays = []time.Duration{0}
+	DeferCleanup(fixture.handler.reconciler.shutdown, time.Duration(0))
 
 	server, err := newAdmissionServer("", fixture.handler, servingCert, clientCAs)
 	Expect(err).NotTo(HaveOccurred())
@@ -383,10 +410,9 @@ func (f *admissionFixture) reservations() map[string]time.Time {
 	return maps.Clone(f.handler.allocator.inFlight)
 }
 
-func (f *admissionFixture) cachedWorkloads() map[string]osCacheEntry {
-	f.handler.cache.mu.RLock()
-	defer f.handler.cache.mu.RUnlock()
-	return maps.Clone(f.handler.cache.entries)
+// passes returns the number of reconciliation passes that requests scheduled.
+func (f *admissionFixture) passes() int {
+	return f.handler.reconciler.queue.Len()
 }
 
 // changes returns the requests with which the handlers changed the cluster.
@@ -405,13 +431,13 @@ func (f *admissionFixture) changes() []string {
 func admissionRequests() map[string]*admissionv1.AdmissionReview {
 	return map[string]*admissionv1.AdmissionReview{
 		"/mutate":          serviceReview(false),
-		"/mutate-workload": workloadReview(),
+		"/mutate-workload": workloadReview(false),
 	}
 }
 
 // serviceReview is the admission request for a Service without a ClusterIP.
 func serviceReview(dryRun bool) *admissionv1.AdmissionReview {
-	return newReview("Service", dryRun, &corev1.Service{
+	return newReview(dryRun, &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{Name: "new", Namespace: "default"},
 		Spec: corev1.ServiceSpec{
 			Selector: map[string]string{"app": "new"},
@@ -422,9 +448,9 @@ func serviceReview(dryRun bool) *admissionv1.AdmissionReview {
 
 // workloadReview is the request that a forged call used to send: a Windows
 // workload whose pod labels match the selector of an existing Service, which
-// makes the handler delete and recreate that Service.
-func workloadReview() *admissionv1.AdmissionReview {
-	return newReview("Deployment", false, &appsv1.Deployment{
+// made the handler delete and recreate that Service.
+func workloadReview(dryRun bool) *admissionv1.AdmissionReview {
+	return newReview(dryRun, &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: "forged", Namespace: "default"},
 		Spec: appsv1.DeploymentSpec{
 			Template: corev1.PodTemplateSpec{
@@ -435,8 +461,29 @@ func workloadReview() *admissionv1.AdmissionReview {
 	})
 }
 
-func newReview(kind string, dryRun bool, object any) *admissionv1.AdmissionReview {
+// newReview returns the AdmissionReview with which the kube-apiserver admits
+// the CREATE of object.
+func newReview(dryRun bool, object admittedObject) *admissionv1.AdmissionReview {
 	GinkgoHelper()
+
+	var kind metav1.GroupVersionKind
+	var resource metav1.GroupVersionResource
+	switch object.(type) {
+	case *corev1.Service:
+		kind, resource = serviceKind, serviceResource
+	case *appsv1.Deployment:
+		kind = metav1.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}
+	case *appsv1.StatefulSet:
+		kind = metav1.GroupVersionKind{Group: "apps", Version: "v1", Kind: "StatefulSet"}
+	case *appsv1.DaemonSet:
+		kind = metav1.GroupVersionKind{Group: "apps", Version: "v1", Kind: "DaemonSet"}
+	default:
+		Fail(fmt.Sprintf("unexpected object %T", object))
+	}
+	if workload, ok := workloadTypes[kind]; ok {
+		resource = workload.resource
+	}
+	object.GetObjectKind().SetGroupVersionKind(schema.GroupVersionKind{Group: kind.Group, Version: kind.Version, Kind: kind.Kind})
 
 	raw, err := json.Marshal(object)
 	Expect(err).NotTo(HaveOccurred())
@@ -444,8 +491,10 @@ func newReview(kind string, dryRun bool, object any) *admissionv1.AdmissionRevie
 		TypeMeta: metav1.TypeMeta{APIVersion: "admission.k8s.io/v1", Kind: "AdmissionReview"},
 		Request: &admissionv1.AdmissionRequest{
 			UID:       "test",
-			Kind:      metav1.GroupVersionKind{Kind: kind},
-			Namespace: "default",
+			Kind:      kind,
+			Resource:  resource,
+			Name:      object.GetName(),
+			Namespace: object.GetNamespace(),
 			Operation: admissionv1.Create,
 			DryRun:    &dryRun,
 			Object:    runtime.RawExtension{Raw: raw},
@@ -458,11 +507,40 @@ func assignedClusterIP(review *admissionv1.AdmissionReview) string {
 	GinkgoHelper()
 
 	Expect(review.Response.Allowed).To(BeTrue())
-	var patch []struct{ Path, Value string }
-	Expect(json.Unmarshal(review.Response.Patch, &patch)).To(Succeed())
-	Expect(patch).To(HaveLen(1))
-	Expect(patch[0].Path).To(Equal("/spec/clusterIP"))
-	return patch[0].Value
+	for _, operation := range patchOperations(review.Response) {
+		if operation.Path == "/spec/clusterIP" {
+			Expect(operation.Op).To(Equal("add"))
+			Expect(operation.Value).To(BeAssignableToTypeOf(""))
+			return operation.Value.(string)
+		}
+	}
+	Fail("the answer assigns no clusterIP")
+	return ""
+}
+
+// patchOperations decodes the JSON patch of an answer.
+func patchOperations(response *admissionv1.AdmissionResponse) []jsonPatchOperation {
+	GinkgoHelper()
+
+	if len(response.Patch) == 0 {
+		Expect(response.PatchType).To(BeNil())
+		return nil
+	}
+	Expect(response.PatchType).To(HaveValue(Equal(admissionv1.PatchTypeJSONPatch)))
+	var operations []jsonPatchOperation
+	Expect(json.Unmarshal(response.Patch, &operations)).To(Succeed())
+	return operations
+}
+
+// patchPaths returns the paths that the JSON patch of an answer changes.
+func patchPaths(response *admissionv1.AdmissionResponse) []string {
+	GinkgoHelper()
+
+	var paths []string
+	for _, operation := range patchOperations(response) {
+		paths = append(paths, operation.Path)
+	}
+	return paths
 }
 
 // testCA is a certificate authority that issues the certificates of the specs.

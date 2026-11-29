@@ -282,6 +282,22 @@ function Invoke-WebhookCertificateRenewal {
     return $true
 }
 
+# Renews the client certificate with which kube-apiserver authenticates to the ClusterIP webhook (mutual TLS) when it
+# expires within 30 days, or always with -Force, using the existing client CA (a new CA is never created). The
+# certificate is verified afterwards; on failure the previous certificate is restored and verified by the script.
+function Invoke-WebhookClientCertificateRenewal {
+    Write-Log '[ClusterIP-Webhook] Renewing the kube-apiserver client certificate of the ClusterIP webhook if required...' -Console
+    try {
+        $result = Invoke-ClusterIPWebhookAuthCommand -Command 'renew' -Force:$Force -Operation 'Certificate renewal'
+        Assert-ClusterIPWebhookAuthResult -Result $result -Command 'renew' -Operation 'Certificate renewal'
+    }
+    catch {
+        Send-ErrorToCli -ErrorMessage "ClusterIP webhook client certificate renewal failed: $($_.Exception.Message)"
+        return $false
+    }
+    return $true
+}
+
 
 try {
     Start-ControlPlaneIfNotRunning
@@ -307,6 +323,7 @@ try {
             if ($webhookResult -eq $false) {
                 Write-Log "[Warning] Webhook certificate renewal had issues - see logs above" -Console
             }
+            $noErrorsOccurred = Invoke-WebhookClientCertificateRenewal
         } else {
             Write-Log "ClusterIP webhook deployment not found - skipping webhook certificate renewal" -Console
         }

@@ -449,12 +449,13 @@ k2s addons status <addon> [flags]
 
 Export an addon and its container images as an OCI artifact.
 
-Storage exports include the shared validation module and, when present, the
-storage-root `README.md` and companion license files in a `shared-scripts`
-layer, independently of image and package omission options. Other addons do
-not produce this layer. Both `storage smb` and `storage ceph` exports include
-`storage-validation.module.psm1`. Import restores these shared files to the
-`storage` addon root without replacing implementation-specific READMEs.
+Exports of addons with several implementations (e.g. `storage`, `ingress`,
+`rollout`) include the files at the addon root (such as `README.md`, companion
+license files and shared modules like `storage-validation.module.psm1`, but not
+`addon.manifest.yaml`) in a `shared-scripts` layer, independently of image and
+package omission options. Single-implementation addons do not produce this
+layer. Import restores these shared files to the addon root without replacing
+implementation-specific READMEs.
 
 importer when importing archives containing this layer.
 
@@ -578,7 +579,7 @@ k2s system package [flags]
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--target-dir` | `-d` | **Required.** Target directory |
-| `--name` | `-n` | **Required.** Package zip file name |
+| `--name` | `-n` | **Required.** Package zip file name; must end with `.zip` |
 | `--for-offline-installation` | | Create offline package |
 | `--delta-package` | | Create a delta package |
 | `--package-version-from` | | Base full-package zip (required with `--delta-package`) |
@@ -609,7 +610,7 @@ Example for node package with GPU support:
 k2s system package --node-package --os debian13 --include-gpu --target-dir "C:\out" --name "debian13-gpu.zip"
 ```
 
-Example for an arm64 node package, run on a Linux arm64 host:
+Example for an arm64 node package, run on a Linux arm64 host (prerequisites: [Node Package on a Linux Host](../op-manual/creating-offline-package.md#node-package-on-a-linux-host)):
 
 ```console
 sudo k2s system package --node-package --os debian13 --arch arm64 --target-dir /tmp/out --name debian13-node-arm64.zip
@@ -793,7 +794,7 @@ Currently, `node` commands document and support additional Linux worker nodes on
 
 ### node add
 
-Add a node to the cluster. Currently, this is documented for Linux worker nodes.
+Add a Linux worker node to the cluster over SSH. The node's OS and CPU architecture are detected automatically; an unsupported OS or architecture prints a warning and no node is added. The lowercased hostname of the node becomes its Kubernetes node name.
 
 ```console
 k2s node add [flags]

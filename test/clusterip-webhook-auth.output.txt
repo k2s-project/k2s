@@ -221,9 +221,36 @@ K2S-WEBHOOK-AUTH-OK:renew
 [ClusterIPWebhookAuth] backed up '/etc/kubernetes/k2s-webhook-auth/client.crt' to '/etc/kubernetes/k2s-webhook-auth-backup/client.crt'
 [ClusterIPWebhookAuth] renewed kube-apiserver client certificate '/etc/kubernetes/k2s-webhook-auth/client.crt'
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io has failurePolicy Ignore: kube-apiserver admits a Service without it if the call fails; the admission metrics detect this
+[ClusterIPWebhookAuth] rotation settlement: client certificate (SHA-256 fingerprint <SHA-256>) changed 0s ago (renew); kube-apiserver closes its webhook connections when it notices the change
+[ClusterIPWebhookAuth] rotation settlement: waiting 15s until idle connections with the previous certificate have expired
+[ClusterIPWebhookAuth] rotation settlement: priming dry-run
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io assigned 172.21.0.50 to the dry-run Service (calls 1, failed 0, failed open 0, rejected 0, reset 0)
+[ClusterIPWebhookAuth] rotation settlement: the webhook admitted the priming dry-run (ok), possibly over a connection with the previous certificate; rotation not observed, waiting 315s until kube-apiserver has checked the certificate
+[ClusterIPWebhookAuth] rotation settlement: final dry-run 1
+[ClusterIPWebhookAuth] webhook clusterip.k2s.io assigned 172.21.0.50 to the dry-run Service (calls 1, failed 0, failed open 0, rejected 0, reset 0)
+[ClusterIPWebhookAuth] rotation settlement: settled (rotation not observed; verified after the rotation window of 330s); the final dry-run was admitted by the webhook
 [ClusterIPWebhookAuth] verified: the webhook refuses clients without certificate and accepts the client certificate, and kube-apiserver calls it successfully
 [ClusterIPWebhookAuth] webhook authentication works with the renewed client certificate
+[ClusterIPWebhookAuth] rotation settlement: removed the marker '/etc/kubernetes/.k2s-webhook-auth-rotation'
+K2S-WEBHOOK-AUTH-OK:renew
+=== renew/forced-rotation-observed exit=0
+[ClusterIPWebhookAuth] verifying webhook authentication with the current client certificate
+[ClusterIPWebhookAuth] webhook clusterip.k2s.io has failurePolicy Ignore: kube-apiserver admits a Service without it if the call fails; the admission metrics detect this
+[ClusterIPWebhookAuth] webhook clusterip.k2s.io assigned 172.21.0.50 to the dry-run Service (calls 1, failed 0, failed open 0, rejected 0, reset 0)
+[ClusterIPWebhookAuth] verified: the webhook refuses clients without certificate and accepts the client certificate, and kube-apiserver calls it successfully
+[ClusterIPWebhookAuth] backed up '/etc/kubernetes/k2s-webhook-auth/client.crt' to '/etc/kubernetes/k2s-webhook-auth-backup/client.crt'
+[ClusterIPWebhookAuth] renewed kube-apiserver client certificate '/etc/kubernetes/k2s-webhook-auth/client.crt'
+[ClusterIPWebhookAuth] webhook clusterip.k2s.io has failurePolicy Ignore: kube-apiserver admits a Service without it if the call fails; the admission metrics detect this
+[ClusterIPWebhookAuth] rotation settlement: client certificate (SHA-256 fingerprint <SHA-256>) changed 0s ago (renew); kube-apiserver closes its webhook connections when it notices the change
+[ClusterIPWebhookAuth] rotation settlement: waiting 15s until idle connections with the previous certificate have expired
+[ClusterIPWebhookAuth] rotation settlement: priming dry-run
+[ClusterIPWebhookAuth] rotation settlement: the priming call failed as expected for a certificate rotation (the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); kube-apiserver now uses new connections
+[ClusterIPWebhookAuth] rotation settlement: final dry-run 1
+[ClusterIPWebhookAuth] webhook clusterip.k2s.io assigned 172.21.0.50 to the dry-run Service (calls 1, failed 0, failed open 0, rejected 0, reset 0)
+[ClusterIPWebhookAuth] rotation settlement: settled (rotation observed and absorbed by the priming dry-run); the final dry-run was admitted by the webhook
+[ClusterIPWebhookAuth] verified: the webhook refuses clients without certificate and accepts the client certificate, and kube-apiserver calls it successfully
+[ClusterIPWebhookAuth] webhook authentication works with the renewed client certificate
+[ClusterIPWebhookAuth] rotation settlement: removed the marker '/etc/kubernetes/.k2s-webhook-auth-rotation'
 K2S-WEBHOOK-AUTH-OK:renew
 === renew/renewed exit=0
 [ClusterIPWebhookAuth] verifying webhook authentication with the current client certificate
@@ -234,24 +261,44 @@ K2S-WEBHOOK-AUTH-OK:renew
 [ClusterIPWebhookAuth] backed up '/etc/kubernetes/k2s-webhook-auth/client.crt' to '/etc/kubernetes/k2s-webhook-auth-backup/client.crt'
 [ClusterIPWebhookAuth] renewed kube-apiserver client certificate '/etc/kubernetes/k2s-webhook-auth/client.crt'
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io has failurePolicy Ignore: kube-apiserver admits a Service without it if the call fails; the admission metrics detect this
+[ClusterIPWebhookAuth] rotation settlement: client certificate (SHA-256 fingerprint <SHA-256>) changed 0s ago (renew); kube-apiserver closes its webhook connections when it notices the change
+[ClusterIPWebhookAuth] rotation settlement: waiting 15s until idle connections with the previous certificate have expired
+[ClusterIPWebhookAuth] rotation settlement: priming dry-run
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io assigned 172.21.0.50 to the dry-run Service (calls 1, failed 0, failed open 0, rejected 0, reset 0)
+[ClusterIPWebhookAuth] rotation settlement: the webhook admitted the priming dry-run (ok), possibly over a connection with the previous certificate; rotation not observed, waiting 315s until kube-apiserver has checked the certificate
+[ClusterIPWebhookAuth] rotation settlement: final dry-run 1
+[ClusterIPWebhookAuth] webhook clusterip.k2s.io assigned 172.21.0.50 to the dry-run Service (calls 1, failed 0, failed open 0, rejected 0, reset 0)
+[ClusterIPWebhookAuth] rotation settlement: settled (rotation not observed; verified after the rotation window of 330s); the final dry-run was admitted by the webhook
 [ClusterIPWebhookAuth] verified: the webhook refuses clients without certificate and accepts the client certificate, and kube-apiserver calls it successfully
 [ClusterIPWebhookAuth] webhook authentication works with the renewed client certificate
+[ClusterIPWebhookAuth] rotation settlement: removed the marker '/etc/kubernetes/.k2s-webhook-auth-rotation'
 K2S-WEBHOOK-AUTH-OK:renew
 === renew/renewed-without-backup exit=0
 [ClusterIPWebhookAuth] renewing without a certificate to restore: client certificate or key is missing
 [ClusterIPWebhookAuth] renewed kube-apiserver client certificate '/etc/kubernetes/k2s-webhook-auth/client.crt'
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io has failurePolicy Ignore: kube-apiserver admits a Service without it if the call fails; the admission metrics detect this
+[ClusterIPWebhookAuth] rotation settlement: client certificate (SHA-256 fingerprint <SHA-256>) changed 0s ago (renew); kube-apiserver closes its webhook connections when it notices the change
+[ClusterIPWebhookAuth] rotation settlement: waiting 15s until idle connections with the previous certificate have expired
+[ClusterIPWebhookAuth] rotation settlement: priming dry-run
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io assigned 172.21.0.50 to the dry-run Service (calls 1, failed 0, failed open 0, rejected 0, reset 0)
+[ClusterIPWebhookAuth] rotation settlement: the webhook admitted the priming dry-run (ok), possibly over a connection with the previous certificate; rotation not observed, waiting 315s until kube-apiserver has checked the certificate
+[ClusterIPWebhookAuth] rotation settlement: final dry-run 1
+[ClusterIPWebhookAuth] webhook clusterip.k2s.io assigned 172.21.0.50 to the dry-run Service (calls 1, failed 0, failed open 0, rejected 0, reset 0)
+[ClusterIPWebhookAuth] rotation settlement: settled (rotation not observed; verified after the rotation window of 330s); the final dry-run was admitted by the webhook
 [ClusterIPWebhookAuth] verified: the webhook refuses clients without certificate and accepts the client certificate, and kube-apiserver calls it successfully
 [ClusterIPWebhookAuth] webhook authentication works with the renewed client certificate
+[ClusterIPWebhookAuth] rotation settlement: removed the marker '/etc/kubernetes/.k2s-webhook-auth-rotation'
 K2S-WEBHOOK-AUTH-OK:renew
 === renew/unverified-without-backup exit=1
 [ClusterIPWebhookAuth] renewing without a certificate to restore: client certificate or key is missing
 [ClusterIPWebhookAuth] renewed kube-apiserver client certificate '/etc/kubernetes/k2s-webhook-auth/client.crt'
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io has failurePolicy Ignore: kube-apiserver admits a Service without it if the call fails; the admission metrics detect this
-[ClusterIPWebhookAuth] not verified yet (admission-fail-open: the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); retrying in 5s
-[ClusterIPWebhookAuth] not verified yet (admission-fail-open: the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); retrying in 5s
+[ClusterIPWebhookAuth] rotation settlement: client certificate (SHA-256 fingerprint <SHA-256>) changed 0s ago (renew); kube-apiserver closes its webhook connections when it notices the change
+[ClusterIPWebhookAuth] rotation settlement: waiting 15s until idle connections with the previous certificate have expired
+[ClusterIPWebhookAuth] rotation settlement: priming dry-run
+[ClusterIPWebhookAuth] rotation settlement: the priming call failed as expected for a certificate rotation (the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); kube-apiserver now uses new connections
+[ClusterIPWebhookAuth] rotation settlement: final dry-run 1
+[ClusterIPWebhookAuth] rotation settlement: the final call failed like a rotation; a second failure is never tolerated
 [ClusterIPWebhookAuth] ERROR: verification failed (admission-fail-open): the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log
 [ClusterIPWebhookAuth] ERROR: webhook authentication does not work with the renewed client certificate (admission-fail-open) and there is no previous certificate to restore; kube-apiserver was not restarted. Check kube-apiserver and the webhook, then run verify
 === renew/current-certificate-not-working exit=1
@@ -276,13 +323,23 @@ K2S-WEBHOOK-AUTH-OK:renew
 [ClusterIPWebhookAuth] backed up '/etc/kubernetes/k2s-webhook-auth/client.crt' to '/etc/kubernetes/k2s-webhook-auth-backup/client.crt'
 [ClusterIPWebhookAuth] renewed kube-apiserver client certificate '/etc/kubernetes/k2s-webhook-auth/client.crt'
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io has failurePolicy Ignore: kube-apiserver admits a Service without it if the call fails; the admission metrics detect this
+[ClusterIPWebhookAuth] rotation settlement: client certificate (SHA-256 fingerprint <SHA-256>) changed 0s ago (renew); kube-apiserver closes its webhook connections when it notices the change
+[ClusterIPWebhookAuth] rotation settlement: waiting 15s until idle connections with the previous certificate have expired
 [ClusterIPWebhookAuth] not verified yet (client-cert-rejected: 172.21.0.12:443 refused the client certificate (alert:48, unknown CA: run publish, then restart the webhook)); retrying in 5s
 [ClusterIPWebhookAuth] not verified yet (client-cert-rejected: 172.21.0.12:443 refused the client certificate (alert:48, unknown CA: run publish, then restart the webhook)); retrying in 5s
 [ClusterIPWebhookAuth] ERROR: verification failed (client-cert-rejected): 172.21.0.12:443 refused the client certificate (alert:48, unknown CA: run publish, then restart the webhook)
 [ClusterIPWebhookAuth] ERROR: webhook authentication does not work with the renewed client certificate (client-cert-rejected); restoring the previous certificate
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io has failurePolicy Ignore: kube-apiserver admits a Service without it if the call fails; the admission metrics detect this
+[ClusterIPWebhookAuth] rotation settlement: client certificate (SHA-256 fingerprint <SHA-256>) changed 0s ago (restore); kube-apiserver closes its webhook connections when it notices the change
+[ClusterIPWebhookAuth] rotation settlement: waiting 15s until idle connections with the previous certificate have expired
+[ClusterIPWebhookAuth] rotation settlement: priming dry-run
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io assigned 172.21.0.50 to the dry-run Service (calls 1, failed 0, failed open 0, rejected 0, reset 0)
+[ClusterIPWebhookAuth] rotation settlement: the webhook admitted the priming dry-run (ok), possibly over a connection with the previous certificate; rotation not observed, waiting 315s until kube-apiserver has checked the certificate
+[ClusterIPWebhookAuth] rotation settlement: final dry-run 1
+[ClusterIPWebhookAuth] webhook clusterip.k2s.io assigned 172.21.0.50 to the dry-run Service (calls 1, failed 0, failed open 0, rejected 0, reset 0)
+[ClusterIPWebhookAuth] rotation settlement: settled (rotation not observed; verified after the rotation window of 330s); the final dry-run was admitted by the webhook
 [ClusterIPWebhookAuth] verified: the webhook refuses clients without certificate and accepts the client certificate, and kube-apiserver calls it successfully
+[ClusterIPWebhookAuth] rotation settlement: removed the marker '/etc/kubernetes/.k2s-webhook-auth-rotation'
 [ClusterIPWebhookAuth] ERROR: previous client certificate restored; webhook authentication works with it
 === renew/restore-unverified exit=6
 [ClusterIPWebhookAuth] verifying webhook authentication with the current client certificate
@@ -292,13 +349,21 @@ K2S-WEBHOOK-AUTH-OK:renew
 [ClusterIPWebhookAuth] backed up '/etc/kubernetes/k2s-webhook-auth/client.crt' to '/etc/kubernetes/k2s-webhook-auth-backup/client.crt'
 [ClusterIPWebhookAuth] renewed kube-apiserver client certificate '/etc/kubernetes/k2s-webhook-auth/client.crt'
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io has failurePolicy Ignore: kube-apiserver admits a Service without it if the call fails; the admission metrics detect this
-[ClusterIPWebhookAuth] not verified yet (admission-fail-open: the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); retrying in 5s
-[ClusterIPWebhookAuth] not verified yet (admission-fail-open: the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); retrying in 5s
+[ClusterIPWebhookAuth] rotation settlement: client certificate (SHA-256 fingerprint <SHA-256>) changed 0s ago (renew); kube-apiserver closes its webhook connections when it notices the change
+[ClusterIPWebhookAuth] rotation settlement: waiting 15s until idle connections with the previous certificate have expired
+[ClusterIPWebhookAuth] rotation settlement: priming dry-run
+[ClusterIPWebhookAuth] rotation settlement: the priming call failed as expected for a certificate rotation (the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); kube-apiserver now uses new connections
+[ClusterIPWebhookAuth] rotation settlement: final dry-run 1
+[ClusterIPWebhookAuth] rotation settlement: the final call failed like a rotation; a second failure is never tolerated
 [ClusterIPWebhookAuth] ERROR: verification failed (admission-fail-open): the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log
 [ClusterIPWebhookAuth] ERROR: webhook authentication does not work with the renewed client certificate (admission-fail-open); restoring the previous certificate
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io has failurePolicy Ignore: kube-apiserver admits a Service without it if the call fails; the admission metrics detect this
-[ClusterIPWebhookAuth] not verified yet (admission-fail-open: the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); retrying in 5s
-[ClusterIPWebhookAuth] not verified yet (admission-fail-open: the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); retrying in 5s
+[ClusterIPWebhookAuth] rotation settlement: client certificate (SHA-256 fingerprint <SHA-256>) changed 0s ago (restore); kube-apiserver closes its webhook connections when it notices the change
+[ClusterIPWebhookAuth] rotation settlement: waiting 15s until idle connections with the previous certificate have expired
+[ClusterIPWebhookAuth] rotation settlement: priming dry-run
+[ClusterIPWebhookAuth] rotation settlement: the priming call failed as expected for a certificate rotation (the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); kube-apiserver now uses new connections
+[ClusterIPWebhookAuth] rotation settlement: final dry-run 1
+[ClusterIPWebhookAuth] rotation settlement: the final call failed like a rotation; a second failure is never tolerated
 [ClusterIPWebhookAuth] ERROR: verification failed (admission-fail-open): the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log
 [ClusterIPWebhookAuth] ERROR: previous client certificate restored, but webhook authentication could not be verified (admission-fail-open)
 === renew/restore-failed exit=6
@@ -309,8 +374,12 @@ K2S-WEBHOOK-AUTH-OK:renew
 [ClusterIPWebhookAuth] backed up '/etc/kubernetes/k2s-webhook-auth/client.crt' to '/etc/kubernetes/k2s-webhook-auth-backup/client.crt'
 [ClusterIPWebhookAuth] renewed kube-apiserver client certificate '/etc/kubernetes/k2s-webhook-auth/client.crt'
 [ClusterIPWebhookAuth] webhook clusterip.k2s.io has failurePolicy Ignore: kube-apiserver admits a Service without it if the call fails; the admission metrics detect this
-[ClusterIPWebhookAuth] not verified yet (admission-fail-open: the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); retrying in 5s
-[ClusterIPWebhookAuth] not verified yet (admission-fail-open: the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); retrying in 5s
+[ClusterIPWebhookAuth] rotation settlement: client certificate (SHA-256 fingerprint <SHA-256>) changed 0s ago (renew); kube-apiserver closes its webhook connections when it notices the change
+[ClusterIPWebhookAuth] rotation settlement: waiting 15s until idle connections with the previous certificate have expired
+[ClusterIPWebhookAuth] rotation settlement: priming dry-run
+[ClusterIPWebhookAuth] rotation settlement: the priming call failed as expected for a certificate rotation (the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log); kube-apiserver now uses new connections
+[ClusterIPWebhookAuth] rotation settlement: final dry-run 1
+[ClusterIPWebhookAuth] rotation settlement: the final call failed like a rotation; a second failure is never tolerated
 [ClusterIPWebhookAuth] ERROR: verification failed (admission-fail-open): the call of webhook clusterip.k2s.io failed and kube-apiserver admitted the dry-run Service without it (clusterIP '172.21.0.0', calls 1, failed 1, failed open 1, rejected 0, reset 0); see the kube-apiserver log
 [ClusterIPWebhookAuth] ERROR: webhook authentication does not work with the renewed client certificate (admission-fail-open); restoring the previous certificate
 injected cp failure

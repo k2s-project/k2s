@@ -78,6 +78,9 @@ func newAdmissionServer(addr string, handler *WebhookHandler, serverCert tls.Cer
 	mux.HandleFunc("/mutate", handler.handleMutate)
 	mux.HandleFunc("/mutate-workload", handler.handleMutateWorkload)
 
+	// net/http uses ReadTimeout for an unset ReadHeaderTimeout or IdleTimeout,
+	// so every timeout is set explicitly. The kube-apiserver waits at most
+	// timeoutSeconds (10 s) for an answer.
 	return &http.Server{
 		Addr:    addr,
 		Handler: mux,
@@ -87,8 +90,15 @@ func newAdmissionServer(addr string, handler *WebhookHandler, serverCert tls.Cer
 			ClientAuth:   tls.RequireAndVerifyClientCert,
 			ClientCAs:    clientCAs,
 		},
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 10 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		// The rotation settlement of clusterip-webhook-auth.sh waits
+		// K2S_WA_IDLE_WAIT (15 s) after the client certificate of the
+		// kube-apiserver changed, so that no connection opened with the previous
+		// certificate remains. The idle timeout of HTTP/1.1 and HTTP/2 must stay
+		// below that wait.
+		IdleTimeout: 10 * time.Second,
 	}, nil
 }
 
@@ -102,9 +112,11 @@ func newHealthServer(addr string) *http.Server {
 	})
 
 	return &http.Server{
-		Addr:         addr,
-		Handler:      mux,
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 10 * time.Second,
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       10 * time.Second,
 	}
 }

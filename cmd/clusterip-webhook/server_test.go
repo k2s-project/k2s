@@ -23,6 +23,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,6 +59,12 @@ const (
 	serverAuthOnlyClient = "certificate for server authentication only"
 	servingCertificate   = "serving certificate of the webhook"
 	servingCAClient      = "client certificate of the webhook serving CA"
+
+	// rotationIdleWait is the default of K2S_WA_IDLE_WAIT in clusterip-webhook-auth.sh.
+	rotationIdleWait = 15 * time.Second
+	// idleCloseMargin is the time that the admission server may take to close a
+	// connection after its idle timeout has elapsed.
+	idleCloseMargin = time.Second
 )
 
 var _ = Describe("client CA file", func() {
@@ -188,9 +195,43 @@ var _ = Describe("admission server", func() {
 		Expect(fixture.passes()).To(BeZero())
 		Expect(fixture.reservations()).To(Equal(reservations))
 	})
+
+	// The rotation settlement of clusterip-webhook-auth.sh waits K2S_WA_IDLE_WAIT
+	// before its first dry-run, so that no connection that the kube-apiserver
+	// opened with the previous client certificate is still open.
+	It("sets every timeout explicitly, with an idle timeout that ends before the idle wait of the rotation settlement", func() {
+		server, err := newAdmissionServer("", &WebhookHandler{}, tls.Certificate{}, x509.NewCertPool())
+		Expect(err).NotTo(HaveOccurred())
+
+		expectExplicitTimeouts(server)
+		Expect(server.IdleTimeout).To(BeNumerically("<=", rotationIdleWait-idleCloseMargin))
+	})
+
+	// The specs shorten the idle timeout, so that they need not wait as long as
+	// the rotation settlement.
+	DescribeTable("closes an idle connection of the kube-apiserver after the idle timeout",
+		func(useHTTP2 bool, proto string) {
+			const idleTimeout = 2 * time.Second
+			fixture = newAdmissionFixture(func(server *http.Server) { server.IdleTimeout = idleTimeout })
+			client := fixture.keepAliveClient(apiServerClient, useHTTP2)
+
+			Expect(fixture.request(client)).To(Equal(connectionUse{proto: proto, reused: false}))
+			Expect(fixture.request(client)).To(Equal(connectionUse{proto: proto, reused: true}), "the connection is not kept alive")
+
+			time.Sleep(idleTimeout + idleCloseMargin)
+
+			Expect(fixture.request(client)).To(Equal(connectionUse{proto: proto, reused: false}), "the idle connection is still open")
+		},
+		Entry("over HTTP/2", true, "HTTP/2.0"),
+		Entry("over HTTP/1.1", false, "HTTP/1.1"),
+	)
 })
 
 var _ = Describe("health server", func() {
+	It("sets every timeout explicitly", func() {
+		expectExplicitTimeouts(newHealthServer(""))
+	})
+
 	It("answers probes over plain HTTP and serves no admission endpoint", func() {
 		server := newHealthServer("")
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -262,6 +303,17 @@ var _ = Describe("webhook start-up", func() {
 	})
 })
 
+// expectExplicitTimeouts asserts that a server sets every timeout itself, as
+// net/http uses ReadTimeout for an unset ReadHeaderTimeout or IdleTimeout.
+func expectExplicitTimeouts(server *http.Server) {
+	GinkgoHelper()
+
+	Expect(server.ReadHeaderTimeout).To(BeNumerically(">", 0), "ReadHeaderTimeout")
+	Expect(server.ReadTimeout).To(BeNumerically(">", 0), "ReadTimeout")
+	Expect(server.WriteTimeout).To(BeNumerically(">", 0), "WriteTimeout")
+	Expect(server.IdleTimeout).To(BeNumerically(">", 0), "IdleTimeout")
+}
+
 // admissionFixture runs the admission server as main() creates it, in front of
 // a fake cluster with a Service that a forged workload request would recreate.
 type admissionFixture struct {
@@ -272,7 +324,8 @@ type admissionFixture struct {
 	clients   map[string]*tls.Certificate
 }
 
-func newAdmissionFixture() *admissionFixture {
+// newAdmissionFixture starts the admission server after configure has adapted it.
+func newAdmissionFixture(configure ...func(*http.Server)) *admissionFixture {
 	GinkgoHelper()
 
 	servingCAKey, servingCAPEM, err := generateCA("clusterip-webhook")
@@ -334,6 +387,9 @@ func newAdmissionFixture() *admissionFixture {
 	server, err := newAdmissionServer("", fixture.handler, servingCert, clientCAs)
 	Expect(err).NotTo(HaveOccurred())
 	server.ErrorLog = log.New(GinkgoWriter, "", 0)
+	for _, adapt := range configure {
+		adapt(server)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	Expect(err).NotTo(HaveOccurred())
 	fixture.addr = listener.Addr().String()
@@ -395,6 +451,45 @@ func (f *admissionFixture) post(config *tls.Config, endpoint string, review *adm
 	Expect(json.NewDecoder(response.Body).Decode(answer)).To(Succeed())
 	Expect(answer.Response).NotTo(BeNil())
 	return answer, nil
+}
+
+// connectionUse describes the connection that served a request.
+type connectionUse struct {
+	proto  string
+	reused bool
+}
+
+// keepAliveClient returns a client that keeps its connection to the webhook
+// open between requests, as the kube-apiserver does.
+func (f *admissionFixture) keepAliveClient(client string, useHTTP2 bool) *http.Client {
+	GinkgoHelper()
+
+	transport := &http.Transport{TLSClientConfig: f.clientConfig(client), ForceAttemptHTTP2: useHTTP2}
+	if !useHTTP2 {
+		transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	}
+	DeferCleanup(transport.CloseIdleConnections)
+	return &http.Client{Transport: transport, Timeout: 10 * time.Second}
+}
+
+// request sends a request that no admission handler serves and returns the
+// connection that served it.
+func (f *admissionFixture) request(client *http.Client) connectionUse {
+	GinkgoHelper()
+
+	use := connectionUse{}
+	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { use.reused = info.Reused }}
+	request, err := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace), http.MethodGet, "https://"+f.addr+"/", nil)
+	Expect(err).NotTo(HaveOccurred())
+
+	response, err := client.Do(request)
+	Expect(err).NotTo(HaveOccurred())
+	defer response.Body.Close()
+	_, err = io.Copy(io.Discard, response.Body)
+	Expect(err).NotTo(HaveOccurred())
+	Expect(response.StatusCode).To(Equal(http.StatusNotFound))
+	use.proto = response.Proto
+	return use
 }
 
 // reserve records an address as assigned to a Service that is being created.

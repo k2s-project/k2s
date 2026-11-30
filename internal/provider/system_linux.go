@@ -6,10 +6,10 @@
 package provider
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/k2s-project/k2s/internal/linux/lifecycle"
@@ -145,36 +145,61 @@ func (p *linuxSystemProvider) CertificateRenew(cfg SystemCertRenewConfig) error 
 	if err := exec.Command("kubeadm", "certs", "renew", "all").Run(); err != nil {
 		return err
 	}
+	return p.renewWebhookCertificates(cfg.Force)
+}
 
-	// Renew the clusterip-webhook certificate by restarting the deployment.
-	// The init container generates a fresh certificate on each Pod start.
+// renewWebhookCertificates renews the serving certificate of the clusterip-webhook by restarting its deployment (the
+// init container generates a fresh certificate on each Pod start), then the client certificate with which
+// kube-apiserver authenticates to the webhook. Both are skipped only when the deployment does not exist.
+func (p *linuxSystemProvider) renewWebhookCertificates(force bool) error {
 	slog.Info("[System] Renewing clusterip-webhook certificate")
-	checkCmd := exec.Command("kubectl", "get", "deployment", "clusterip-webhook",
-		"-n", "k2s-webhook", "--no-headers")
-	if out, err := checkCmd.CombinedOutput(); err != nil {
-		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 {
-			slog.Info("[System] clusterip-webhook deployment not found - skipping webhook cert renewal")
-			return nil
-		}
-		slog.Warn("[System] Failed to check clusterip-webhook deployment - skipping webhook cert renewal",
-			"error", err, "output", string(out))
+	deployed, err := clusterIPWebhookDeployed()
+	if err != nil {
+		return fmt.Errorf("[System] Kubernetes certificates were renewed, but the clusterip-webhook certificates were NOT renewed "+
+			"because it could not be determined whether the clusterip-webhook deployment exists; resolve the error and run "+
+			"'k2s system certificate renew' again: %w", err)
+	}
+	if !deployed {
+		slog.Info("[System] clusterip-webhook deployment not found - skipping webhook cert renewal")
 		return nil
 	}
 
-	restartCmd := exec.Command("kubectl", "rollout", "restart",
-		"deployment/clusterip-webhook", "-n", "k2s-webhook")
-	if out, err := restartCmd.CombinedOutput(); err != nil {
+	if out, err := linuxRunCombinedOutput("kubectl", "rollout", "restart",
+		"deployment/clusterip-webhook", "-n", "k2s-webhook"); err != nil {
 		return fmt.Errorf("failed to restart clusterip-webhook deployment: %w\n%s", err, out)
 	}
 
-	statusCmd := exec.Command("kubectl", "rollout", "status",
-		"deployment/clusterip-webhook", "-n", "k2s-webhook", "--timeout=120s")
-	if out, err := statusCmd.CombinedOutput(); err != nil {
+	if out, err := linuxRunCombinedOutput("kubectl", "rollout", "status",
+		"deployment/clusterip-webhook", "-n", "k2s-webhook", "--timeout=120s"); err != nil {
 		return fmt.Errorf("clusterip-webhook deployment did not become ready: %w\n%s", err, out)
 	}
 
 	slog.Info("[System] clusterip-webhook certificate renewed successfully")
-	return p.renewWebhookClientCertificate(cfg.Force)
+	return p.renewWebhookClientCertificate(force)
+}
+
+// clusterIPWebhookDeployed reports whether the clusterip-webhook deployment exists. kubectl exits with 1 for every
+// error, so a missing deployment is recognised only by the empty output of --ignore-not-found; a failed query or
+// unexpected output is an error and never means "not deployed".
+func clusterIPWebhookDeployed() (bool, error) {
+	out, err := linuxRunCombinedOutput("kubectl", "get", "deployment", "clusterip-webhook",
+		"-n", "k2s-webhook", "--ignore-not-found", "-o", "name")
+	if err != nil {
+		return false, fmt.Errorf("kubectl get failed: %w\n%s", err, out)
+	}
+	var lines []string
+	for line := range strings.Lines(string(out)) {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if slices.Contains(lines, "deployment.apps/clusterip-webhook") {
+		return true, nil
+	}
+	if len(lines) == 0 {
+		return false, nil
+	}
+	return false, fmt.Errorf("unexpected output of kubectl get: %s", strings.Join(lines, " "))
 }
 
 // renewWebhookClientCertificate renews the client certificate with which kube-apiserver authenticates to the

@@ -229,12 +229,9 @@ function Invoke-CertificateRenewalInControlPlane {
     Invoke-CertificateRenewalForKubeletInControlPlane
     Invoke-CertificateRenewalForControlPlanePods
     $healthStatus = Assert-KubeApiServerHealth
-    if ($healthStatus -eq $false) {
-        $errMsg = "kube-apiserver is not healthy after certificate renewal in time"
-        Send-ErrorToCli -ErrorMessage $errMsg
-        return $false
+    if (-not (($healthStatus -is [bool]) -and $healthStatus)) {
+        throw 'kube-apiserver is not healthy after certificate renewal in time'
     }
-    return $true
 }
 
 function Invoke-KubeConfigRefreshOnHost {
@@ -292,48 +289,70 @@ function Invoke-WebhookClientCertificateRenewal {
         Assert-ClusterIPWebhookAuthResult -Result $result -Command 'renew' -Operation 'Certificate renewal'
     }
     catch {
-        Send-ErrorToCli -ErrorMessage "ClusterIP webhook client certificate renewal failed: $($_.Exception.Message)"
-        return $false
+        throw "ClusterIP webhook client certificate renewal failed: $($_.Exception.Message)"
     }
-    return $true
 }
 
-
-try {
-    Start-ControlPlaneIfNotRunning
-
-    $noErrorsOccurred = $true
-    $certificatesValid = Assert-CertificateExpiry
-
-    if (($certificatesValid -eq $false) -or ($Force -eq $true)) {
-        if ($Force -eq $true) {
-            Write-Log "Triggering forced certificate renewal." -Console
-        }
-        $noErrorsOccurred = Invoke-CertificateRenewalInControlPlane
-        if ($noErrorsOccurred -eq $true) {
-            Invoke-KubeConfigRefreshOnHost
-        }
+# Whether the ClusterIP webhook is deployed. A failed query or unexpected output throws instead of being taken for an
+# absent webhook: the webhook certificates would otherwise be skipped silently while the renewal reports success.
+function Test-ClusterIPWebhookDeployed {
+    $ready = Assert-KubeApiServerHealth
+    if (-not (($ready -is [bool]) -and $ready)) {
+        throw 'kube-apiserver is not ready, so it cannot be determined whether the ClusterIP webhook is deployed. The ClusterIP webhook certificates were not renewed.'
     }
 
-    # Renew webhook certificate (restart deployment so init container generates fresh cert)
-    if ($noErrorsOccurred -eq $true) {
-        $webhookExists = (Invoke-CmdOnControlPlaneViaSSHKey 'kubectl get deployment clusterip-webhook -n k2s-webhook --no-headers 2>/dev/null' -IgnoreErrors).Output
-        if (-not [string]::IsNullOrWhiteSpace($webhookExists)) {
+    $query = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute 'kubectl get deployment clusterip-webhook -n k2s-webhook --ignore-not-found -o name' -IgnoreErrors
+    $lines = @(@($query.Output) | ForEach-Object { "$_" -split "`r?`n" } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    if (-not $query.Success) {
+        $detail = if ($lines.Count -gt 0) { " ($($lines -join ' '))" } else { '' }
+        throw "Could not determine whether the ClusterIP webhook is deployed: the query failed with exit code $($query.ExitCode)$detail. The ClusterIP webhook certificates were not renewed."
+    }
+    if ($lines -ccontains 'deployment.apps/clusterip-webhook') {
+        return $true
+    }
+    if ($lines.Count -eq 0) {
+        return $false
+    }
+    throw "Could not determine whether the ClusterIP webhook is deployed: the query returned unexpected output ($($lines -join ' ')). The ClusterIP webhook certificates were not renewed."
+}
+
+# Renews the certificates and reports the result to the CLI exactly once. The renewal steps report failures only by
+# throwing, so that no output of a step can be mistaken for the result of the renewal.
+function Invoke-CertificateRenewal {
+    try {
+        Start-ControlPlaneIfNotRunning
+
+        $certificatesValid = Assert-CertificateExpiry
+
+        if (($certificatesValid -eq $false) -or ($Force -eq $true)) {
+            if ($Force -eq $true) {
+                Write-Log "Triggering forced certificate renewal." -Console
+            }
+            Invoke-CertificateRenewalInControlPlane
+            Invoke-KubeConfigRefreshOnHost
+        }
+
+        # Renew webhook certificate (restart deployment so init container generates fresh cert)
+        if (Test-ClusterIPWebhookDeployed) {
             $webhookResult = Invoke-WebhookCertificateRenewal
             if ($webhookResult -eq $false) {
                 Write-Log "[Warning] Webhook certificate renewal had issues - see logs above" -Console
             }
-            $noErrorsOccurred = Invoke-WebhookClientCertificateRenewal
+            Invoke-WebhookClientCertificateRenewal
         } else {
             Write-Log "ClusterIP webhook deployment not found - skipping webhook certificate renewal" -Console
         }
-    }
 
-    if ($EncodeStructuredOutput -and $noErrorsOccurred) {
-        Send-ToCli -MessageType $MessageType -Message @{Error = $null}
+        if ($EncodeStructuredOutput -eq $true) {
+            Send-ToCli -MessageType $MessageType -Message @{Error = $null}
+        }
     }
+    catch {
+        Send-ErrorToCli -ErrorMessage $_.Exception.Message
+    }
+    finally {
+        Stop-ControlPlaneIfStartedByThisScript
+    }
+}
 
-}
-finally {
-    Stop-ControlPlaneIfStartedByThisScript
-}
+Invoke-CertificateRenewal

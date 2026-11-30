@@ -1093,7 +1093,7 @@ Describe 'Lifecycle integration of the webhook client authentication' -Tag 'unit
         $linuxBackup | Should -Match '(?s)ExcludedClusterResources: \[\]string\{[^}]*"mutatingwebhookconfigurations"'
     }
 
-    It 'renews the client certificate during certificate renewal with the existing CA and reports failures' {
+    It 'renews the client certificate during certificate renewal with the existing CA' {
         $renewPath = Join-Path $repositoryRoot 'lib\scripts\windows\host\system\certificate\renew.ps1'
         $renewTokens = $null
         $renewErrors = $null
@@ -1104,11 +1104,8 @@ Describe 'Lifecycle integration of the webhook client authentication' -Tag 'unit
         $text = $renewal.Extent.Text
         $text | Should -Match "Invoke-ClusterIPWebhookAuthCommand -Command 'renew' -Force:\`$Force -Operation 'Certificate renewal'"
         $text | Should -Match "Assert-ClusterIPWebhookAuthResult -Result \`$result -Command 'renew' -Operation 'Certificate renewal'"
-        $text | Should -Match '(?s)catch \{\s*Send-ErrorToCli[^}]*return \$false'
         $text | Should -Not -Match "Command '(provision|ensure-apiserver|publish)'" -Because 'renewal never creates a client CA'
-
-        $script = [IO.File]::ReadAllText($renewPath)
-        $script | Should -Match '(?s)\$webhookResult = Invoke-WebhookCertificateRenewal.*?\$noErrorsOccurred = Invoke-WebhookClientCertificateRenewal' -Because 'the client certificate is renewed after the serving certificate, only when the webhook is deployed'
+        # The order of the renewals and the reporting of their failures are tested in renew.unit.tests.ps1.
     }
 
     It 'exports only the helpers used by update and renewal and resolves the helper from clusterip-webhook-auth.module' {

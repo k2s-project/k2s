@@ -857,9 +857,7 @@ var _ = Describe("Service reconciliation", func() {
 				errors.New("failed quota: team-quota: unsupported resource")), false),
 			Entry("a denied request", forbidden(), false),
 			Entry("an existing Service", alreadyExists(), false),
-			Entry("an allocated clusterIP", k8serrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Service").GroupKind(), "web",
-				field.ErrorList{field.Invalid(field.NewPath("spec", "clusterIPs").Index(0), "172.21.0.10",
-					"failed to allocate IP 172.21.0.10: provided IP is already allocated")}), false),
+			Entry("an allocated clusterIP", clusterIPAllocated("web", "172.21.0.10"), false),
 			Entry("a bad request that mentions a quota", k8serrors.NewBadRequest("exceeded quota: team-quota"), false),
 			Entry("an expired deadline", &url.Error{Op: "Post", URL: "https://kube-apiserver", Err: context.DeadlineExceeded}, false),
 			Entry("a canceled request", context.Canceled, false),
@@ -924,6 +922,194 @@ var _ = Describe("Service reconciliation", func() {
 			Expect(time.Since(started)).To(BeNumerically("<", f.reconciler.budget.retryDelay))
 			Expect(err).To(MatchError(ContainSubstring("exceeded quota")))
 			Expect(f.actions("create", "services")).To(Equal(1))
+		})
+	})
+
+	Describe("reservation of the clusterIP of a recreated Service", func() {
+		It("lasts from the delete until the replacement exists", func() {
+			f := newClusterFixture()
+			svc := f.windowsScenario()
+			f.expireReservations()
+			var reserved []string
+			f.reconciler.clientset = &deadlineClientset{Clientset: f.clientset, afterDelete: func() {
+				reserved = inFlightIPs(f.reconciler.allocator)
+			}}
+
+			f.runPasses()
+
+			Expect(reserved).To(Equal([]string{svc.Spec.ClusterIP}))
+			created := f.created()
+			Expect(created).To(HaveLen(1))
+			Expect(created[0].service.Spec.ClusterIP).To(BeEmpty())
+			Expect(inFlightIPs(f.reconciler.allocator)).To(BeEmpty())
+			Expect(clusterIPOf(f.admit(newService("team-b", "api", map[string]string{"app": "api"})))).To(
+				Equal(svc.Spec.ClusterIP))
+		})
+
+		DescribeTable("keeps the address from other Services until the restore",
+			func(admitAfterDelete bool) {
+				f := newClusterFixture()
+				svc := f.windowsScenario()
+				f.expireReservations()
+				logs := captureLogs()
+				f.enforceUniqueClusterIPs()
+				f.failCreates(forbidden())
+				var other *corev1.Service
+				var reservedUntilThen time.Time
+				admitOther := func() {
+					api := newService("team-b", "api", map[string]string{"app": "api"})
+					other = f.persist(applyPatch(api, f.admit(api)))
+					reservedUntilThen = reservedUntil(f.reconciler.allocator, svc.Spec.ClusterIP)
+				}
+				clientset := &deadlineClientset{Clientset: f.clientset}
+				if admitAfterDelete {
+					clientset.afterDelete = admitOther
+				} else {
+					clientset.beforeCreate = func(sent *corev1.Service) {
+						if sent.Spec.ClusterIP != "" {
+							admitOther()
+						}
+					}
+				}
+				f.reconciler.clientset = clientset
+
+				f.runPasses()
+
+				Expect(other).NotTo(BeNil())
+				Expect(other.Spec.ClusterIP).To(Equal("172.21.0.51"))
+				expectOutcome(logs.record("[Reconcile] Restored Service with its original clusterIP"), "WARN", true)
+				services := f.services()
+				Expect(services).To(HaveKeyWithValue("team-a/web", HaveField("Spec.ClusterIP", svc.Spec.ClusterIP)))
+				Expect(services).To(HaveKeyWithValue("team-b/api", And(
+					HaveField("UID", other.UID), HaveField("Spec.ClusterIP", other.Spec.ClusterIP))))
+				deleted := f.deleted()
+				Expect(deleted).To(HaveLen(1))
+				Expect(deleted[0].preconditions.UID).To(HaveValue(Equal(svc.UID)))
+				Expect(deleted[0].preconditions.ResourceVersion).To(HaveValue(Equal(svc.ResourceVersion)))
+				creates := clientset.recorded()
+				Expect(creates).To(HaveLen(2))
+				Expect(creates[1].restore).To(BeTrue())
+				Expect(reservedUntilThen).To(BeTemporally("==", creates[1].deadline))
+				Expect(inFlightIPs(f.reconciler.allocator)).To(Equal([]string{other.Spec.ClusterIP}))
+			},
+			Entry("admitted right after the delete", true),
+			Entry("admitted right before the restore", false),
+		)
+
+		DescribeTable("cannot keep the address from a Service that the webhook does not assign it to",
+			func(admitted bool) {
+				f := newClusterFixture()
+				svc := f.windowsScenario()
+				f.expireReservations()
+				logs := captureLogs()
+				f.enforceUniqueClusterIPs()
+				f.failCreates(forbidden())
+				var other *corev1.Service
+				f.reconciler.clientset = &deadlineClientset{Clientset: f.clientset, afterDelete: func() {
+					api := newService("team-b", "api", map[string]string{"app": "api"})
+					api.Spec.ClusterIP = svc.Spec.ClusterIP
+					if admitted {
+						api = applyPatch(api, f.admit(api))
+					}
+					other = f.persist(api)
+				}}
+
+				f.runPasses()
+
+				Expect(other).NotTo(BeNil())
+				record := logs.record("[Reconcile] Failed to restore Service, it must be recreated manually")
+				expectOutcome(record, "ERROR", false)
+				Expect(record).To(HaveKeyWithValue("restoreError", ContainSubstring("provided IP is already allocated")))
+				Expect(f.actions("create", "services")).To(Equal(2))
+				services := f.services()
+				Expect(services).NotTo(HaveKey("team-a/web"))
+				Expect(services).To(HaveKeyWithValue("team-b/api", And(
+					HaveField("UID", other.UID), HaveField("Spec.ClusterIP", svc.Spec.ClusterIP))))
+				Expect(f.deleted()).To(HaveLen(1))
+				Expect(inFlightIPs(f.reconciler.allocator)).To(BeEmpty())
+			},
+			Entry("a client requests it explicitly", true),
+			Entry("the kube-apiserver assigns it while the webhook is bypassed", false),
+		)
+
+		DescribeTable("ends when the delete fails",
+			func(failDelete func(f *clusterFixture, svc *corev1.Service)) {
+				f := newClusterFixture()
+				svc := f.windowsScenario()
+				f.expireReservations()
+				failDelete(f, svc)
+
+				f.runPasses()
+
+				Expect(f.actions("delete", "services")).To(Equal(1))
+				Expect(f.deleted()).To(BeEmpty())
+				Expect(f.created()).To(BeEmpty())
+				Expect(f.services()).To(HaveKeyWithValue("team-a/web", HaveField("Spec.ClusterIP", svc.Spec.ClusterIP)))
+				Expect(inFlightIPs(f.reconciler.allocator)).To(BeEmpty())
+			},
+			Entry("because the Service changed", func(f *clusterFixture, svc *corev1.Service) {
+				changed := svc.DeepCopy()
+				changed.Labels = map[string]string{"changed": "true"}
+				var once sync.Once
+				f.clientset.PrependReactor("delete", "services", func(k8stesting.Action) (bool, runtime.Object, error) {
+					once.Do(func() { f.updateService(changed) })
+					return false, nil, nil
+				})
+			}),
+			Entry("because the kube-apiserver fails", func(f *clusterFixture, _ *corev1.Service) {
+				f.clientset.PrependReactor("delete", "services", func(k8stesting.Action) (bool, runtime.Object, error) {
+					return true, nil, k8serrors.NewInternalError(errors.New("etcd unavailable"))
+				})
+			}),
+		)
+
+		Context("next to other holds of the address", func() {
+			const ip = "172.21.0.50"
+			var allocator *IPAllocator
+
+			BeforeEach(func() {
+				var err error
+				allocator, err = NewIPAllocator(defaultLinuxSubnet, defaultWindowsSubnet, defaultReservedIPs)
+				Expect(err).NotTo(HaveOccurred())
+			})
+
+			It("does not shorten a longer hold", func() {
+				longer := time.Now().Add(time.Minute)
+				allocator.inFlight[ip] = longer
+
+				release := allocator.reserve(ip, time.Now().Add(recreateTimeout))
+				Expect(reservedUntil(allocator, ip)).To(BeTemporally("==", longer))
+				release()
+
+				Expect(reservedUntil(allocator, ip)).To(BeTemporally("==", longer))
+			})
+
+			It("restores a shorter hold that it extended", func() {
+				shorter := time.Now().Add(inFlightTTL)
+				allocator.inFlight[ip] = shorter
+				expiry := time.Now().Add(recreateTimeout)
+
+				release := allocator.reserve(ip, expiry)
+				Expect(reservedUntil(allocator, ip)).To(BeTemporally("==", expiry))
+				release()
+
+				Expect(reservedUntil(allocator, ip)).To(BeTemporally("==", shorter))
+			})
+
+			It("does not end a hold that began after it expired", func() {
+				expiry := time.Now().Add(recreateTimeout)
+				release := allocator.reserve(ip, expiry)
+				release()
+				Expect(inFlightIPs(allocator)).To(BeEmpty())
+
+				release = allocator.reserve(ip, expiry)
+				// The cleanup evicted the reservation and an admission assigned the address.
+				later := expiry.Add(inFlightTTL)
+				allocator.inFlight[ip] = later
+				release()
+
+				Expect(reservedUntil(allocator, ip)).To(BeTemporally("==", later))
+			})
 		})
 	})
 
@@ -1087,6 +1273,15 @@ func (w *webhookInstance) admit(svc *corev1.Service) *admissionv1.AdmissionRespo
 	GinkgoHelper()
 
 	return w.handler.mutateService(newReview(false, svc.DeepCopy()).Request)
+}
+
+// expireReservations ends the reservations of the admitted Services, as the
+// cleanup does inFlightTTL after their admission.
+func (w *webhookInstance) expireReservations() {
+	allocator := w.reconciler.allocator
+	allocator.mu.Lock()
+	defer allocator.mu.Unlock()
+	clear(allocator.inFlight)
 }
 
 type deleteRecord struct {
@@ -1260,6 +1455,26 @@ func (f *clusterFixture) onCreate(decide func(*corev1.Service) error) {
 			return true, nil, err
 		}
 		return false, nil, nil
+	})
+}
+
+// enforceUniqueClusterIPs makes a create of a Service fail, as the
+// kube-apiserver does, if a stored Service has the clusterIP that it requests.
+func (f *clusterFixture) enforceUniqueClusterIPs() {
+	f.onCreate(func(sent *corev1.Service) error {
+		if sent.Spec.ClusterIP == "" {
+			return nil
+		}
+		list, err := f.clientset.Tracker().List(servicesResource, corev1.SchemeGroupVersion.WithKind("Service"), "")
+		if err != nil {
+			return err
+		}
+		for _, stored := range list.(*corev1.ServiceList).Items {
+			if stored.Spec.ClusterIP == sent.Spec.ClusterIP {
+				return clusterIPAllocated(sent.Name, sent.Spec.ClusterIP)
+			}
+		}
+		return nil
 	})
 }
 
@@ -1651,6 +1866,14 @@ func quotaExceeded() error {
 		errors.New("exceeded quota: team-quota, requested: services=1, used: services=1, limited: services=1"))
 }
 
+// clusterIPAllocated is the error of the kube-apiserver for a Service name that
+// requests the clusterIP ip of another Service.
+func clusterIPAllocated(name, ip string) error {
+	return k8serrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Service").GroupKind(), name,
+		field.ErrorList{field.Invalid(field.NewPath("spec", "clusterIPs").Index(0), ip,
+			"failed to allocate IP "+ip+": provided IP is already allocated")})
+}
+
 // othersService is a Service web in team-a that another client creates.
 func othersService() *corev1.Service {
 	return &corev1.Service{
@@ -1739,15 +1962,26 @@ func expectOutcome(record map[string]any, level string, restored bool) {
 	Expect(record).To(HaveKeyWithValue("restored", restored))
 }
 
+// reservedUntil returns the end of the hold of allocator on ip, or the zero time.
+func reservedUntil(allocator *IPAllocator, ip string) time.Time {
+	allocator.mu.Lock()
+	defer allocator.mu.Unlock()
+	return allocator.inFlight[ip]
+}
+
 // deadlineClientset honors the deadlines of Service requests, which the fake
 // clientset ignores: a create that hang selects waits for its deadline, as one
 // to an unresponsive kube-apiserver does, and a delete waits deleteDelay first.
 // It records the deadline, the time left until it when the create was sent and
-// the result of every create.
+// the result of every create. afterDelete runs after every successful delete
+// and beforeCreate before every create; both run outside the lock of the fake
+// clientset, so they may admit Services.
 type deadlineClientset struct {
 	*fake.Clientset
-	hang        func(*corev1.Service) bool
-	deleteDelay time.Duration
+	hang         func(*corev1.Service) bool
+	deleteDelay  time.Duration
+	afterDelete  func()
+	beforeCreate func(*corev1.Service)
 
 	mu      sync.Mutex
 	creates []deadlineCreate
@@ -1785,6 +2019,9 @@ type deadlineServices struct {
 }
 
 func (s *deadlineServices) Create(ctx context.Context, svc *corev1.Service, opts metav1.CreateOptions) (*corev1.Service, error) {
+	if s.clientset.beforeCreate != nil {
+		s.clientset.beforeCreate(svc)
+	}
 	deadline, _ := ctx.Deadline()
 	left := time.Until(deadline)
 	var created *corev1.Service
@@ -1810,5 +2047,11 @@ func (s *deadlineServices) Delete(ctx context.Context, name string, opts metav1.
 		return &url.Error{Op: "Delete", URL: "https://kube-apiserver/api/v1/services/" + name, Err: ctx.Err()}
 	case <-timer.C:
 	}
-	return s.ServiceInterface.Delete(ctx, name, opts)
+	if err := s.ServiceInterface.Delete(ctx, name, opts); err != nil {
+		return err
+	}
+	if s.clientset.afterDelete != nil {
+		s.clientset.afterDelete()
+	}
+	return nil
 }

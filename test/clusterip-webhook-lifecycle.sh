@@ -248,34 +248,8 @@ check 'install: the webhook is deployed after Flannel and before the Windows wor
 check 'host prerequisites: openssl is required' grep -qF 'openssl' <<< "$(declare -f k2s_require_host)"
 check 'the lifecycle never disables SSH host-key checking' not grep -qiE 'StrictHostKeyChecking=(no|accept-new)' -- "$LIFECYCLE"
 
-# --- Debian delta update: kubeadm upgrade apply keeps the kube-apiserver client-certificate patch ---
-# The block that builds the kubeadm arguments is taken verbatim from apply-debian-delta.sh; only the patch
-# directory is redirected below $WORK.
-DELTA="$REPO_ROOT/lib/scripts/windows/host/system/package/scripts/apply-debian-delta.sh"
-delta_block=$(sed -n '/^    KUBEADM_UPGRADE_ARGS=(/,/^    fi$/p' -- "$DELTA")
-check 'delta: the kubeadm argument block is found' grep -qF 'K2S_KUBEADM_PATCH_DIR="/etc/kubernetes/k2s-kubeadm-patches"' <<< "$delta_block"
-check 'delta: kubeadm upgrade apply uses the argument block' grep -qF 'kubeadm upgrade apply "v${KUBE_VERSION}" "${KUBEADM_UPGRADE_ARGS[@]}"' -- "$DELTA"
-delta_args() {
-    local patch_dir="$1"
-    # shellcheck disable=SC2001 # redirect the fixed path of the script into the test directory
-    local block
-    block=$(sed "s#K2S_KUBEADM_PATCH_DIR=\"/etc/kubernetes/k2s-kubeadm-patches\"#K2S_KUBEADM_PATCH_DIR=\"$patch_dir\"#" <<< "$delta_block")
-    (eval "$block" > /dev/null; printf '%s\n' "${KUBEADM_UPGRADE_ARGS[@]}")
-}
-DELTA_DIR="$WORK/delta"
-mkdir -p -- "$DELTA_DIR/regular" "$DELTA_DIR/absent" "$DELTA_DIR/symlink" "$DELTA_DIR/directory"
-printf '[]\n' > "$DELTA_DIR/regular/kube-apiserver+json.json"
-printf '[]\n' > "$DELTA_DIR/target.json"
-ln -s -- "$DELTA_DIR/target.json" "$DELTA_DIR/symlink/kube-apiserver+json.json"
-mkdir -p -- "$DELTA_DIR/directory/kube-apiserver+json.json"
-check 'delta: a regular patch file adds --patches <dir>' \
-    eval '[[ "$(delta_args "$DELTA_DIR/regular" | tail -n 2 | paste -sd " ")" == "--patches $DELTA_DIR/regular" ]]'
-check 'delta: the existing kubeadm flags are kept with the patch' \
-    eval '[[ "$(delta_args "$DELTA_DIR/regular" | head -n 4 | paste -sd " ")" == "--yes --certificate-renewal=false --etcd-upgrade=false --ignore-preflight-errors=CoreDNSUnsupportedPlugins,ImagePull" ]]'
-check 'delta: without a patch file the arguments are unchanged' \
-    eval '[[ "$(delta_args "$DELTA_DIR/absent" | paste -sd " ")" == "--yes --certificate-renewal=false --etcd-upgrade=false --ignore-preflight-errors=CoreDNSUnsupportedPlugins,ImagePull" ]]'
-check 'delta: a symlinked patch file is not used' not eval 'delta_args "$DELTA_DIR/symlink" | grep -qxF -- --patches'
-check 'delta: a directory in place of the patch file is not used' not eval 'delta_args "$DELTA_DIR/directory" | grep -qxF -- --patches'
+# The kubeadm arguments of the Debian delta update (apply-debian-delta.sh) are tested in clusterip-webhook-auth.sh,
+# which has the kube-apiserver manifests of every configuration state.
 
 printf 'Passed=%s Failed=%s (clusterip-webhook-lifecycle.sh)\n' "$passed" "$failed"
 (( failed == 0 ))

@@ -37,6 +37,24 @@ eval "real_$(declare -f k2s_wa_require_root)"
 eval "real_$(declare -f k2s_wa_apiserver_process_states)"
 eval "real_$(declare -f k2s_wa_kubectl)"
 k2s_wa_require_root() { :; }
+# Simulated uptime and boot ID for the rotation settlement: the uptime advances with SECONDS and with the time spent in
+# mocked kubectl calls (subshells, recorded in $CASE_DIR/elapsed). UPTIME_MODE=fail makes the uptime unreadable.
+eval "real_$(declare -f k2s_wa_uptime)"
+eval "real_$(declare -f k2s_wa_boot_id)"
+UPTIME_BASE=100000 UPTIME_MODE=ok BOOT_ID_DEFAULT='3f1c2a4e-9b7d-4c1e-8a2f-5d6e7f809a1b'
+BOOT_ID="$BOOT_ID_DEFAULT"
+k2s_wa_uptime() {
+    local extra=0
+    [[ "$UPTIME_MODE" == ok ]] || return 1
+    if [[ -f "$CASE_DIR/elapsed" ]]; then extra=$(<"$CASE_DIR/elapsed"); fi
+    printf '%s\n' "$((UPTIME_BASE + SECONDS + extra))"
+}
+k2s_wa_boot_id() { printf '%s\n' "$BOOT_ID"; }
+spend() {
+    local extra=0
+    if [[ -f "$CASE_DIR/elapsed" ]]; then extra=$(<"$CASE_DIR/elapsed"); fi
+    printf '%s\n' "$((extra + $1))" > "$CASE_DIR/elapsed"
+}
 
 # kube-apiserver processes follow the flag in the case manifest, like the kubelet restarting the static Pod.
 # APISERVER: healthy, unready (/readyz fails), down (no process), flag-crashes (no process while the flag is
@@ -105,13 +123,14 @@ mock_get() {
 # fail-open calls, rejections) and series of other webhooks as noise. METRICS_MODE: fail, notype (no kube-apiserver
 # metrics), reset (every second snapshot after a kube-apiserver restart).
 mock_metrics() {
-    local good=0 failed=0 open=0 rejected=0 calls=0 series
-    if [[ -f "$CASE_DIR/metrics" ]]; then read -r good failed open rejected < "$CASE_DIR/metrics"; fi
+    local good=0 failed=0 open=0 rejected=0 callerr=0 calls=0 series
+    if [[ -f "$CASE_DIR/metrics" ]]; then read -r good failed open rejected callerr < "$CASE_DIR/metrics"; fi
+    callerr="${callerr:-0}"
     if [[ -f "$CASE_DIR/metrics-calls" ]]; then calls=$(<"$CASE_DIR/metrics-calls"); fi
     printf '%s\n' "$((calls + 1))" > "$CASE_DIR/metrics-calls"
     case "$METRICS_MODE" in
         fail) printf 'error: injected metrics failure\n' >&2; return 1 ;;
-        reset) if (( calls % 2 == 1 )); then good=1 failed=0 open=0 rejected=0; fi ;;
+        reset) if (( calls % 2 == 1 )); then good=1 failed=0 open=0 rejected=0 callerr=0; fi ;;
         vanish) if (( calls % 2 == 1 )); then failed=0 open=0; fi ;;
     esac
     series='name="clusterip.k2s.io",operation="CREATE"'
@@ -128,11 +147,17 @@ mock_metrics() {
         printf 'apiserver_admission_webhook_request_total{code="403",%s,rejected="true",type="admit"} %s\n' "$series" "$rejected"
         printf 'apiserver_admission_webhook_rejection_count{error_type="no_error",%s,rejection_code="403",type="admit"} %s\n' "$series" "$rejected"
     fi
+    # A failed call under failurePolicy Fail: counted as rejected call and as rejection for a calling error.
+    if (( callerr > 0 )); then
+        printf 'apiserver_admission_webhook_request_total{code="500",%s,rejected="true",type="admit"} %s\n' "$series" "$callerr"
+        printf 'apiserver_admission_webhook_rejection_count{error_type="calling_webhook_error",%s,rejection_code="500",type="admit"} %s\n' "$series" "$callerr"
+    fi
 }
 metrics_add() {
-    local good=0 failed=0 open=0 rejected=0
-    if [[ -f "$CASE_DIR/metrics" ]]; then read -r good failed open rejected < "$CASE_DIR/metrics"; fi
-    printf '%s %s %s %s\n' "$((good + $1))" "$((failed + $2))" "$((open + $3))" "$((rejected + $4))" > "$CASE_DIR/metrics"
+    local good=0 failed=0 open=0 rejected=0 callerr=0
+    if [[ -f "$CASE_DIR/metrics" ]]; then read -r good failed open rejected callerr < "$CASE_DIR/metrics"; fi
+    callerr="${callerr:-0}"
+    printf '%s %s %s %s %s\n' "$((good + $1))" "$((failed + $2))" "$((open + $3))" "$((rejected + $4))" "$((callerr + ${5:-0}))" > "$CASE_DIR/metrics"
 }
 cert_trusted() { [[ -z "$TLS_TRUSTED_SHA" || "$(sha256sum < "$1" | cut -c1-64)" == "$TLS_TRUSTED_SHA" ]]; }
 # The server-side dry-run of the probe Service: records the manifest, counts the webhook calls like kube-apiserver
@@ -171,6 +196,19 @@ mock_create() {
             printf 'Error from server (Forbidden): error when creating "STDIN": admission webhook "clusterip.k2s.io" denied the request: failed to allocate ClusterIP for linux service: no free IPs\n' >&2
             return 1 ;;
         refused) printf 'Error from server (InternalError): error when creating "STDIN": Internal error occurred: unrelated\n' >&2; return 1 ;;
+        # Calls failing under failurePolicy Fail (kube-apiserver refuses the request); slow-* take 10s.
+        closed-conn | slow-closed-conn | deadline | call-error)
+            [[ "$outcome" != slow-closed-conn && "$outcome" != deadline ]] || spend 10
+            metrics_add 0 0 0 0 1
+            case "$outcome" in
+                *closed-conn) printf '%s\n' 'Error from server (InternalError): error when creating "STDIN": Internal error occurred: failed calling webhook "clusterip.k2s.io": failed to call webhook: Post "https://clusterip-webhook.k2s-webhook.svc:443/mutate?timeout=10s": write tcp 172.21.0.2:41234->172.21.0.60:8443: use of closed network connection' >&2 ;;
+                deadline) printf '%s\n' 'Error from server (InternalError): error when creating "STDIN": Internal error occurred: failed calling webhook "clusterip.k2s.io": failed to call webhook: Post "https://clusterip-webhook.k2s-webhook.svc:443/mutate?timeout=10s": context deadline exceeded' >&2 ;;
+                *) printf '%s\n' 'Error from server (InternalError): error when creating "STDIN": Internal error occurred: failed calling webhook "clusterip.k2s.io": failed to call webhook: Post "https://clusterip-webhook.k2s-webhook.svc:443/mutate?timeout=10s": dial tcp 172.21.0.60:8443: connect: connection refused' >&2 ;;
+            esac
+            return 1 ;;
+        slow-fail-open) spend 10; metrics_add 0 1 1 0; printf 'clusterIP=172.21.0.0\n' ;;
+        double-fail-open) metrics_add 0 2 2 0; printf 'clusterIP=172.21.0.0\n' ;;
+        garbled) metrics_add 1 0 0 0; printf 'clusterIP=<no value>\n' ;;
         *) printf 'unknown ADMISSION outcome %s\n' "$outcome"; return 1 ;;
     esac
 }
@@ -203,6 +241,8 @@ new_case() {
     k2s_wa_init_paths "$CASE_DIR/etc"
     APISERVER=healthy KUBECTL_APPLY=ok KUBECTL_GET=ok READYZ_OUTPUT=ok READYZ_RC=0 SERVED=''
     K2S_WA_LOCK_TIMEOUT=300
+    UPTIME_MODE=ok BOOT_ID="$BOOT_ID_DEFAULT"
+    K2S_WA_ROT_FP='' K2S_WA_ROT_BOOT='' K2S_WA_ROT_AT='' K2S_WA_ROT_REASON='' K2S_WA_SETTLED=0
     unset -f openssl
 }
 run() { RC=0; OUTPUT=$(main "$@" < /dev/null 2>&1) || RC=$?; }
@@ -1069,14 +1109,18 @@ run_signals() {
     OUTPUT=$({ "$setup" || exit; main "$@"; rc=$?; child_sigign > "$CASE_DIR/sigign-after"; exit "$rc"; } < /dev/null 2>&1) || RC=$?
     trap - INT
 }
-# Runs main with its output going through a FIFO to a reader that hook_fire ends.
+# Runs a setup function (the hooks) and main with its output going through a FIFO to a reader that hook_fire ends.
+# Removes the files of a previous run first: renew cases share one case directory.
 run_output_lost() {
+    local setup="$1"
+    shift
     RC=0
+    rm -f -- "$CASE_DIR/output" "$CASE_DIR/delivered" "$CASE_DIR/hook-fired" "$CASE_DIR/output-lost" "$CASE_DIR/survived"
     mkfifo -- "$CASE_DIR/output"
     OUTPUT=$({
         "$CAT_BIN" > "$CASE_DIR/delivered" 2>/dev/null < "$CASE_DIR/output" &
         OUTPUT_READER=$!
-        interruption_hooks
+        "$setup"
         rc=0
         main "$@" > "$CASE_DIR/output" 2>&1 || rc=$?
         wait "$OUTPUT_READER" 2>/dev/null || :
@@ -1160,7 +1204,7 @@ while IFS='|' read -r point mode want outcome message; do
     desc="output lost at $point ($mode)"
     manifest_case
     APISERVER="$mode" HOOK_POINT="$point" HOOK_SIGNAL=''
-    run_output_lost ensure-apiserver
+    run_output_lost interruption_hooks ensure-apiserver
     check "$desc: the output was lost" [ -e "$CASE_DIR/output-lost" ]
     expect_rc "$want" "$desc: exit code $want"
     check "$desc: the run continued without output" [ -e "$CASE_DIR/survived" ]
@@ -1660,8 +1704,10 @@ verify_reset() {
     TLS_NOCERT=rejected TLS_CERT=answered TLS_TRUSTED_SHA='' TLS_MODE=replay K2S_WA_VERIFY_TIMEOUT=10 K2S_WA_LOCK_TIMEOUT=300
     unset "${!TLS_NOCERT__@}" "${!TLS_CERT__@}"
     rm -f -- "$CASE_DIR/kubectl.log" "$CASE_DIR/s_client.log" "$CASE_DIR/s_client-args.log" "$CASE_DIR/metrics-calls" \
-        "$CASE_DIR/creates" "$CASE_DIR"/tls-* "$CASE_DIR"/dry-run-*.yaml "$CASE_DIR/order.log"
+        "$CASE_DIR/creates" "$CASE_DIR"/tls-* "$CASE_DIR"/dry-run-*.yaml "$CASE_DIR/order.log" "$CASE_DIR/elapsed"
     printf '5 0 0 0\n' > "$CASE_DIR/metrics"
+    UPTIME_MODE=ok BOOT_ID="$BOOT_ID_DEFAULT"
+    K2S_WA_ROT_FP='' K2S_WA_ROT_BOOT='' K2S_WA_ROT_AT='' K2S_WA_ROT_REASON='' K2S_WA_SETTLED=0
 }
 # A configured kube-apiserver manifest and the published client CA. The first call creates them; later calls
 # restore that state into the same case directory (the rendered files contain the absolute root path).
@@ -2087,9 +2133,11 @@ RENEW_ORDER='sync -- <root>/k2s-webhook-auth-backup/.client.crt.tmp.X
 mv -f -- <root>/k2s-webhook-auth-backup/.client.crt.tmp.X <root>/k2s-webhook-auth-backup/client.crt
 sync -- <root>/k2s-webhook-auth-backup
 sync -- <root>/k2s-webhook-auth/.client.crt.tmp.X
+mv -f -- <root>/.k2s-webhook-auth-rotation.tmp.X <root>/.k2s-webhook-auth-rotation
 mv -f -- <root>/k2s-webhook-auth/.client.crt.tmp.X <root>/k2s-webhook-auth/client.crt
 sync -- <root>/k2s-webhook-auth'
 RESTORE_ORDER='sync -- <root>/k2s-webhook-auth/.client.crt.tmp.X
+mv -f -- <root>/.k2s-webhook-auth-rotation.tmp.X <root>/.k2s-webhook-auth-rotation
 mv -f -- <root>/k2s-webhook-auth/.client.crt.tmp.X <root>/k2s-webhook-auth/client.crt
 sync -- <root>/k2s-webhook-auth'
 # Without --force a valid certificate is only verified: renew runs once and takes only its own exclusive lock (the
@@ -2179,7 +2227,7 @@ check 'renew --force prints no verify result line' output_lacks 'K2S-WEBHOOK-AUT
 check 'renew --force issues a new certificate for the same key, valid for 365 days, with the same owner and mode' new_cert_ok
 check 'renew --force keeps the previous certificate as backup' [ "$(cert_sha "$K2S_WA_CERT_BACKUP_FILE")" = "$OLD_SHA" ]
 check 'the certificate backup is private' modes_are 700 "$K2S_WA_BACKUP_DIR" 644 "$K2S_WA_CERT_BACKUP_FILE"
-check 'renew --force verifies before and after the renewal' dry_runs_are 2
+check 'renew --force verifies before the renewal, then primes and verifies after it' dry_runs_are 3
 check 'renew --force flushes the backup and the new certificate before their renames, the directories after them' order_is "$RENEW_ORDER"
 check 'renew --force does not touch the kube-apiserver manifest (no restart)' [ "$(file_state "$K2S_WA_MANIFEST")" = "$manifest_state" ]
 check 'renew --force only reads from the cluster and sends dry-runs' only_reads_and_dry_runs
@@ -2196,7 +2244,7 @@ check 'renew of an expired certificate reports that nothing can be restored' out
 check 'renew of an expired certificate issues a valid certificate for the same key' new_cert_ok
 check 'renew of an expired certificate keeps an existing backup' [ "$(file_state "$K2S_WA_CERT_BACKUP_FILE")" = "$backup_state" ]
 check 'renew of an expired certificate reports the kept backup' output_has 'is kept and not used'
-check 'renew of an expired certificate verifies only afterwards' dry_runs_are 1
+check 'renew of an expired certificate verifies only afterwards (priming and final dry-run)' dry_runs_are 2
 for setup in corrupt_cert mismatched_cert server_auth_cert foreign_cert near_expiry; do
     renew_case
     "$setup"
@@ -2207,10 +2255,10 @@ for setup in corrupt_cert mismatched_cert server_auth_cert foreign_cert near_exp
     check "renew after $setup issues a valid certificate for the same key" new_cert_ok
     if [[ "$setup" == near_expiry ]]; then
         check "renew after $setup backs up the usable certificate" [ "$(cert_sha "$K2S_WA_CERT_BACKUP_FILE")" = "$OLD_SHA" ]
-        check "renew after $setup verifies before and after" dry_runs_are 2
+        check "renew after $setup verifies before and after (priming and final dry-run)" dry_runs_are 3
     else
         check "renew after $setup takes no backup" [ ! -e "$K2S_WA_CERT_BACKUP_FILE" ]
-        check "renew after $setup verifies only afterwards" dry_runs_are 1
+        check "renew after $setup verifies only afterwards (priming and final dry-run)" dry_runs_are 2
     fi
 done
 partial_manifest() { sed -i "/--admission-control-config-file=/d" "$K2S_WA_MANIFEST"; }
@@ -2284,7 +2332,7 @@ check 'rollback: the restored certificate is flushed before its rename, the dire
 $RESTORE_ORDER"
 check 'rollback: no success marker' no_marker
 check 'rollback: no temporary files remain' no_leftovers
-check 'rollback: the restore is verified with a successful dry-run' dry_runs_are 2
+check 'rollback: the renewed certificate fails its TLS check before any dry-run; the restore is primed and verified' dry_runs_are 3
 backup_state=$(file_state "$K2S_WA_CERT_BACKUP_FILE")
 crt_state=$(file_state "$CRT")
 verify_reset
@@ -2302,7 +2350,7 @@ expect_rc 6 'renew exits 6 when the restored certificate cannot be verified eith
 check 'failed recovery: reported' output_has 'previous client certificate restored, but webhook authentication could not be verified (admission-fail-open)'
 check 'failed recovery: the previous certificate is back' [ "$(cert_sha "$CRT")" = "$OLD_SHA" ]
 check 'failed recovery: no success marker' no_marker
-check 'failed recovery: three dry-runs after the renewal and three after the restore' dry_runs_are 7
+check 'failed recovery: one tolerated rotation failure and a failed final dry-run after the renewal and after the restore' dry_runs_are 5
 fail_restore_copy() {
     cp() {
         if [[ "${!#}" == "$K2S_WA_AUTH_DIR"/.client.crt.tmp.* ]]; then printf 'injected cp failure\n'; return 1; fi
@@ -2327,6 +2375,387 @@ check 'unverified renewal without rollback target: no restart, guidance reported
     output_has 'and there is no previous certificate to restore; kube-apiserver was not restarted'
 check 'unverified renewal without rollback target: the renewed certificate stays' new_cert_ok
 check 'unverified renewal without rollback target: no backup is created' [ ! -e "$K2S_WA_CERT_BACKUP_FILE" ]
+
+# --- certificate rotation: marker, settlement after a change of client.crt, classification of the dry-runs ---
+uptime_now() { k2s_wa_uptime; }
+write_rotation_marker() { printf 'k2s-webhook-auth-rotation v1 %s %s %s %s\n' "$1" "$2" "$3" "$4" > "$K2S_WA_ROTATION_FILE"; }
+marker_fp() { local tag version fp _; read -r tag version fp _ < "$K2S_WA_ROTATION_FILE" && printf '%s\n' "$fp"; }
+marker_reason() { local _a _b _c _d _e reason; read -r _a _b _c _d _e reason < "$K2S_WA_ROTATION_FILE" && printf '%s\n' "$reason"; }
+# output_in_order <text>...: the texts appear in the output in this order.
+output_in_order() {
+    local rest="$OUTPUT" text
+    for text in "$@"; do
+        [[ "$rest" == *"$text"* ]] || { printf 'not found in order: %s\n' "$text"; return 1; }
+        rest="${rest#*"$text"}"
+    done
+}
+output_count_is() {
+    local n
+    n=$(grep -c -F -- "$1" <<< "$OUTPUT" || :)
+    [[ "$n" == "$2" ]] || { printf '%s times %s, expected %s\n' "$n" "$1" "$2"; return 1; }
+}
+no_secret_output() { output_lacks 'PRIVATE KEY' && output_lacks "$(sed -n 2p -- "$KEY")"; }
+
+# The real uptime and boot ID readers accept only the expected formats.
+saved_proc_dir="$K2S_WA_PROC_DIR"
+K2S_WA_PROC_DIR="$TEST_DIR/fake-proc"
+mkdir -p -- "$K2S_WA_PROC_DIR/sys/kernel/random"
+printf '12345.67 99999.12\n' > "$K2S_WA_PROC_DIR/uptime"
+printf '%s\n' "$BOOT_ID_DEFAULT" > "$K2S_WA_PROC_DIR/sys/kernel/random/boot_id"
+check 'uptime: whole seconds since boot' [ "$(real_k2s_wa_uptime)" = 12345 ]
+check 'boot ID: read from the kernel' [ "$(real_k2s_wa_boot_id)" = "$BOOT_ID_DEFAULT" ]
+printf 'garbage\n' > "$K2S_WA_PROC_DIR/uptime"
+printf 'not-a-boot-id\n' > "$K2S_WA_PROC_DIR/sys/kernel/random/boot_id"
+check 'uptime: a malformed value fails' not quiet real_k2s_wa_uptime
+check 'boot ID: a malformed value fails' not quiet real_k2s_wa_boot_id
+rm -rf -- "$K2S_WA_PROC_DIR"
+check 'uptime: a missing file fails' not quiet real_k2s_wa_uptime
+check 'boot ID: a missing file fails' not quiet real_k2s_wa_boot_id
+K2S_WA_PROC_DIR="$saved_proc_dir"
+
+# Timing overrides (tests only) must be small non-negative integers; the window must be positive.
+verify_case
+for setting in K2S_WA_IDLE_WAIT=abc K2S_WA_IDLE_WAIT=-1 K2S_WA_ROTATION_WINDOW=0 K2S_WA_ROTATION_MARGIN=999999 \
+    K2S_WA_ROTATION_MAX_ELAPSED=1.5 K2S_WA_IDLE_WAIT=007; do
+    RC=0
+    OUTPUT=$(export "${setting?}"; main verify < /dev/null 2>&1) || RC=$?
+    expect_rc 2 "invalid timing $setting is refused"
+    check "invalid timing $setting: nothing is probed" [ ! -e "$CASE_DIR/s_client.log" ]
+done
+
+# Provisioning before ensure-apiserver records nothing: kube-apiserver does not read the files yet.
+manifest_case
+run provision
+expect_rc 0 'rotation: provision before ensure-apiserver succeeds'
+check 'rotation: no marker before kube-apiserver is configured to read the client certificate' [ ! -e "$K2S_WA_ROTATION_FILE" ]
+run ensure-apiserver
+check 'rotation: ensure-apiserver with an existing certificate records no change' [ ! -e "$K2S_WA_ROTATION_FILE" ]
+
+# The record: one line of public data, written atomically; it is pending only for the installed certificate.
+renew_case
+k2s_wa_record_rotation "$CRT" renew
+check 'marker: one line with version, fingerprint, boot ID, uptime and reason' \
+    grep -q -x -E "k2s-webhook-auth-rotation v1 [0-9A-F]{64} $BOOT_ID_DEFAULT $(uptime_now) renew" "$K2S_WA_ROTATION_FILE"
+check 'marker: the fingerprint is the SHA-256 fingerprint of the certificate' \
+    [ "$(marker_fp)" = "$(openssl x509 -in "$CRT" -noout -fingerprint -sha256 | sed 's/.*=//; s/://g')" ]
+check 'marker: contains no key material' not grep -q -e 'PRIVATE' -e 'BEGIN' -- "$K2S_WA_ROTATION_FILE"
+check 'marker: no temporary files remain' no_leftovers
+K2S_WA_ROT_FP=''
+check 'marker: a recorded change of the installed certificate is pending' k2s_wa_rotation_pending
+check 'marker: the pending change has the recorded reason and time' [ "$K2S_WA_PENDING_REASON|$K2S_WA_PENDING_AT" = "renew|$(uptime_now)" ]
+fp=$(k2s_wa_cert_fingerprint "$CRT")
+while IFS='|' read -r name content; do
+    printf '%s\n' "$content" > "$K2S_WA_ROTATION_FILE"
+    check "stale marker ($name) is not pending" not quiet k2s_wa_rotation_pending
+done <<EOF
+other certificate|k2s-webhook-auth-rotation v1 $(printf 'A%.0s' {1..64}) $BOOT_ID_DEFAULT $(uptime_now) renew
+other boot|k2s-webhook-auth-rotation v1 $fp 00000000-0000-0000-0000-000000000000 $(uptime_now) renew
+expired|k2s-webhook-auth-rotation v1 $fp $BOOT_ID_DEFAULT $(($(uptime_now) - 330)) renew
+malformed reason|k2s-webhook-auth-rotation v1 $fp $BOOT_ID_DEFAULT $(uptime_now) other
+malformed version|k2s-webhook-auth-rotation v2 $fp $BOOT_ID_DEFAULT $(uptime_now) renew
+extra field|k2s-webhook-auth-rotation v1 $fp $BOOT_ID_DEFAULT $(uptime_now) renew extra
+lower-case fingerprint|k2s-webhook-auth-rotation v1 ${fp,,} $BOOT_ID_DEFAULT $(uptime_now) renew
+EOF
+rm -f -- "$K2S_WA_ROTATION_FILE"
+ln -s -- "$CRT" "$K2S_WA_ROTATION_FILE"
+check 'stale marker (symbolic link) is not pending' not quiet k2s_wa_rotation_pending
+rm -f -- "$K2S_WA_ROTATION_FILE"
+write_rotation_marker "$fp" "$BOOT_ID_DEFAULT" "$(($(uptime_now) - 329))" renew
+check 'a marker inside the rotation window (330 s) is pending' k2s_wa_rotation_pending
+K2S_WA_SETTLED=0
+k2s_wa_clear_rotation > /dev/null
+check 'an unsettled marker is never cleared' [ -e "$K2S_WA_ROTATION_FILE" ]
+
+# Stale markers do not cause a settlement: verify takes the normal path.
+for stale in 'other certificate' expired; do
+    verify_case
+    if [[ "$stale" == expired ]]; then
+        write_rotation_marker "$(k2s_wa_cert_fingerprint "$CRT")" "$BOOT_ID_DEFAULT" "$(($(uptime_now) - 400))" renew
+    else
+        write_rotation_marker "$(printf 'B%.0s' {1..64})" "$BOOT_ID_DEFAULT" "$(uptime_now)" renew
+    fi
+    run verify
+    expect_verify 0 ok "verify with a stale marker ($stale)"
+    check "verify with a stale marker ($stale): no settlement" output_lacks 'rotation settlement'
+    check "verify with a stale marker ($stale): one dry-run" dry_runs_are 1
+    check "verify with a stale marker ($stale): the marker is not changed" [ -e "$K2S_WA_ROTATION_FILE" ]
+done
+
+# Settlement sequence of renew --force: idle wait, TLS checks, priming dry-run, final dry-run.
+while IFS='|' read -r admission outcome_text waits; do
+    renew_case
+    ADMISSION="ok $admission"
+    run renew --force
+    expect_rc 0 "settlement ($admission): renew --force succeeds"
+    check "settlement ($admission): marker last" marker_is renew
+    check "settlement ($admission): change recorded, idle wait, priming, final dry-run, settled, marker removed, in this order" \
+        output_in_order 'renewed kube-apiserver client certificate' 'changed 0s ago (renew)' \
+        'waiting 15s until idle connections with the previous certificate have expired' 'rotation settlement: priming dry-run' \
+        'rotation settlement: final dry-run 1' "settled ($outcome_text)" 'webhook authentication works with the renewed client certificate' \
+        'rotation settlement: removed the marker'
+    check "settlement ($admission): $waits" output_has "$waits"
+    check "settlement ($admission): three dry-runs (verification before the renewal, priming, final)" dry_runs_are 3
+    check "settlement ($admission): the marker is removed" [ ! -e "$K2S_WA_ROTATION_FILE" ]
+    check "settlement ($admission): no secrets in the output" no_secret_output
+    check "settlement ($admission): no temporary files remain" no_leftovers
+    if [[ "$admission" != 'ok ok' ]]; then
+        check "settlement ($admission): an absorbed rotation does not wait for the rotation window" output_lacks 'until kube-apiserver has checked'
+    fi
+done <<'EOF'
+fail-open ok|rotation observed and absorbed by the priming dry-run|the priming call failed as expected for a certificate rotation
+closed-conn ok|rotation observed and absorbed by the priming dry-run|use of closed network connection); kube-apiserver now uses new connections
+ok ok|rotation not observed; verified after the rotation window of 330s|rotation not observed, waiting 315s until kube-apiserver has checked the certificate
+EOF
+
+# Overridden timings (tests only).
+renew_case
+RC=0
+OUTPUT=$(export K2S_WA_IDLE_WAIT=2 K2S_WA_ROTATION_WINDOW=20 K2S_WA_ROTATION_MARGIN=3; main renew --force < /dev/null 2>&1) || RC=$?
+expect_rc 0 'settlement with overridden timings succeeds'
+check 'settlement with overridden timings: idle wait from K2S_WA_IDLE_WAIT' output_has 'waiting 2s until idle connections'
+check 'settlement with overridden timings: fallback until K2S_WA_ROTATION_WINDOW + K2S_WA_ROTATION_MARGIN' \
+    output_has 'waiting 21s until kube-apiserver has checked the certificate'
+check 'settlement with overridden timings: reported window' output_has 'verified after the rotation window of 23s'
+
+# Priming results that are not a certificate rotation fail at once, without a final dry-run (expired certificate:
+# nothing to restore, exit 1). The marker is kept for a later settlement.
+while IFS='|' read -r admission class; do
+    renew_case
+    expired_cert
+    ADMISSION="$admission"
+    run renew
+    expect_rc 1 "priming $admission fails the renewal"
+    check "priming $admission: classified $class" output_has "the priming dry-run failed ($class), not as expected for a certificate rotation"
+    check "priming $admission: no final dry-run" dry_runs_are 1
+    check "priming $admission: not settled" output_lacks 'settled ('
+    check "priming $admission: the marker is kept" [ "$(marker_fp)" = "$(k2s_wa_cert_fingerprint "$CRT")" ]
+    check "priming $admission: no secrets in the output" no_secret_output
+    check "priming $admission: no temporary files remain" no_leftovers
+done <<'EOF'
+denied|rejected
+call-error|call-failed
+deadline|timeout
+slow-closed-conn|timeout
+slow-fail-open|timeout
+double-fail-open|fail-open
+failed|call-failed
+not-called|not-called
+below-range|out-of-range
+no-ip|out-of-range
+garbled|malformed
+refused|error
+EOF
+renew_case
+expired_cert
+METRICS_MODE=fail
+run renew
+expect_rc 1 'priming without admission metrics fails the renewal'
+check 'priming without admission metrics: classified metrics' output_has 'the priming dry-run failed (metrics)'
+check 'priming without admission metrics: no dry-run is sent' dry_runs_are 0
+
+# One rotation failure is tolerated per settlement; the final dry-run must be clean.
+while IFS='|' read -r admission dry_runs message; do
+    renew_case
+    expired_cert
+    ADMISSION="$admission"
+    run renew
+    expect_rc 1 "final $admission fails the renewal"
+    check "final $admission: reports '$message'" output_has "$message"
+    check "final $admission: $dry_runs dry-runs" dry_runs_are "$dry_runs"
+    check "final $admission: not settled" output_lacks 'settled ('
+    check "final $admission: the marker is kept" [ -e "$K2S_WA_ROTATION_FILE" ]
+done <<'EOF'
+fail-open fail-open|2|the final call failed like a rotation; a second failure is never tolerated
+closed-conn closed-conn|2|the final call failed like a rotation; a second failure is never tolerated
+fail-open closed-conn|2|the final call failed like a rotation; a second failure is never tolerated
+fail-open denied|2|the final dry-run failed (rejected)
+fail-open below-range|2|the final dry-run failed (out-of-range)
+fail-open slow-fail-open|2|the final dry-run failed (timeout)
+fail-open call-error|2|the final dry-run failed (call-failed)
+fail-open garbled|2|the final dry-run failed (malformed)
+fail-open concurrent-failure|4|the final dry-run failed (ambiguous)
+EOF
+renew_case
+expired_cert
+ADMISSION='fail-open concurrent-failure ok'
+run renew
+expect_rc 0 'final dry-run with ambiguous metrics is repeated (bounded) until clean'
+check 'final dry-run repeated: three dry-runs' dry_runs_are 3
+check 'final dry-run repeated: settled after the absorbed rotation' output_has 'settled (rotation observed and absorbed by the priming dry-run)'
+
+# The TLS checks before the priming dry-run are bounded by K2S_WA_VERIFY_TIMEOUT (10 s in these tests).
+renew_case
+expired_cert
+TLS_NOCERT=refused
+run renew
+expect_rc 1 'settlement with an unreachable webhook fails'
+check 'settlement with an unreachable webhook: no dry-run' dry_runs_are 0
+check 'settlement with an unreachable webhook: bounded retries' output_count_is 'retrying in 5s' 2
+renew_case
+expired_cert
+TLS_NOCERT=answered
+run renew
+expect_rc 1 'settlement with a webhook accepting clients without certificate fails at once'
+check 'settlement with a webhook accepting clients without certificate: no retry' output_lacks 'retrying in'
+
+# verify settles a pending change but never removes the marker; renew without --force settles and removes it.
+renew_case
+expired_cert
+ADMISSION=fail-open
+run renew
+expect_rc 1 'rotation pending after a failed renewal'
+check 'the failed renewal keeps the marker of the renewed certificate' [ "$(marker_fp)|$(marker_reason)" = "$(k2s_wa_cert_fingerprint "$CRT")|renew" ]
+verify_reset
+ADMISSION='fail-open ok'
+snap=$(snapshot)
+run verify
+expect_verify 0 ok 'verify settles the pending change'
+check 'verify with a pending change: settlement reported' output_has 'settled (rotation observed and absorbed by the priming dry-run)'
+check 'verify with a pending change: changes no file (the marker stays)' [ "$(snapshot)" = "$snap" ]
+verify_reset
+run renew
+expect_rc 0 'renew without --force settles the pending change'
+check 'renew without --force: the settlement takes the fallback window' output_has 'rotation not observed; verified after the rotation window'
+check 'renew without --force: the settled marker is removed' [ ! -e "$K2S_WA_ROTATION_FILE" ]
+verify_reset
+run renew
+expect_rc 0 'renew without change after the settlement'
+check 'renew without change after the settlement: no settlement' output_lacks 'rotation settlement'
+check 'renew without change after the settlement: one dry-run' dry_runs_are 1
+check 'renew without change writes no marker' [ ! -e "$K2S_WA_ROTATION_FILE" ]
+
+# An unreadable uptime: a pending change cannot be settled, verify fails as inconclusive.
+verify_case
+write_rotation_marker "$(k2s_wa_cert_fingerprint "$CRT")" "$BOOT_ID_DEFAULT" "$(uptime_now)" renew
+UPTIME_MODE=fail
+run verify
+expect_verify 1 inconclusive 'verify with a pending change and an unreadable uptime'
+check 'verify with an unreadable uptime: reported' output_has 'cannot read the system uptime to settle the client certificate change'
+check 'verify with an unreadable uptime: no dry-run' dry_runs_are 0
+UPTIME_MODE=ok
+# A change that cannot be recorded is not made.
+renew_case
+crt_state=$(file_state "$CRT")
+UPTIME_MODE=fail
+run renew --force
+expect_rc 1 'renew --force fails if the change cannot be recorded'
+check 'unrecorded change: reported' output_has 'cannot determine the certificate fingerprint, boot ID or uptime to record the certificate change'
+check 'unrecorded change: the certificate is unchanged' [ "$(file_state "$CRT")" = "$crt_state" ]
+check 'unrecorded change: no marker' [ ! -e "$K2S_WA_ROTATION_FILE" ]
+check 'unrecorded change: no temporary files remain' no_leftovers
+UPTIME_MODE=ok
+
+# A reissue by provision of a configured kube-apiserver is a change as well.
+verify_case
+rm -f -- "$CRT"
+run provision
+expect_rc 0 'provision reissues a missing certificate of a configured kube-apiserver'
+check 'provision reissue: recorded with reason reissue' [ "$(marker_fp)|$(marker_reason)" = "$(k2s_wa_cert_fingerprint "$CRT")|reissue" ]
+verify_reset
+ADMISSION='fail-open ok'
+run verify
+expect_verify 0 ok 'verify settles a reissue'
+check 'verify settles a reissue: reason reported' output_has '(reissue); kube-apiserver closes its webhook connections'
+
+# Rollback: the restore is a change as well and is settled; its result decides exit 5 or 6.
+renew_case
+TLS_TRUSTED_SHA="$OLD_SHA" TLS_CERT=trusted-cert ADMISSION=trusted-cert
+run renew --force
+expect_rc 5 'rollback with settlement: exit 5'
+check 'rollback with settlement: the renewal and the restore are each settled' \
+    output_in_order 'changed 0s ago (renew)' 'restoring the previous certificate' 'changed 0s ago (restore)' 'rotation settlement: priming dry-run' \
+    'rotation settlement: settled' 'previous client certificate restored; webhook authentication works with it'
+check 'rollback with settlement: the marker is removed after the settled restore' [ ! -e "$K2S_WA_ROTATION_FILE" ]
+check 'rollback with settlement: no secrets in the output' no_secret_output
+renew_case
+ADMISSION='ok fail-open'
+run renew --force
+expect_rc 6 'unconfirmed rollback: exit 6'
+check 'unconfirmed rollback: the marker of the restored certificate is kept' [ "$(marker_fp)|$(marker_reason)" = "$(k2s_wa_cert_fingerprint "$CRT")|restore" ]
+check 'unconfirmed rollback: one settlement for the renewal and one for the restore, no loop' output_count_is 'rotation settlement: priming dry-run' 2
+check 'unconfirmed rollback: no secrets in the output' no_secret_output
+fail_restore_record() {
+    eval "recorded_$(declare -f k2s_wa_record_rotation)"
+    k2s_wa_record_rotation() {
+        if [[ "$2" == restore ]]; then K2S_WA_REASON='injected record failure'; return 1; fi
+        recorded_k2s_wa_record_rotation "$@"
+    }
+}
+renew_case
+TLS_TRUSTED_SHA="$OLD_SHA" TLS_CERT=trusted-cert ADMISSION=trusted-cert
+run_with fail_restore_record renew --force
+expect_rc 6 'rollback whose change cannot be recorded: exit 6'
+check 'rollback whose change cannot be recorded: the restore proceeds' [ "$(cert_sha "$CRT")" = "$OLD_SHA" ]
+check 'rollback whose change cannot be recorded: reported' output_has 'cannot record the certificate change (injected record failure); restoring anyway'
+check 'rollback whose change cannot be recorded: manual verification requested' output_has 'recovery not verified'
+check 'rollback whose change cannot be recorded: no settlement of an unrecorded change' output_count_is 'changed 0s ago' 1
+
+# Lost output during renew (closed terminal or SSH session; SIGPIPE is ignored, so writes fail): renew stops with
+# client.crt unchanged when the backup cannot be reported. Once client.crt has changed, write errors decide nothing:
+# they neither fail a working renewal (which would restore the previous certificate) nor hide a failed one.
+renew_output_hooks() {
+    cp() {
+        if [[ "${!#}" == "$K2S_WA_BACKUP_DIR"/.client.crt.tmp.* ]]; then hook_fire backup; fi
+        command cp "$@"
+    }
+    mv() {
+        command mv "$@" || return
+        if [[ "${!#}" == "$K2S_WA_AUTH_DIR/client.crt" ]]; then hook_fire renewed; fi
+        return 0
+    }
+}
+# The flush of the credential directory after the renewal fails too, so its warning cannot be written either.
+renew_output_hooks_dir_sync() { SYNC_FAIL="$K2S_WA_AUTH_DIR"; failing_sync; renew_output_hooks; }
+renewed_cert_refused() { TLS_TRUSTED_SHA="$OLD_SHA" TLS_CERT=trusted-cert ADMISSION=trusted-cert; }
+restore_unverified() { ADMISSION='ok fail-open'; }
+# case|point|hooks|setup|exit code|dry-runs|certificate|message that must not reach the lost output
+while IFS='|' read -r name point hooks setup want dry_runs outcome message; do
+    desc="renew --force, output lost at $point ($name)"
+    renew_case
+    crt_state=$(file_state "$CRT")
+    "$setup"
+    HOOK_POINT="$point" HOOK_SIGNAL=''
+    run_output_lost "$hooks" renew --force
+    check "$desc: the output was lost" [ -e "$CASE_DIR/output-lost" ]
+    expect_rc "$want" "$desc: exit code $want"
+    check "$desc: the run continued without output" [ -e "$CASE_DIR/survived" ]
+    check "$desc: later messages were not delivered" not grep -q -F -- "$message" "$CASE_DIR/delivered"
+    check "$desc: $dry_runs dry-run(s)" dry_runs_are "$dry_runs"
+    check "$desc: no temporary files remain" no_leftovers
+    case "$outcome" in
+        unchanged)
+            check "$desc: the certificate is unchanged" [ "$(file_state "$CRT")" = "$crt_state" ]
+            check "$desc: no certificate change is recorded" [ ! -e "$K2S_WA_ROTATION_FILE" ]
+            verify_reset
+            run renew --force
+            expect_rc 0 "$desc: a rerun succeeds"
+            check "$desc: the rerun renews the certificate" new_cert_ok ;;
+        renewed)
+            check "$desc: the renewed certificate is kept" new_cert_ok
+            check "$desc: the change is settled (its record is removed)" [ ! -e "$K2S_WA_ROTATION_FILE" ] ;;
+        restored)
+            check "$desc: the previous certificate is back" [ "$(cert_sha "$CRT")" = "$OLD_SHA" ] ;;
+    esac
+done <<'EOF'
+valid certificate|backup|renew_output_hooks|:|1|1|unchanged|backed up
+renewal settled|renewed|renew_output_hooks|:|0|3|renewed|renewed kube-apiserver client certificate
+another webhook without side effects|renewed|renew_output_hooks|safe_other_webhook|0|3|renewed|renewed kube-apiserver client certificate
+failed flush of the credential directory|renewed|renew_output_hooks_dir_sync|:|0|3|renewed|cannot flush
+renewed certificate refused|renewed|renew_output_hooks|renewed_cert_refused|5|3|restored|restoring the previous certificate
+restored certificate not verified|renewed|renew_output_hooks|restore_unverified|6|5|restored|restoring the previous certificate
+EOF
+
+# Lock: a renewal waiting for the lock records nothing.
+renew_case
+exec {held}>"$K2S_WA_LOCK_FILE"
+flock -n "$held"
+K2S_WA_LOCK_TIMEOUT=1
+run renew --force
+exec {held}>&-
+K2S_WA_LOCK_TIMEOUT=300
+expect_rc 1 'renew --force does not run while the lock is held'
+check 'locked renew: no marker' [ ! -e "$K2S_WA_ROTATION_FILE" ]
+check 'locked renew: no dry-run' dry_runs_are 0
 
 # --- verify and renew with real TLS: openssl s_server on loopback requires client certificates like the webhook ---
 TLS_SERVER_PID='' TLS_PORT=''
@@ -2442,13 +2871,15 @@ case " $* " in
     *' get endpointslices '*) printf '%s' "$SHIM_EPS" ;;
     *' get mutatingwebhookconfigurations,validatingwebhookconfigurations '*) printf '%s' "$SHIM_RULES" ;;
     *' get --raw=/metrics '*)
-        calls=$(( $(cat -- "$SHIM_STATE.metrics" 2>/dev/null || printf 0) + 1 ))
-        printf '%s\n' "$calls" > "$SHIM_STATE.metrics"
+        calls=$(cat -- "$SHIM_STATE.creates" 2>/dev/null || printf 0)
         printf '# TYPE apiserver_request_total counter\n'
-        if (( calls / 2 > 0 )); then
-            printf 'apiserver_admission_webhook_request_total{code="200",name="clusterip.k2s.io",operation="CREATE",rejected="false",type="admit"} %s\n' "$((calls / 2))"
+        if (( calls > 0 )); then
+            printf 'apiserver_admission_webhook_request_total{code="200",name="clusterip.k2s.io",operation="CREATE",rejected="false",type="admit"} %s\n' "$calls"
         fi ;;
-    *' create --dry-run=server '*) cat > "$SHIM_STATE.dry-run"; printf 'clusterIP=172.21.0.50\n' ;;
+    *' create --dry-run=server '*)
+        cat > "$SHIM_STATE.dry-run"
+        printf '%s\n' "$(( $(cat -- "$SHIM_STATE.creates" 2>/dev/null || printf 0) + 1 ))" > "$SHIM_STATE.creates"
+        printf 'clusterIP=172.21.0.50\n' ;;
     *) printf 'unexpected kubectl call: %s\n' "$*" >&2; exit 1 ;;
 esac
 EOF
@@ -2775,6 +3206,277 @@ else
     printf 'SKIP: non-root refusal (the tests run as root)\n'
 fi
 
+# --- Debian delta update: kubeadm upgrade apply keeps the configuration only if the manifest has it ---
+# apply-debian-delta.sh passes --patches to kubeadm upgrade apply only if the kube-apiserver manifest is configured
+# (state 'configured' of k2s_wa_manifest_state). The patch file alone never counts: provision writes it before
+# ensure-apiserver checks the manifest, so it stays behind when ensure-apiserver refuses a foreign or incomplete
+# configuration, fails or restores the previous manifest. The gate function and the argument block are taken verbatim
+# from the script; only /etc/kubernetes is replaced by the case root. kubeadm is not run.
+DELTA="$REPO_ROOT/lib/scripts/windows/host/system/package/scripts/apply-debian-delta.sh"
+delta_fn=$(sed -n '/^k2s_webhook_auth_configured() {$/,/^}$/p' -- "$DELTA")
+delta_block=$(sed -n '/^    KUBEADM_UPGRADE_ARGS=(/,/^    fi$/p' -- "$DELTA")
+# shellcheck disable=SC2016 # the case root is expanded when the block runs
+delta_block_test=$(sed 's#^    K2S_KUBERNETES_DIR="/etc/kubernetes"$#    K2S_KUBERNETES_DIR="$K2S_WA_ROOT"#' <<< "$delta_block")
+DELTA_ARGS='--yes --certificate-renewal=false --etcd-upgrade=false --ignore-preflight-errors=CoreDNSUnsupportedPlugins,ImagePull'
+check 'delta: the gate function is found' grep -qxF '    [[ -f "$manifest" ]] || return 1' <<< "$delta_fn"
+check 'delta: the gate uses the state template of clusterip-webhook-auth.sh' \
+    grep -qxF -- "    local template='$K2S_WA_STATE_TEMPLATE'" <<< "$delta_fn"
+check 'delta: the gate is defined before the argument block runs' \
+    eval '(( $(grep -n "^k2s_webhook_auth_configured() {$" -- "$DELTA" | cut -d: -f1) < $(grep -n "^    KUBEADM_UPGRADE_ARGS=(" -- "$DELTA" | cut -d: -f1) ))'
+check 'delta: the kubeadm argument block is found' grep -qxF '    K2S_KUBERNETES_DIR="/etc/kubernetes"' <<< "$delta_block"
+check 'delta: in the tests the argument block reads only the case root' not grep -qF '/etc/kubernetes' <<< "$delta_block_test"
+check 'delta: kubeadm upgrade apply uses the argument block' \
+    grep -qF 'kubeadm upgrade apply "v${KUBE_VERSION}" "${KUBEADM_UPGRADE_ARGS[@]}"' -- "$DELTA"
+# Runs the gate and the argument block for the case root in a subshell with the options of the script; the last line of
+# OUTPUT holds the kubeadm arguments. The optional setup function runs first (for example an injected failure).
+delta_run() {
+    local setup="${1:-:}"
+    RC=0
+    OUTPUT=$( (set -euo pipefail; "$setup"; eval "$delta_fn"; eval "$delta_block_test"
+        printf 'ARGS:%s\n' "${KUBEADM_UPGRADE_ARGS[*]}") < /dev/null 2>&1) || RC=$?
+}
+delta_patches() { [[ "${OUTPUT##*$'\n'}" == "ARGS:$DELTA_ARGS --patches $K2S_WA_PATCH_DIR" ]]; }
+delta_no_patches() { [[ "${OUTPUT##*$'\n'}" == "ARGS:$DELTA_ARGS" ]]; }
+delta_skipped() {
+    output_has "[debian-delta][warn] Not applying kubeadm patches from $K2S_WA_PATCH_DIR: the kube-apiserver manifest does not contain exactly the K2s ClusterIP webhook admission configuration"
+}
+delta_configured() { (eval "$delta_fn"; k2s_webhook_auth_configured "$K2S_WA_MANIFEST" "$K2S_WA_AUTH_DIR") > /dev/null 2>&1; }
+# Writes the case manifest: the kubeadm fixture with the JSON patch operations $1 (placeholders as in the refusals above).
+delta_manifest() {
+    local ops="$1"
+    ops="${ops//@FLAG_OP@/$flag_op}"
+    ops="${ops//@MOUNT_OP@/$mount_op}"
+    ops="${ops//@VOLUME_OP@/$volume_op}"
+    ops="${ops//@FLAG@/$K2S_WA_FLAG}"
+    ops="${ops//@POD@/$K2S_WA_POD_DIR}"
+    ops="${ops//@AUTH@/$K2S_WA_AUTH_DIR}"
+    KUBECONFIG=/dev/null kubectl patch --local -f "$FIXTURE" --type=json -p "[$ops]" -o yaml > "$K2S_WA_MANIFEST"
+}
+# The gate allows the patch exactly for the manifests that k2s_wa_manifest_state classifies as configured. Each
+# variant differs from the configuration in one property that the gate checks.
+delta_variant() {
+    check "delta gate: $1 is $2" manifest_state_is "$2"
+    if [[ "$2" == configured ]]; then
+        check "delta gate: $1 allows the patch" delta_configured
+    else
+        check "delta gate: $1 does not allow the patch" not delta_configured
+    fi
+}
+manifest_case
+delta_variant 'the kubeadm manifest' absent
+while IFS='|' read -r variant state ops; do
+    manifest_case
+    delta_manifest "$ops"
+    delta_variant "$variant" "$state"
+done <<'EOF'
+configured|configured|@FLAG_OP@,@MOUNT_OP@,@VOLUME_OP@
+foreign flag|custom|{"op":"add","path":"/spec/containers/0/command/-","value":"--admission-control-config-file=/etc/kubernetes/custom.yaml"}
+foreign flag with the K2s mount and volume|custom|{"op":"add","path":"/spec/containers/0/command/-","value":"--admission-control-config-file=/etc/kubernetes/custom.yaml"},@MOUNT_OP@,@VOLUME_OP@
+flag value as a separate argument|custom|{"op":"add","path":"/spec/containers/0/command/-","value":"--admission-control-config-file"},{"op":"add","path":"/spec/containers/0/command/-","value":"@POD@/admission-config.yaml"},@MOUNT_OP@,@VOLUME_OP@
+flag in args|custom|{"op":"add","path":"/spec/containers/0/args","value":["@FLAG@"]},@MOUNT_OP@,@VOLUME_OP@
+flag also in another container|custom|@FLAG_OP@,@MOUNT_OP@,@VOLUME_OP@,{"op":"add","path":"/spec/containers/-","value":{"name":"sidecar","image":"sidecar","command":["@FLAG@"]}}
+flag only in another container|custom|@MOUNT_OP@,@VOLUME_OP@,{"op":"add","path":"/spec/containers/-","value":{"name":"sidecar","image":"sidecar","command":["@FLAG@"]}}
+renamed container|custom|@FLAG_OP@,@MOUNT_OP@,@VOLUME_OP@,{"op":"replace","path":"/spec/containers/0/name","value":"apiserver"}
+duplicate flag|partial|@FLAG_OP@,@FLAG_OP@,@MOUNT_OP@,@VOLUME_OP@
+flag only|partial|@FLAG_OP@
+mount and volume only|partial|@MOUNT_OP@,@VOLUME_OP@
+flag and mount only|partial|@FLAG_OP@,@MOUNT_OP@
+flag and volume only|partial|@FLAG_OP@,@VOLUME_OP@
+writable mount|partial|@FLAG_OP@,{"op":"add","path":"/spec/containers/0/volumeMounts/-","value":{"name":"k2s-webhook-auth","mountPath":"@POD@","readOnly":false}},@VOLUME_OP@
+mount at another path|partial|@FLAG_OP@,{"op":"add","path":"/spec/containers/0/volumeMounts/-","value":{"name":"k2s-webhook-auth","mountPath":"/etc/other","readOnly":true}},@VOLUME_OP@
+second mount of the credential directory|partial|@FLAG_OP@,@MOUNT_OP@,@VOLUME_OP@,{"op":"add","path":"/spec/containers/0/volumeMounts/-","value":{"name":"other","mountPath":"@POD@","readOnly":true}}
+mount also in another container|partial|@FLAG_OP@,@MOUNT_OP@,@VOLUME_OP@,{"op":"add","path":"/spec/containers/-","value":{"name":"sidecar","image":"sidecar","volumeMounts":[{"name":"k2s-webhook-auth","mountPath":"/etc/sidecar","readOnly":true}]}}
+mount only in another container|partial|@FLAG_OP@,@VOLUME_OP@,{"op":"add","path":"/spec/containers/-","value":{"name":"sidecar","image":"sidecar","volumeMounts":[{"name":"k2s-webhook-auth","mountPath":"@POD@","readOnly":true}]}}
+other host path|partial|@FLAG_OP@,@MOUNT_OP@,{"op":"add","path":"/spec/volumes/-","value":{"name":"k2s-webhook-auth","hostPath":{"path":"/var/lib/other","type":"Directory"}}}
+other host path type|partial|@FLAG_OP@,@MOUNT_OP@,{"op":"add","path":"/spec/volumes/-","value":{"name":"k2s-webhook-auth","hostPath":{"path":"@AUTH@","type":"DirectoryOrCreate"}}}
+second volume of the credential directory|partial|@FLAG_OP@,@MOUNT_OP@,@VOLUME_OP@,{"op":"add","path":"/spec/volumes/-","value":{"name":"other","hostPath":{"path":"@AUTH@","type":"Directory"}}}
+EOF
+manifest_case
+delta_manifest '@FLAG_OP@,@MOUNT_OP@,@VOLUME_OP@'
+printf '# %s\n' "$K2S_WA_FLAG" >> "$K2S_WA_MANIFEST"
+delta_variant 'the configuration with the flag repeated in a comment' partial
+# The same decisions for a manifest in a single line (JSON is valid YAML), where one line can hold several flags.
+while IFS='|' read -r variant state ops; do
+    manifest_case
+    delta_manifest "$ops"
+    one_line=$(KUBECONFIG=/dev/null kubectl patch --local -f "$K2S_WA_MANIFEST" --type=json -p '[]' -o json)
+    printf '%s\n' "${one_line//$'\n'/}" > "$K2S_WA_MANIFEST"
+    delta_variant "$variant in a single line" "$state"
+done <<'EOF'
+configured|configured|@FLAG_OP@,@MOUNT_OP@,@VOLUME_OP@
+duplicate flag|partial|@FLAG_OP@,@FLAG_OP@,@MOUNT_OP@,@VOLUME_OP@
+flag also in args|custom|@FLAG_OP@,{"op":"add","path":"/spec/containers/0/args","value":["@FLAG@"]},@MOUNT_OP@,@VOLUME_OP@
+foreign flag next to the configuration|custom|@FLAG_OP@,{"op":"add","path":"/spec/containers/0/command/-","value":"--admission-control-config-file=/etc/kubernetes/custom.yaml"},@MOUNT_OP@,@VOLUME_OP@
+EOF
+
+# A node without the configuration: nothing to apply, nothing reported.
+manifest_case
+delta_run
+expect_rc 0 'delta: unconfigured node: the argument block succeeds'
+check 'delta: unconfigured node: kubeadm gets its usual arguments only' delta_no_patches
+check 'delta: unconfigured node: nothing is reported' output_lacks '[debian-delta]'
+# A successful configuration is kept through kubeadm upgrade apply, also on repeated runs.
+run ensure-apiserver
+expect_rc 0 'delta: ensure-apiserver configures kube-apiserver'
+delta_before=$(snapshot)
+delta_run
+expect_rc 0 'delta: configured node: the argument block succeeds'
+check 'delta: configured node: --patches with the patch directory' delta_patches
+check 'delta: configured node: reported' output_has "[debian-delta] Applying kubeadm patches from $K2S_WA_PATCH_DIR"
+check 'delta: configured node: no warning' output_lacks '[warn]'
+check 'delta: the gate changes nothing on the node' [ "$(snapshot)" = "$delta_before" ]
+delta_run
+check 'delta: a repeated run passes the same arguments' delta_patches
+run ensure-apiserver
+expect_rc 0 'delta: a repeated ensure-apiserver succeeds'
+delta_run
+check 'delta: after a repeated ensure-apiserver the patch is still applied' delta_patches
+
+# ensure-apiserver refuses a foreign or incomplete configuration after provision wrote the patch file: the patch is never
+# applied, so kubeadm cannot add the K2s flag next to a foreign one or complete an incomplete configuration.
+while IFS='|' read -r refusal ops; do
+    manifest_case
+    delta_manifest "$ops"
+    cp -p -- "$K2S_WA_MANIFEST" "$CASE_DIR/original.yaml"
+    for attempt in first repeated; do
+        run ensure-apiserver
+        expect_rc 3 "delta: $refusal ($attempt run): ensure-apiserver refuses the manifest"
+        check "delta: $refusal ($attempt run): the patch file of provision is present" [ -f "$K2S_WA_PATCH_FILE" ]
+        delta_run
+        expect_rc 0 "delta: $refusal ($attempt run): the argument block succeeds"
+        check "delta: $refusal ($attempt run): the patch is not applied" delta_no_patches
+        check "delta: $refusal ($attempt run): the skipped patch is reported" delta_skipped
+        check "delta: $refusal ($attempt run): the manifest is unchanged" cmp -s -- "$CASE_DIR/original.yaml" "$K2S_WA_MANIFEST"
+    done
+done <<'EOF'
+foreign configuration|{"op":"add","path":"/spec/containers/0/command/-","value":"--admission-control-config-file=/etc/kubernetes/custom.yaml"}
+incomplete configuration|@FLAG_OP@,@MOUNT_OP@
+EOF
+# The K2s configuration was replaced by a foreign one after K2s configured it.
+manifest_case
+run ensure-apiserver
+expect_rc 0 'delta: foreign configuration replacing the K2s one: setup'
+custom_manifest
+delta_run
+expect_rc 0 'delta: foreign configuration replacing the K2s one: the argument block succeeds'
+check 'delta: foreign configuration replacing the K2s one: the patch is not applied' delta_no_patches
+check 'delta: foreign configuration replacing the K2s one: reported' delta_skipped
+
+# Failures of ensure-apiserver: the patch is applied only if the manifest is left configured.
+fail_patch_install() {
+    mv() {
+        if [[ "${!#}" == "$K2S_WA_PATCH_FILE" ]]; then printf 'injected mv failure\n'; return 1; fi
+        command mv "$@"
+    }
+}
+ensure_output_has() { [[ "$ENSURE_OUTPUT" == *"$1"* ]]; }
+# delta_after <description> <exit status of ensure-apiserver> <manifest state afterwards> [setup]
+delta_after() {
+    local desc="$1" rc="$2" state="$3" setup="${4:-}"
+    if [[ -n "$setup" ]]; then run_with "$setup" ensure-apiserver; else run ensure-apiserver; fi
+    expect_rc "$rc" "delta: $desc: ensure-apiserver exits $rc"
+    check "delta: $desc: the manifest is $state" manifest_state_is "$state"
+    ENSURE_OUTPUT="$OUTPUT"
+    delta_run
+    expect_rc 0 "delta: $desc: the argument block succeeds"
+    if [[ "$state" == configured ]]; then
+        check "delta: $desc: the patch keeps the configuration" delta_patches
+    else
+        check "delta: $desc: the patch is not applied" delta_no_patches
+    fi
+}
+manifest_case
+APISERVER=flag-crashes
+delta_after 'previous manifest restored after a failed restart' 5 absent
+check 'delta: previous manifest restored after a failed restart: reported' delta_skipped
+manifest_case
+APISERVER=flag-breaks-cluster
+delta_after 'previous manifest restored without recovery' 6 absent
+# ensure-apiserver could not restore the previous manifest and asks for a manual restore; kubeadm keeps the manifest.
+manifest_case
+APISERVER=flag-crashes
+delta_after 'restore failed' 6 configured fail_restore
+manifest_case
+APISERVER=unready
+delta_after 'kube-apiserver not ready before the change' 1 absent
+manifest_case
+delta_after 'manifest not replaced' 1 absent fail_chown
+manifest_case
+delta_after 'credentials not flushed' 1 absent flush_fails
+manifest_case
+SYNC_FAIL="$K2S_WA_BACKUP_DIR"
+delta_after 'backup failed' 1 absent failing_sync
+SYNC_FAIL=''
+check 'delta: backup failed: reported by ensure-apiserver' ensure_output_has 'cannot back up'
+manifest_case
+delta_after 'patch file not installed' 1 absent fail_patch_install
+check 'delta: patch file not installed: reported by provision' ensure_output_has "cannot install '$K2S_WA_PATCH_FILE'"
+check 'delta: patch file not installed: no patch file' [ ! -e "$K2S_WA_PATCH_FILE" ]
+check 'delta: patch file not installed: nothing is reported' output_lacks '[debian-delta]'
+manifest_case
+mkdir -p -- "$K2S_WA_PATCH_DIR"
+printf '[]\n' > "$K2S_WA_PATCH_FILE"
+delta_after 'outdated patch file not replaced' 1 absent fail_patch_install
+check 'delta: outdated patch file not replaced: the outdated file is left' [ "$(<"$K2S_WA_PATCH_FILE")" = '[]' ]
+check 'delta: outdated patch file not replaced: reported' delta_skipped
+manifest_case
+run ensure-apiserver
+expect_rc 0 'delta: configured manifest, kube-apiserver down: setup'
+APISERVER=down
+delta_after 'configured manifest, kube-apiserver down' 1 configured
+
+# A configured manifest without a regular patch file: kubeadm upgrade apply removes the configuration (the update
+# configures it again afterwards); a symlink or a directory is never passed to kubeadm.
+for kind in missing symlink directory; do
+    manifest_case
+    run ensure-apiserver
+    expect_rc 0 "delta: configured manifest, $kind patch file: setup"
+    case "$kind" in
+        missing) rm -f -- "$K2S_WA_PATCH_FILE" ;;
+        symlink) mv -- "$K2S_WA_PATCH_FILE" "$CASE_DIR/patch.json"; ln -s -- "$CASE_DIR/patch.json" "$K2S_WA_PATCH_FILE" ;;
+        directory) rm -f -- "$K2S_WA_PATCH_FILE"; mkdir -- "$K2S_WA_PATCH_FILE" ;;
+    esac
+    delta_run
+    expect_rc 0 "delta: configured manifest, $kind patch file: the argument block succeeds"
+    check "delta: configured manifest, $kind patch file: no --patches" delta_no_patches
+    check "delta: configured manifest, $kind patch file: reported" output_has "but $K2S_WA_PATCH_FILE is missing or not a regular file"
+done
+
+# A patch file next to a manifest whose state is not known to be configured is never applied: provision alone
+# (Deploy-ClusterIPWebhook runs it before ensure-apiserver, which may be interrupted), a missing or unparsable manifest,
+# or kubectl failing.
+manifest_case
+run provision
+expect_rc 0 'delta: provision alone writes the patch file'
+delta_run
+expect_rc 0 'delta: patch file next to an unconfigured manifest: the argument block succeeds'
+check 'delta: patch file next to an unconfigured manifest: not applied' delta_no_patches
+check 'delta: patch file next to an unconfigured manifest: reported' delta_skipped
+new_case
+run provision
+delta_run
+expect_rc 0 'delta: missing manifest: the argument block succeeds'
+check 'delta: missing manifest: the patch is not applied' delta_no_patches
+check 'delta: missing manifest: reported' delta_skipped
+manifest_case
+run ensure-apiserver
+expect_rc 0 'delta: unparsable manifest: setup'
+printf 'spec: [\n' >> "$K2S_WA_MANIFEST"
+delta_run
+expect_rc 0 'delta: unparsable manifest: the argument block succeeds'
+check 'delta: unparsable manifest: the patch is not applied' delta_no_patches
+check 'delta: unparsable manifest: the kubectl error is shown' output_has 'error'
+check 'delta: unparsable manifest: reported' delta_skipped
+fail_kubectl() { kubectl() { printf 'injected kubectl failure\n' >&2; return 1; }; }
+manifest_case
+run ensure-apiserver
+expect_rc 0 'delta: kubectl failing: setup'
+delta_run fail_kubectl
+expect_rc 0 'delta: kubectl failing: the argument block succeeds'
+check 'delta: kubectl failing: a configured manifest is not trusted' delta_no_patches
+check 'delta: kubectl failing: the error is shown' output_has 'injected kubectl failure'
+check 'delta: kubectl failing: reported' delta_skipped
+
 # --- contract fixtures: the output of the script as the PowerShell helper reads it from run.log ---
 # test/clusterip-webhook-auth.output.txt holds the output (stdout and stderr) of the scenarios below, with the test root
 # replaced by /etc/kubernetes and the random parts of temporary names by X. clusterip-webhook-auth.module.unit.tests.ps1
@@ -2801,7 +3503,7 @@ fixture() {
     {
         printf '=== %s exit=%s\n' "$1" "$RC"
         if [[ -n "$text" ]]; then
-            printf '%s\n' "$text" | sed -E -e 's/\.tmp\.[A-Za-z0-9]{6}/.tmp.XXXXXX/g' -e 's/\.k2s-webhook-auth\.[A-Za-z0-9]{6}/.k2s-webhook-auth.XXXXXX/g'
+            printf '%s\n' "$text" | sed -E -e 's/\.tmp\.[A-Za-z0-9]{6}/.tmp.XXXXXX/g' -e 's/\.k2s-webhook-auth\.[A-Za-z0-9]{6}/.k2s-webhook-auth.XXXXXX/g' -e 's/fingerprint [0-9A-F]{64}/fingerprint <SHA-256>/g'
         fi
     } >> "$FIXTURES"
 }
@@ -2884,6 +3586,10 @@ fixture_case renew/verify-failed 1
 renew_case
 run renew --force
 fixture_case renew/forced 0
+renew_case
+ADMISSION='ok fail-open ok'
+run renew --force
+fixture_case renew/forced-rotation-observed 0
 renew_case
 near_expiry
 run renew

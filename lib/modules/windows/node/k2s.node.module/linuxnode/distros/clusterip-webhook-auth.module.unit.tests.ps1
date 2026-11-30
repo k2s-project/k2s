@@ -546,6 +546,27 @@ Describe 'clusterip-webhook-auth.module' -Tag 'unit', 'ci', 'webhook-auth' {
             }
         }
 
+        It 'observes renew and verify longer than the rotation settlement of clusterip-webhook-auth.sh takes' {
+            # A settlement ends by twice K2S_WA_VERIFY_TIMEOUT after the rotation window (plus pending kubectl requests);
+            # renew --force settles the renewed and, after a rollback, the restored certificate.
+            $source = [System.IO.File]::ReadAllText("$PSScriptRoot\scripts\clusterip-webhook-auth.sh")
+            $value = {
+                param($Pattern)
+                $match = [regex]::Match($source, "(?m)^$Pattern")
+                $match.Success | Should -BeTrue -Because $Pattern
+                [int]$match.Groups[1].Value
+            }
+            $verifyTimeout = & $value 'K2S_WA_VERIFY_TIMEOUT=([0-9]+)$'
+            $window = & $value 'K2S_WA_ROTATION_WINDOW="\$\{K2S_WA_ROTATION_WINDOW:-([0-9]+)\}"$'
+            $margin = & $value 'K2S_WA_ROTATION_MARGIN="\$\{K2S_WA_ROTATION_MARGIN:-([0-9]+)\}"$'
+            $settlement = $window + $margin + 2 * $verifyTimeout
+            InModuleScope $moduleName -Parameters @{ Settlement = $settlement; VerifyTimeout = $verifyTimeout } {
+                param($Settlement, $VerifyTimeout)
+                Get-WebhookAuthTimeout -Command 'verify' | Should -BeGreaterThan $Settlement
+                Get-WebhookAuthTimeout -Command 'renew' | Should -BeGreaterThan (2 * $Settlement + $VerifyTimeout)
+            }
+        }
+
         It 'starts no poll after the deadline and shortens the last wait to the remaining time' {
             InModuleScope $moduleName {
                 $script:repeatLastPoll = $true
@@ -1504,8 +1525,8 @@ Describe 'clusterip-webhook-auth.module' -Tag 'unit', 'ci', 'webhook-auth' {
                 $expected = @('ensure-apiserver/configured', 'ensure-apiserver/already-configured', 'ensure-apiserver/configured-not-ready', 'ensure-apiserver/custom',
                     'ensure-apiserver/not-ready-before-change', 'ensure-apiserver/credentials-not-flushed', 'ensure-apiserver/backup-failed', 'ensure-apiserver/replace-failed',
                     'ensure-apiserver/configured-with-warning', 'ensure-apiserver/rolled-back', 'ensure-apiserver/recovery-unconfirmed', 'ensure-apiserver/restore-failed',
-                    'ensure-apiserver/locked', 'provision', 'publish', 'verify/ok', 'verify/failed', 'renew/verified', 'renew/verify-failed', 'renew/forced', 'renew/renewed',
-                    'renew/renewed-without-backup', 'renew/unverified-without-backup', 'renew/current-certificate-not-working', 'renew/signing-failed', 'renew/rolled-back',
+                    'ensure-apiserver/locked', 'provision', 'publish', 'verify/ok', 'verify/failed', 'renew/verified',                     'renew/verify-failed', 'renew/forced', 'renew/forced-rotation-observed',
+                                        'renew/renewed', 'renew/renewed-without-backup', 'renew/unverified-without-backup', 'renew/current-certificate-not-working', 'renew/signing-failed', 'renew/rolled-back',
                     'renew/restore-unverified', 'renew/restore-failed', 'renew/custom', 'renew/locked')
                 (@($script:scriptLogs.Keys | Sort-Object) -join ',') | Should -BeExactly (@($expected | Sort-Object) -join ',')
                 foreach ($name in $expected) { $script:scriptLogs[$name].Count | Should -BeGreaterThan 0 -Because $name }
@@ -1520,6 +1541,7 @@ Describe 'clusterip-webhook-auth.module' -Tag 'unit', 'ci', 'webhook-auth' {
             @{ Name = 'verify/ok'; Command = 'verify' }
             @{ Name = 'renew/verified'; Command = 'renew' }
             @{ Name = 'renew/forced'; Command = 'renew' }
+            @{ Name = 'renew/forced-rotation-observed'; Command = 'renew' }
         ) {
             param($Name, $Command)
             InModuleScope $moduleName -Parameters @{ Name = $Name; Command = $Command } {
@@ -1554,7 +1576,9 @@ Describe 'clusterip-webhook-auth.module' -Tag 'unit', 'ci', 'webhook-auth' {
             @{ Name = 'renew/verified'; Arguments = @('renew'); Status = 'Succeeded'; Reason = 'Completed'; Swap = $null; Retry = ''; Renewed = $false; Warnings = 0 }
             @{ Name = 'renew/verify-failed'; Arguments = @('renew'); Status = 'Failed'; Reason = 'CommandFailed'; Swap = $null; Retry = 'renew'; Renewed = $false; Warnings = 0 }
             @{ Name = 'renew/forced'; Arguments = @('renew', '--force'); Status = 'Succeeded'; Reason = 'Completed'; Swap = $null; Retry = ''; Renewed = $true; Warnings = 0 }
-            @{ Name = 'renew/renewed'; Arguments = @('renew'); Status = 'Succeeded'; Reason = 'Completed'; Swap = $null; Retry = ''; Renewed = $true; Warnings = 1 }
+                        # The settlement tolerates one failed call of the rotation (priming dry-run); it is no warning.
+                        @{ Name = 'renew/forced-rotation-observed'; Arguments = @('renew', '--force'); Status = 'Succeeded'; Reason = 'Completed'; Swap = $null; Retry = ''; Renewed = $true; Warnings = 0 }
+                        @{ Name = 'renew/renewed'; Arguments = @('renew'); Status = 'Succeeded'; Reason = 'Completed'; Swap = $null; Retry = ''; Renewed = $true; Warnings = 1 }
             @{ Name = 'renew/renewed-without-backup'; Arguments = @('renew'); Status = 'Succeeded'; Reason = 'Completed'; Swap = $null; Retry = ''; Renewed = $true; Warnings = 0 }
             @{ Name = 'renew/unverified-without-backup'; Arguments = @('renew'); Status = 'Failed'; Reason = 'CommandFailed'; Swap = $null; Retry = 'renew'; Renewed = $null; Warnings = 0 }
             @{ Name = 'renew/current-certificate-not-working'; Arguments = @('renew', '--force'); Status = 'Failed'; Reason = 'CommandFailed'; Swap = $null; Retry = 'renew'; Renewed = $false; Warnings = 0 }

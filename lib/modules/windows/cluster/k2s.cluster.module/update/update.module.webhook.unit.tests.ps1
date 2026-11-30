@@ -114,6 +114,21 @@ Describe 'Restore-ClusterIPWebhook webhook client authentication' -Tag 'unit', '
 		}
 	}
 
+	It 'ends with the verification: only the removal of the copied manifests follows it' {
+		# provision may reissue client.crt of a configured kube-apiserver; verify settles that certificate rotation, so
+		# nothing may change the certificate or the webhook after it.
+		InModuleScope $moduleName -Parameters @{ Target = $targetInstall } {
+			param($Target)
+			Restore-ClusterIPWebhook -TargetInstallPath $Target | Should -BeTrue
+
+			$order = @($script:events)
+			$verify = [array]::IndexOf($order, 'auth:verify')
+			$verify | Should -BeGreaterThan -1
+			@($order[($verify + 1)..($order.Count - 1)]) | Should -Be @('assert-verify:Update', 'ssh:rm -rf /tmp/clusterip-webhook-update')
+			@($script:authCalls | Where-Object { $_.Command -ceq 'renew' }) | Should -HaveCount 0
+		}
+	}
+
 	It 'does not apply the Deployment if <Command> fails' -ForEach @(
 		@{ Command = 'provision' }
 		@{ Command = 'ensure-apiserver' }

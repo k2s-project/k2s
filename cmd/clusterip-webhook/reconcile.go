@@ -412,9 +412,9 @@ func within(a, b time.Time, d time.Duration) bool {
 // the copy assigns an IP of the Windows subnet. All fields but the identity,
 // the status, the clusterIP and the marker are preserved. The delete only
 // succeeds if svc is unchanged; if the copy cannot be created, svc is created
-// again with its original clusterIP. Only creates follow the delete, so a
-// Service that another client creates with the same name meanwhile is never
-// changed.
+// again with its original clusterIP, which the webhook assigns to no other
+// Service meanwhile. Only creates follow the delete, so a Service that another
+// client creates with the same name meanwhile is never changed.
 func (r *reconciler) recreate(svc *corev1.Service) {
 	if r.stopCtx.Err() != nil {
 		return
@@ -424,6 +424,12 @@ func (r *reconciler) recreate(svc *corev1.Service) {
 	// the create is admitted by this webhook.
 	ctx, cancel := context.WithTimeout(context.Background(), r.budget.timeout)
 	defer cancel()
+	deadline, _ := ctx.Deadline()
+	// The admission assigns the lowest free IP, so once svc is deleted, it could
+	// assign the clusterIP of svc to another Service and fail the restore. The
+	// clusterIP is reserved before the delete and as long as a restore may run.
+	release := r.allocator.reserve(svc.Spec.ClusterIP, deadline)
+	defer release()
 	logArgs := []any{"name", svc.Name, "namespace", svc.Namespace, "clusterIP", svc.Spec.ClusterIP}
 
 	uid, resourceVersion := svc.UID, svc.ResourceVersion
@@ -443,7 +449,6 @@ func (r *reconciler) recreate(svc *corev1.Service) {
 	// The deadline of the replacement is derived from the start of the recreate,
 	// so the delete uses up the time of the replacement first. The reserve of the
 	// rollback only shrinks if the delete takes longer than timeout-rollbackReserve.
-	deadline, _ := ctx.Deadline()
 	replaceCtx, replaceCancel := context.WithDeadline(ctx, deadline.Add(-r.budget.rollbackReserve))
 	replacement := replacementService(svc)
 	created, err := r.createService(replaceCtx, replacement, "replace")

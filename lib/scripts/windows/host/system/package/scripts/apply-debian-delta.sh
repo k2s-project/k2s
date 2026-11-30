@@ -96,6 +96,39 @@ if [[ -f "$EXPECTED_K8S_FILE" ]]; then
     echo "[debian-delta] Verified installed Kubernetes version v${ACTUAL_K8S} matches expected v${EXPECTED_K8S}"
 fi
 
+# Succeeds if the kube-apiserver static Pod manifest $1 contains exactly the configuration with which
+# clusterip-webhook-auth.sh (ensure-apiserver) lets kube-apiserver authenticate to the ClusterIP webhook: the
+# --admission-control-config-file flag and the read-only mount of the credential directory $2 (state 'configured' of
+# k2s_wa_manifest_state). That script is not on the node during the update, so its values are repeated here;
+# test/clusterip-webhook-auth.sh checks that both agree.
+k2s_webhook_auth_configured() {
+    local manifest="$1" auth_dir="$2" out line name path value raw_flags
+    local pod_dir='/etc/kubernetes/k2s-webhook-auth' volume='k2s-webhook-auth'
+    local flag="--admission-control-config-file=$pod_dir/admission-config.yaml"
+    # shellcheck disable=SC2016 # Go template variables, not shell expansions
+    local template='{{range .spec.containers}}{{$c := .name}}{{range .command}}C|{{$c}}|{{.}}{{"\n"}}{{end}}{{range .args}}A|{{$c}}|{{.}}{{"\n"}}{{end}}{{range .volumeMounts}}M|{{$c}}|{{.name}}|{{.mountPath}}|{{.readOnly}}{{"\n"}}{{end}}{{end}}{{range .spec.volumes}}V|{{.name}}|{{with .hostPath}}{{.path}}|{{.type}}{{end}}{{"\n"}}{{end}}'
+    local -a flags=() mounts=() volumes=()
+    [[ -f "$manifest" ]] || return 1
+    raw_flags=$(grep -c -F -- 'admission-control-config-file' "$manifest") || return 1
+    out=$(KUBERC=off KUBECONFIG=/dev/null kubectl patch --local -f "$manifest" --type=json -p '[]' -o "go-template=$template") || return 1
+    while IFS= read -r line; do
+        case "$line" in
+            C\|* | A\|*)
+                IFS='|' read -r _ _ value <<< "$line"
+                if [[ "$value" == --admission-control-config-file* ]]; then flags+=("$line"); fi ;;
+            M\|*)
+                IFS='|' read -r _ _ name path _ <<< "$line"
+                if [[ "$name" == "$volume" || "$path" == "$pod_dir" ]]; then mounts+=("$line"); fi ;;
+            V\|*)
+                IFS='|' read -r _ name path _ <<< "$line"
+                if [[ "$name" == "$volume" || "$path" == "$auth_dir" ]]; then volumes+=("$line"); fi ;;
+        esac
+    done <<< "$out"
+    (( raw_flags == 1 && ${#flags[@]} == 1 && ${#mounts[@]} == 1 && ${#volumes[@]} == 1 )) &&
+        [[ "${flags[0]}" == "C|kube-apiserver|$flag" && "${mounts[0]}" == "M|kube-apiserver|$volume|$pod_dir|true" &&
+            "${volumes[0]}" == "V|$volume|$auth_dir|Directory" ]]
+}
+
 # Run kubeadm upgrade to migrate cluster configuration (manifests, kubelet flags, etc.)
 echo "[debian-delta] Running kubeadm upgrade to migrate cluster configuration"
 KUBE_VERSION=$(kubelet --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || echo "")
@@ -177,12 +210,23 @@ if [[ -n "$KUBE_VERSION" ]]; then
     # --etcd-upgrade=false: do not upgrade etcd (already handled by package)
     # --ignore-preflight-errors: skip CoreDNS plugin migration warnings and image pull attempts (air-gapped)
     # --patches: kubeadm regenerates the kube-apiserver manifest; the K2s patch keeps the client certificate
-    #            with which kube-apiserver authenticates to the ClusterIP webhook (clusterip-webhook-auth.sh)
+    #            with which kube-apiserver authenticates to the ClusterIP webhook (clusterip-webhook-auth.sh).
+    #            It is applied only if the current manifest has exactly this configuration: the patch file stays
+    #            behind when ensure-apiserver refuses a custom configuration, fails or restores the previous
+    #            manifest, and must never add the configuration. The update configures kube-apiserver afterwards.
     KUBEADM_UPGRADE_ARGS=(--yes --certificate-renewal=false --etcd-upgrade=false --ignore-preflight-errors=CoreDNSUnsupportedPlugins,ImagePull)
-    K2S_KUBEADM_PATCH_DIR="/etc/kubernetes/k2s-kubeadm-patches"
-    if [[ -f "$K2S_KUBEADM_PATCH_DIR/kube-apiserver+json.json" && ! -L "$K2S_KUBEADM_PATCH_DIR/kube-apiserver+json.json" ]]; then
-        echo "[debian-delta] Applying kubeadm patches from $K2S_KUBEADM_PATCH_DIR"
-        KUBEADM_UPGRADE_ARGS+=(--patches "$K2S_KUBEADM_PATCH_DIR")
+    K2S_KUBERNETES_DIR="/etc/kubernetes"
+    K2S_KUBEADM_PATCH_DIR="$K2S_KUBERNETES_DIR/k2s-kubeadm-patches"
+    K2S_KUBEADM_PATCH="$K2S_KUBEADM_PATCH_DIR/kube-apiserver+json.json"
+    if k2s_webhook_auth_configured "$K2S_KUBERNETES_DIR/manifests/kube-apiserver.yaml" "$K2S_KUBERNETES_DIR/k2s-webhook-auth"; then
+        if [[ -f "$K2S_KUBEADM_PATCH" && ! -L "$K2S_KUBEADM_PATCH" ]]; then
+            echo "[debian-delta] Applying kubeadm patches from $K2S_KUBEADM_PATCH_DIR"
+            KUBEADM_UPGRADE_ARGS+=(--patches "$K2S_KUBEADM_PATCH_DIR")
+        else
+            echo "[debian-delta][warn] kube-apiserver authenticates to the ClusterIP webhook, but $K2S_KUBEADM_PATCH is missing or not a regular file; kubeadm upgrade removes this configuration until the update configures it again"
+        fi
+    elif [[ -e "$K2S_KUBEADM_PATCH" || -L "$K2S_KUBEADM_PATCH" ]]; then
+        echo "[debian-delta][warn] Not applying kubeadm patches from $K2S_KUBEADM_PATCH_DIR: the kube-apiserver manifest does not contain exactly the K2s ClusterIP webhook admission configuration"
     fi
     if kubeadm upgrade apply "v${KUBE_VERSION}" "${KUBEADM_UPGRADE_ARGS[@]}" 2>&1; then
         echo "[debian-delta] kubeadm upgrade completed successfully"

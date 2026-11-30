@@ -33,9 +33,25 @@
 #                     result. Before a renewal, a usable certificate is verified and kept as
 #                     k2s-webhook-auth-backup/client.crt. One atomic rename installs the new certificate.
 #                     kube-apiserver is not restarted, even if the old certificate had expired: it reads the
-#                     file again for new TLS connections (client-go reloads it per handshake, cached for one
-#                     second, and closes its connections when the certificate changes, checked every five
-#                     minutes). If verification then fails, the backup is restored and verified.
+#                     file again for new TLS connections. The verification afterwards settles the certificate
+#                     rotation first (see Certificate rotation). If it fails, the backup is restored, and the
+#                     restore is settled and verified the same way (exit code 5 or 6). A renewal takes about six
+#                     minutes longer than the verification alone, a rollback the same again.
+#
+# Certificate rotation: client-go in kube-apiserver loads client.crt per TLS handshake and closes all its connections
+# to the webhook when it notices a change, at a new handshake or by its check every five minutes. That also closes the
+# connection of the handshake itself, so one admission call can fail; with failurePolicy Ignore (Services webhook) it
+# is admitted without the webhook, and a pooled connection with the previous certificate can make a verification
+# pass before kube-apiserver uses the new one. Every change of client.crt while the kube-apiserver manifest references
+# it (renew, the restore of a rollback, provision reissuing an invalid or expiring certificate) is therefore recorded
+# in the non-secret marker .k2s-webhook-auth-rotation in the root directory, and a verify within
+# K2S_WA_ROTATION_WINDOW + K2S_WA_ROTATION_MARGIN (330 s) after the change settles it before the admission check: it
+# waits until K2S_WA_IDLE_WAIT (15 s) after the change, checks the TLS handshakes with the new certificate, and sends a
+# priming dry-run. If that call fails like a rotation (fast single fail-open, or a closed connection), the final dry-run
+# follows at once; if it is admitted, rotation is not claimed and the final dry-run waits until the window has passed.
+# The final dry-run must be clean; any other failure, and a second one, fails the verification. The settlement narrows
+# but does not remove the fail-open window: other Service admissions during it can still fail open (a warning reports
+# those of the webhook seen in the metrics).
 #
 # verify creates and changes no files and no Kubernetes objects; kubectl caches in a private temporary directory that
 # is removed afterwards. It checks the local credentials and rendered files, the kube-apiserver manifest and processes,
@@ -84,7 +100,9 @@
 #
 # Interruptions: SIGHUP and SIGPIPE are ignored for the whole run. If the output is lost (closed terminal or
 # SSH session), the run stops without changing the manifest at the latest when the backup is reported, just
-# before the manifest is replaced; afterwards, write errors are ignored. SIGINT, SIGTERM and SIGQUIT are
+# before the manifest is replaced; afterwards, write errors are ignored. Likewise, renew stops before it replaces a
+# valid client certificate when the backup of that certificate is reported, and write errors never decide the result
+# of a verification or settlement, so they never cause a restore. SIGINT, SIGTERM and SIGQUIT are
 # ignored from just before the manifest is replaced until kube-apiserver is ready with it, or the previous
 # manifest is restored and the recovery wait has ended (at most about twice K2S_WA_WAIT_TIMEOUT); then they
 # are reset. Commands started meanwhile inherit this, except that kubectl still exits on SIGTERM or SIGQUIT,
@@ -142,7 +160,27 @@ K2S_WA_VERIFY_TIMEOUT=120
 K2S_WA_VERIFY_INTERVAL=5
 K2S_WA_VERIFY_ATTEMPTS=3
 K2S_WA_PROBE_TIMEOUT=10
-K2S_WA_RELOAD_WAIT=2
+# Rotation settlement (see "Certificate rotation" in the header), in seconds. The environment may override them (tests);
+# the defaults are the production values. IDLE_WAIT exceeds the webhook's idle connection timeout (its IdleTimeout of
+# 10 s), ROTATION_WINDOW is client-go's certificate check interval (CertCallbackRefreshDuration, 5 minutes), MARGIN
+# covers scheduling delays, and a rotation failure ends the call within ROTATION_MAX_ELAPSED (a timeout takes 10 s).
+K2S_WA_IDLE_WAIT="${K2S_WA_IDLE_WAIT:-15}"
+K2S_WA_ROTATION_WINDOW="${K2S_WA_ROTATION_WINDOW:-300}"
+K2S_WA_ROTATION_MARGIN="${K2S_WA_ROTATION_MARGIN:-30}"
+K2S_WA_ROTATION_MAX_ELAPSED="${K2S_WA_ROTATION_MAX_ELAPSED:-5}"
+# Change of client.crt recorded by this run (k2s_wa_record_rotation); empty: read the marker file.
+K2S_WA_ROT_FP=''
+K2S_WA_ROT_BOOT=''
+K2S_WA_ROT_AT=''
+K2S_WA_ROT_REASON=''
+# Pending change found by k2s_wa_rotation_pending.
+K2S_WA_PENDING_FP=''
+K2S_WA_PENDING_AT=0
+K2S_WA_PENDING_REASON=''
+K2S_WA_SETTLED=0
+# Classification of the last admission probe: ok, ambiguous, rotation, rejected, timeout, call-failed, fail-open,
+# not-called, out-of-range, malformed, reset, metrics or error.
+K2S_WA_PROBE_CLASS=''
 K2S_WA_VERIFY_RESULT=''
 K2S_WA_VERIFY_DETAIL=''
 K2S_WA_PROBE=''
@@ -196,7 +234,8 @@ function label(s, k,    i, r) {
 }
 END { if (!valid) exit 1 }'
 # Reads two outputs of K2S_WA_METRICS_AWK separated by a line "--" and prints the increase of all calls, of
-# successful calls (code 200, not rejected), of fail-open calls and of rejections, and 1 if a counter
+# successful calls (code 200, not rejected), of fail-open calls, of rejections and of rejections counted for calling
+# errors (error_type calling_webhook_error, recorded by kube-apiserver for failed calls under failurePolicy Fail), and 1 if a counter
 # decreased or disappeared (kube-apiserver restarted), else 0.
 # shellcheck disable=SC2016 # awk program, not shell expansions
 K2S_WA_DELTA_AWK='
@@ -215,9 +254,9 @@ END {
         split(k, f, " ")
         if (f[1] == "T") { calls += d; if (f[2] == "200" && f[4] == "false") good += d }
         else if (f[1] == "F") failopen += d
-        else if (f[1] == "J") rejected += d
+        else if (f[1] == "J") { rejected += d; if (f[2] == "calling_webhook_error") callerr += d }
     }
-    printf "%d %d %d %d %d\n", calls, good, failopen, rejected, reset
+    printf "%d %d %d %d %d %d\n", calls, good, failopen, rejected, callerr, reset
 }'
 
 k2s_wa_log() { printf '[ClusterIPWebhookAuth] %s\n' "$*"; }
@@ -240,6 +279,22 @@ k2s_wa_kubectl() {
 k2s_wa_kubectl_local() { KUBERC=off KUBECONFIG=/dev/null kubectl "$@"; }
 k2s_wa_usage() { printf 'Usage: %s provision|ensure-apiserver|publish|verify|renew [--force]\n' "${0##*/}"; }
 
+# The rotation settlement timings may come from the environment (tests); anything but whole seconds is a usage error,
+# and the window must not be empty (a change would never be pending).
+k2s_wa_check_timings() {
+    local name
+    for name in K2S_WA_IDLE_WAIT K2S_WA_ROTATION_WINDOW K2S_WA_ROTATION_MARGIN K2S_WA_ROTATION_MAX_ELAPSED; do
+        if [[ ! "${!name}" =~ ^(0|[1-9][0-9]{0,4})$ ]]; then
+            k2s_wa_error "$name must be a whole number of seconds (0-99999)"
+            return 2
+        fi
+    done
+    if (( K2S_WA_ROTATION_WINDOW == 0 )); then
+        k2s_wa_error 'K2S_WA_ROTATION_WINDOW must be at least 1 second'
+        return 2
+    fi
+}
+
 k2s_wa_init_paths() {
     local root="${1:-/etc/kubernetes}" pattern='^(/[A-Za-z0-9._-]+)+$'
     if [[ ! "$root" =~ $pattern ]]; then
@@ -258,6 +313,7 @@ k2s_wa_init_paths() {
     K2S_WA_MANIFEST="$K2S_WA_MANIFEST_DIR/kube-apiserver.yaml"
     K2S_WA_ADMIN_KUBECONFIG="$root/admin.conf"
     K2S_WA_LOCK_FILE="$root/.k2s-webhook-auth.lock"
+    K2S_WA_ROTATION_FILE="$root/.k2s-webhook-auth-rotation"
 }
 
 k2s_wa_require_root() {
@@ -455,6 +511,10 @@ k2s_wa_replace_client_cert() {
         return 1
     fi
     chmod 0644 -- "$new_crt" || { K2S_WA_REASON='cannot set the certificate permissions'; return 1; }
+    # kube-apiserver reads the files again only if its manifest references them (see "Certificate rotation").
+    if k2s_wa_apiserver_may_use_cert; then
+        k2s_wa_record_rotation "$new_crt" reissue || return 1
+    fi
     if [[ -n "$new_key" ]]; then
         if ! chmod 0600 -- "$new_key" || ! mv -f -- "$new_key" "$key"; then
             K2S_WA_REASON='cannot install the client key'
@@ -504,8 +564,11 @@ k2s_wa_renew_client_cert() {
         return 1
     fi
     sync -- "$new_crt" || { K2S_WA_REASON='cannot flush the new certificate to disk'; return 1; }
+    k2s_wa_record_rotation "$new_crt" renew || return 1
     mv -f -- "$new_crt" "$crt" || { K2S_WA_REASON='cannot install the client certificate'; return 1; }
     sync -- "$K2S_WA_AUTH_DIR" || k2s_wa_warn "cannot flush '$K2S_WA_AUTH_DIR' to disk"
+    # client.crt has changed; a failed flush or write error must not report it as unchanged (see Interruptions).
+    return 0
 }
 
 k2s_wa_backup_client_cert() {
@@ -533,12 +596,127 @@ k2s_wa_restore_client_cert() {
         return 1
     fi
     sync -- "$tmp" || k2s_wa_warn "cannot flush '$tmp' to disk; restoring anyway"
+    # The restore is a certificate change as well. Without a record this run cannot settle it (k2s_wa_renew then
+    # reports the recovery as not verified), but the restore itself proceeds.
+    k2s_wa_record_rotation "$tmp" restore || k2s_wa_warn "cannot record the certificate change ($K2S_WA_REASON); restoring anyway"
     if ! mv -f -- "$tmp" "$crt"; then
         rm -f -- "$tmp"
         return 1
     fi
     sync -- "$K2S_WA_AUTH_DIR" || k2s_wa_warn "cannot flush '$K2S_WA_AUTH_DIR' to disk"
     cmp -s -- "$K2S_WA_CERT_BACKUP_FILE" "$crt"
+}
+
+# --- client certificate rotation ---
+#
+# kube-apiserver loads client.crt per TLS handshake and closes all connections to the webhook when it notices a change
+# (at a handshake, or by a check every K2S_WA_ROTATION_WINDOW). The connection performing that handshake is closed as
+# well, so one admission call fails, and with failurePolicy Ignore is admitted without the webhook. A change is recorded
+# before the rename that installs it, in memory and in the non-secret marker K2S_WA_ROTATION_FILE, one line:
+#   k2s-webhook-auth-rotation v1 <SHA-256 fingerprint of the new client.crt> <boot ID> <uptime in s> <reason>
+# The marker is pending while its fingerprint is the one of client.crt, the boot ID is unchanged and
+# K2S_WA_ROTATION_WINDOW + K2S_WA_ROTATION_MARGIN have not passed; otherwise it is ignored. It is written atomically and
+# not flushed (after a crash the boot ID differs, and kube-apiserver starts with the files on disk). verify only reads
+# it; renew removes it after a successful settlement. A failed settlement keeps it, so a later verify settles again.
+
+# Prints the seconds since boot (shared by all processes; immune to clock changes).
+k2s_wa_uptime() {
+    local value
+    { read -r value _ < "$K2S_WA_PROC_DIR/uptime"; } 2>/dev/null || return 1
+    value="${value%%.*}"
+    [[ "$value" =~ ^[0-9]{1,12}$ ]] || return 1
+    printf '%s\n' "$value"
+}
+
+k2s_wa_boot_id() {
+    local value
+    { read -r value < "$K2S_WA_PROC_DIR/sys/kernel/random/boot_id"; } 2>/dev/null || return 1
+    [[ "$value" =~ ^[0-9a-f-]{36}$ ]] || return 1
+    printf '%s\n' "$value"
+}
+
+# Prints the SHA-256 fingerprint of certificate $1 (public information) as 64 upper-case hex digits.
+k2s_wa_cert_fingerprint() {
+    local value
+    value=$(openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null) || return 1
+    value="${value#*=}"
+    value="${value//:/}"
+    value="${value^^}"
+    [[ "$value" =~ ^[0-9A-F]{64}$ ]] || return 1
+    printf '%s\n' "$value"
+}
+
+# Succeeds unless the kube-apiserver manifest certainly does not reference the credentials (missing, or readable
+# without the flag); an unreadable manifest counts as referencing them.
+k2s_wa_apiserver_may_use_cert() {
+    local rc=0
+    [[ -e "$K2S_WA_MANIFEST" ]] || return 1
+    grep -q -F -- "$K2S_WA_FLAG" "$K2S_WA_MANIFEST" || rc=$?
+    (( rc != 1 ))
+}
+
+# Records that client.crt is about to be replaced by certificate $1 ($2: renew, restore or reissue). The in-memory
+# record is set before the marker is written; on failure K2S_WA_REASON is set.
+k2s_wa_record_rotation() {
+    local file="$1" reason="$2" fp boot at tmp=''
+    if ! fp=$(k2s_wa_cert_fingerprint "$file") || ! boot=$(k2s_wa_boot_id) || ! at=$(k2s_wa_uptime); then
+        K2S_WA_REASON='cannot determine the certificate fingerprint, boot ID or uptime to record the certificate change'
+        return 1
+    fi
+    K2S_WA_ROT_FP="$fp"
+    K2S_WA_ROT_BOOT="$boot"
+    K2S_WA_ROT_AT="$at"
+    K2S_WA_ROT_REASON="$reason"
+    if ! tmp=$(mktemp "$K2S_WA_ROOT/.k2s-webhook-auth-rotation.tmp.XXXXXX") ||
+        ! printf 'k2s-webhook-auth-rotation v1 %s %s %s %s\n' "$fp" "$boot" "$at" "$reason" > "$tmp" ||
+        ! mv -f -- "$tmp" "$K2S_WA_ROTATION_FILE"; then
+        [[ -z "$tmp" ]] || rm -f -- "$tmp"
+        K2S_WA_REASON="cannot write '$K2S_WA_ROTATION_FILE' to record the certificate change"
+        return 1
+    fi
+}
+
+# Succeeds if a change of client.crt is pending (see above) and sets K2S_WA_PENDING_*. The record of this run takes
+# precedence over the marker file. Changes no files.
+k2s_wa_rotation_pending() {
+    local tag='' version='' fp='' boot='' at='' reason='' extra='' current now id
+    if [[ -n "$K2S_WA_ROT_FP" ]]; then
+        tag='k2s-webhook-auth-rotation' version='v1' fp="$K2S_WA_ROT_FP" boot="$K2S_WA_ROT_BOOT" at="$K2S_WA_ROT_AT"
+        reason="$K2S_WA_ROT_REASON"
+    else
+        [[ -e "$K2S_WA_ROTATION_FILE" ]] || return 1
+        if [[ -L "$K2S_WA_ROTATION_FILE" || ! -f "$K2S_WA_ROTATION_FILE" ]] ||
+            ! { read -r tag version fp boot at reason extra < "$K2S_WA_ROTATION_FILE"; } 2>/dev/null; then
+            k2s_wa_warn "ignoring the unreadable marker '$K2S_WA_ROTATION_FILE'"
+            return 1
+        fi
+    fi
+    if [[ "$tag" != 'k2s-webhook-auth-rotation' || "$version" != 'v1' || ! "$fp" =~ ^[0-9A-F]{64}$ ||
+        ! "$boot" =~ ^[0-9a-f-]{36}$ || ! "$at" =~ ^[0-9]{1,12}$ || -n "$extra" ]] ||
+        [[ "$reason" != renew && "$reason" != restore && "$reason" != reissue ]]; then
+        k2s_wa_warn "ignoring the malformed marker '$K2S_WA_ROTATION_FILE'"
+        return 1
+    fi
+    current=$(k2s_wa_cert_fingerprint "$K2S_WA_AUTH_DIR/client.crt") || return 1
+    [[ "$current" == "$fp" ]] || return 1
+    if id=$(k2s_wa_boot_id) && [[ "$id" != "$boot" ]]; then return 1; fi
+    if now=$(k2s_wa_uptime); then
+        (( at <= now )) || at="$now"
+        (( now < at + K2S_WA_ROTATION_WINDOW + K2S_WA_ROTATION_MARGIN )) || return 1
+    fi
+    K2S_WA_PENDING_FP="$fp"
+    K2S_WA_PENDING_AT="$at"
+    K2S_WA_PENDING_REASON="$reason"
+}
+
+# Removes the marker after a successful settlement (renew only; verify never changes files).
+k2s_wa_clear_rotation() {
+    (( K2S_WA_SETTLED )) || return 0
+    if ! rm -f -- "$K2S_WA_ROTATION_FILE"; then
+        k2s_wa_warn "cannot remove '$K2S_WA_ROTATION_FILE'; a verify before it expires waits for the settlement again"
+        return 0
+    fi
+    k2s_wa_log "rotation settlement: removed the marker '$K2S_WA_ROTATION_FILE'"
 }
 
 # --- rendered files ---
@@ -1246,6 +1424,8 @@ k2s_wa_audit_side_effects() {
     if [[ -n "$others" ]]; then
         k2s_wa_log "the dry-run Service is also sent to webhooks declaring no side effects: $others"
     fi
+    # A write error must not fail the verification (see Interruptions).
+    return 0
 }
 
 k2s_wa_add_target() {
@@ -1371,23 +1551,42 @@ k2s_wa_dry_run_service() {
 
 # The webhook must assign a clusterIP from its Linux range to the dry-run Service, and the admission metrics of
 # the webhook must show only successful calls meanwhile. A call that failed open (failurePolicy Ignore) leaves the
-# default dry-run clusterIP, a network address outside the range.
+# default dry-run clusterIP, a network address outside the range. Sets K2S_WA_PROBE_CLASS (see the constants); the
+# result and message do not depend on it. A failed call ending within K2S_WA_ROTATION_MAX_ELAPSED that looks like the
+# closed connection of a certificate rotation is classified rotation: under failurePolicy Ignore one call that failed
+# open with nothing else counted, under Fail a refusal for a closed connection. Only k2s_wa_settle_rotation uses it.
 k2s_wa_admission_probe() {
-    local before after out ip='' delta calls good failopen rejected reset failed metrics range nl=$'\n'
-    local ip_re="(^|$nl)clusterIP=([^$nl]*)" delta_re='^[0-9]+( [0-9]+){4}$'
+    local before after out ip='' delta calls good failopen rejected callerr reset failed metrics range start end
+    local elapsed=-1 valid_ip=0 nl=$'\n'
+    local ip_re="(^|$nl)clusterIP=([^$nl]*)" delta_re='^[0-9]+( [0-9]+){5}$'
+    local closed_re='use of closed network connection|client connection force closed|client connection lost'
+    K2S_WA_PROBE_CLASS='metrics'
     range="$(k2s_wa_int_ipv4 "$K2S_WA_RANGE_START")-$(k2s_wa_int_ipv4 "$K2S_WA_RANGE_END")"
     if ! before=$(k2s_wa_admission_metrics); then
         k2s_wa_verify_fail inconclusive 'cannot read the admission metrics of kube-apiserver'
         return 1
     fi
+    start=$(k2s_wa_uptime) || start=''
     if ! out=$(k2s_wa_dry_run_service 2>&1); then
+        if [[ -n "$start" ]] && end=$(k2s_wa_uptime); then elapsed=$((end - start)); fi
         if [[ "$out" == *"webhook \"$K2S_WA_WEBHOOK\""* ]]; then
+            if [[ "$out" != *"failed calling webhook \"$K2S_WA_WEBHOOK\""* ]]; then
+                K2S_WA_PROBE_CLASS='rejected'
+            elif [[ "$out" =~ $closed_re ]] && (( elapsed >= 0 && elapsed <= K2S_WA_ROTATION_MAX_ELAPSED )); then
+                K2S_WA_PROBE_CLASS='rotation'
+            elif [[ "$out" == *'deadline exceeded'* ]] || (( elapsed > K2S_WA_ROTATION_MAX_ELAPSED )); then
+                K2S_WA_PROBE_CLASS='timeout'
+            else
+                K2S_WA_PROBE_CLASS='call-failed'
+            fi
             k2s_wa_verify_fail admission-failed "webhook $K2S_WA_WEBHOOK refused or failed the dry-run Service: ${out//$nl/ }"
         else
+            K2S_WA_PROBE_CLASS='error'
             k2s_wa_verify_fail admission-failed "the dry-run Service was refused: ${out//$nl/ }"
         fi
         return 1
     fi
+    if [[ -n "$start" ]] && end=$(k2s_wa_uptime); then elapsed=$((end - start)); fi
     if ! after=$(k2s_wa_admission_metrics); then
         k2s_wa_verify_fail inconclusive 'cannot read the admission metrics of kube-apiserver'
         return 1
@@ -1396,36 +1595,162 @@ k2s_wa_admission_probe() {
         k2s_wa_verify_fail inconclusive 'cannot evaluate the admission metrics of kube-apiserver'
         return 1
     fi
-    read -r calls good failopen rejected reset <<< "$delta"
+    read -r calls good failopen rejected callerr reset <<< "$delta"
     failed=$((calls - good))
     metrics="calls $calls, failed $failed, failed open $failopen, rejected $rejected, reset $reset"
     if [[ "$out" =~ $ip_re ]]; then ip="${BASH_REMATCH[2]}"; fi
-    if k2s_wa_ipv4_int "$ip" && (( K2S_WA_IP_INT >= K2S_WA_RANGE_START && K2S_WA_IP_INT <= K2S_WA_RANGE_END )); then
+    if k2s_wa_ipv4_int "$ip"; then valid_ip=1; fi
+    if (( valid_ip )) && (( K2S_WA_IP_INT >= K2S_WA_RANGE_START && K2S_WA_IP_INT <= K2S_WA_RANGE_END )); then
         if (( calls >= 1 && failed == 0 && failopen == 0 && rejected == 0 && reset == 0 )); then
+            K2S_WA_PROBE_CLASS='ok'
             k2s_wa_log "webhook $K2S_WA_WEBHOOK assigned $ip to the dry-run Service ($metrics)"
             return 0
         fi
+        K2S_WA_PROBE_CLASS='ambiguous'
         k2s_wa_verify_fail inconclusive "the webhook assigned $ip, but the admission metrics are ambiguous ($metrics); concurrent admissions?"
+        return 1
     elif (( reset )); then
+        K2S_WA_PROBE_CLASS='reset'
         k2s_wa_verify_fail inconclusive "kube-apiserver metrics were reset during the check ($metrics)"
+        return 1
     elif (( calls == 0 && failopen == 0 )); then
+        K2S_WA_PROBE_CLASS='not-called'
         k2s_wa_verify_fail admission-not-called "kube-apiserver did not call webhook $K2S_WA_WEBHOOK for the dry-run Service (clusterIP '$ip')"
     elif (( failopen >= 1 && calls == failopen && calls <= 2 )); then
+        if (( calls == 1 && good == 0 && rejected == callerr && valid_ip && elapsed >= 0 && elapsed <= K2S_WA_ROTATION_MAX_ELAPSED )); then
+            K2S_WA_PROBE_CLASS='rotation'
+        elif (( elapsed > K2S_WA_ROTATION_MAX_ELAPSED )); then
+            K2S_WA_PROBE_CLASS='timeout'
+        else
+            K2S_WA_PROBE_CLASS='fail-open'
+        fi
         k2s_wa_verify_fail admission-fail-open "the call of webhook $K2S_WA_WEBHOOK failed and kube-apiserver admitted the dry-run Service without it (clusterIP '$ip', $metrics); see the kube-apiserver log"
     elif (( failed >= 1 && failopen == 0 && calls <= 2 )); then
+        K2S_WA_PROBE_CLASS='call-failed'
         k2s_wa_verify_fail admission-failed "the call of webhook $K2S_WA_WEBHOOK failed (clusterIP '$ip', $metrics)"
     elif (( calls >= 1 && failed == 0 && failopen == 0 && rejected == 0 && calls <= 2 )); then
+        K2S_WA_PROBE_CLASS='out-of-range'
         k2s_wa_verify_fail admission-failed "webhook $K2S_WA_WEBHOOK assigned no clusterIP from $range (clusterIP '$ip'); is the range exhausted?"
     else
+        K2S_WA_PROBE_CLASS='error'
         k2s_wa_verify_fail inconclusive "clusterIP '$ip' is outside $range and the admission metrics are ambiguous ($metrics)"
     fi
+    if (( ! valid_ip )) && [[ "$K2S_WA_PROBE_CLASS" != reset ]]; then K2S_WA_PROBE_CLASS='malformed'; fi
     return 1
 }
 
+# Repeats the TLS checks of every target until they pass or the uptime reaches $1 (a webhook answering a client without
+# certificate fails at once); then refuses to send a dry-run if a webhook matching Services declares side effects.
+k2s_wa_settle_tls() {
+    local deadline="$1" now
+    until k2s_wa_probe_targets; do
+        [[ "$K2S_WA_VERIFY_RESULT" != 'unauthenticated-accepted' ]] || return 1
+        now=$(k2s_wa_uptime) || return 1
+        (( now < deadline )) || return 1
+        k2s_wa_log "not verified yet ($K2S_WA_VERIFY_RESULT: $K2S_WA_VERIFY_DETAIL); retrying in ${K2S_WA_VERIFY_INTERVAL}s"
+        sleep "$K2S_WA_VERIFY_INTERVAL"
+    done
+    if [[ -n "$K2S_WA_UNSAFE_WEBHOOKS" ]]; then
+        k2s_wa_verify_fail unsafe-side-effects "no dry-run Service sent: webhooks matching Services declare side effects: $K2S_WA_UNSAFE_WEBHOOKS"
+        return 1
+    fi
+}
+
+# Verifies the admission path after a pending change of client.crt (K2S_WA_PENDING_*, see "client certificate
+# rotation") so that the result rests on a kube-apiserver connection with the new certificate:
+#  1. Waits until K2S_WA_IDLE_WAIT after the change, so idle connections with the old certificate have been closed by
+#     the webhook, then checks the TLS handshakes of every target with the new certificate.
+#  2. Sends a priming dry-run. A new connection notices the change and is closed by kube-apiserver: the call fails as
+#     classified rotation. Then all old connections are closed, so the final dry-run uses a new one.
+#  3. If the priming dry-run is admitted by the webhook (an old connection was reused, or kube-apiserver had already
+#     rotated), absorption is not claimed: waits until K2S_WA_ROTATION_WINDOW + K2S_WA_ROTATION_MARGIN after the
+#     change, by when kube-apiserver's periodic check has closed every old connection.
+#  4. Checks the TLS handshakes again and sends the final dry-run, which must be clean; it is repeated (up to
+#     K2S_WA_VERIFY_ATTEMPTS) only for ambiguous metrics with a clusterIP from the range.
+# Any other priming result, and a failed final dry-run, fails at once: one rotation failure is tolerated per settlement.
+# The TLS checks before each dry-run are retried for K2S_WA_VERIFY_TIMEOUT, so everything ends by twice that after the
+# rotation window at the latest (pending kubectl requests add their own limits).
+k2s_wa_settle_rotation() {
+    local at="$K2S_WA_PENDING_AT" now settled_at deadline before='' after delta attempts=0 tolerated=0 outcome
+    local delta_re='^[0-9]+( [0-9]+){5}$' calls good failopen rejected callerr reset
+    if ! now=$(k2s_wa_uptime); then
+        k2s_wa_verify_fail inconclusive 'cannot read the system uptime to settle the client certificate change'
+        return 1
+    fi
+    settled_at=$((at + K2S_WA_ROTATION_WINDOW + K2S_WA_ROTATION_MARGIN))
+    k2s_wa_log "rotation settlement: client certificate (SHA-256 fingerprint $K2S_WA_PENDING_FP) changed $((now - at))s ago ($K2S_WA_PENDING_REASON); kube-apiserver closes its webhook connections when it notices the change"
+    if (( now < at + K2S_WA_IDLE_WAIT )); then
+        k2s_wa_log "rotation settlement: waiting $((at + K2S_WA_IDLE_WAIT - now))s until idle connections with the previous certificate have expired"
+        sleep "$((at + K2S_WA_IDLE_WAIT - now))"
+        now=$(k2s_wa_uptime) || now=$((at + K2S_WA_IDLE_WAIT))
+    fi
+    deadline=$((now + K2S_WA_VERIFY_TIMEOUT))
+    k2s_wa_settle_tls "$deadline" || return 1
+    before=$(k2s_wa_admission_metrics) || before=''
+    k2s_wa_log 'rotation settlement: priming dry-run'
+    k2s_wa_admission_probe || :
+    case "$K2S_WA_PROBE_CLASS" in
+        rotation)
+            tolerated=1
+            outcome='rotation observed and absorbed by the priming dry-run'
+            k2s_wa_log "rotation settlement: the priming call failed as expected for a certificate rotation ($K2S_WA_VERIFY_DETAIL); kube-apiserver now uses new connections" ;;
+        ok | ambiguous)
+            outcome="rotation not observed; verified after the rotation window of $((K2S_WA_ROTATION_WINDOW + K2S_WA_ROTATION_MARGIN))s"
+            if ! now=$(k2s_wa_uptime); then
+                k2s_wa_verify_fail inconclusive 'cannot read the system uptime to settle the client certificate change'
+                return 1
+            fi
+            k2s_wa_log "rotation settlement: the webhook admitted the priming dry-run ($K2S_WA_PROBE_CLASS), possibly over a connection with the previous certificate; rotation not observed, waiting $((settled_at > now ? settled_at - now : 0))s until kube-apiserver has checked the certificate"
+            if (( now < settled_at )); then sleep "$((settled_at - now))"; fi ;;
+        *)
+            k2s_wa_log "rotation settlement: the priming dry-run failed ($K2S_WA_PROBE_CLASS), not as expected for a certificate rotation"
+            return 1 ;;
+    esac
+    if ! now=$(k2s_wa_uptime); then
+        k2s_wa_verify_fail inconclusive 'cannot read the system uptime to settle the client certificate change'
+        return 1
+    fi
+    deadline=$((now + K2S_WA_VERIFY_TIMEOUT))
+    while :; do
+        k2s_wa_settle_tls "$deadline" || return 1
+        attempts=$((attempts + 1))
+        k2s_wa_log "rotation settlement: final dry-run $attempts"
+        if k2s_wa_admission_probe; then break; fi
+        if [[ "$K2S_WA_PROBE_CLASS" == rotation ]]; then
+            k2s_wa_log 'rotation settlement: the final call failed like a rotation; a second failure is never tolerated'
+            return 1
+        fi
+        if [[ "$K2S_WA_PROBE_CLASS" != ambiguous ]] || (( attempts >= K2S_WA_VERIFY_ATTEMPTS )) ||
+            ! now=$(k2s_wa_uptime) || (( now >= deadline )); then
+            k2s_wa_log "rotation settlement: the final dry-run failed ($K2S_WA_PROBE_CLASS)"
+            return 1
+        fi
+        k2s_wa_log "not verified yet ($K2S_WA_VERIFY_RESULT: $K2S_WA_VERIFY_DETAIL); retrying in ${K2S_WA_VERIFY_INTERVAL}s"
+        sleep "$K2S_WA_VERIFY_INTERVAL"
+    done
+    if [[ -n "$before" ]] && after=$(k2s_wa_admission_metrics) &&
+        delta=$(printf '%s\n--\n%s\n' "$before" "$after" | awk "$K2S_WA_DELTA_AWK") && [[ "$delta" =~ $delta_re ]]; then
+        read -r calls good failopen rejected callerr reset <<< "$delta"
+        if (( ! reset && failopen > tolerated )); then
+            k2s_wa_warn "rotation settlement: $((failopen - tolerated)) other call(s) of webhook $K2S_WA_WEBHOOK failed open meanwhile (failurePolicy Ignore admitted them without the webhook); check Services created during the renewal"
+        fi
+    fi
+    K2S_WA_SETTLED=1
+    k2s_wa_log "rotation settlement: settled ($outcome); the final dry-run was admitted by the webhook"
+    # A write error must not fail the settlement and trigger a restore (see Interruptions).
+    return 0
+}
+
 # Retries the TLS checks until K2S_WA_VERIFY_TIMEOUT and the admission check up to K2S_WA_VERIFY_ATTEMPTS times
-# (the webhook may be rolling out); a webhook answering a client without certificate fails at once.
+# (the webhook may be rolling out); a webhook answering a client without certificate fails at once. A pending change
+# of client.crt is settled instead (k2s_wa_settle_rotation).
 k2s_wa_verify_authentication() {
     local deadline=$((SECONDS + K2S_WA_VERIFY_TIMEOUT)) attempts=0
+    K2S_WA_SETTLED=0
+    if k2s_wa_rotation_pending; then
+        k2s_wa_settle_rotation || return 1
+        return 0
+    fi
     while :; do
         if k2s_wa_probe_targets; then
             if [[ -n "$K2S_WA_UNSAFE_WEBHOOKS" ]]; then
@@ -1535,6 +1860,7 @@ k2s_wa_renew() {
             k2s_wa_error "webhook authentication does not work with the current client certificate ($K2S_WA_VERIFY_RESULT); it is valid, so it was not renewed"
             return "$rc"
         fi
+        k2s_wa_clear_rotation
         return 0
     fi
     if k2s_wa_check_client_cert "$crt" "$key" "$ca" 0; then
@@ -1562,9 +1888,9 @@ k2s_wa_renew() {
         return 1
     fi
     k2s_wa_log "renewed kube-apiserver client certificate '$crt'"
-    sleep "$K2S_WA_RELOAD_WAIT"
     if k2s_wa_verify; then
         k2s_wa_log 'webhook authentication works with the renewed client certificate'
+        k2s_wa_clear_rotation
         return 0
     fi
     if (( ! rollback )); then
@@ -1576,8 +1902,13 @@ k2s_wa_renew() {
         k2s_wa_error "cannot restore '$crt' from '$K2S_WA_CERT_BACKUP_FILE'; restore it manually"
         return 6
     fi
-    sleep "$K2S_WA_RELOAD_WAIT"
+    # The restore changed client.crt again; without its record the settlement cannot be done, so recovery is unconfirmed.
+    if ! k2s_wa_rotation_pending; then
+        k2s_wa_error "previous client certificate restored, but its change could not be recorded for the rotation settlement; recovery not verified. Run verify after $((K2S_WA_ROTATION_WINDOW + K2S_WA_ROTATION_MARGIN))s"
+        return 6
+    fi
     if k2s_wa_verify; then
+        k2s_wa_clear_rotation
         k2s_wa_error 'previous client certificate restored; webhook authentication works with it'
         return 5
     fi
@@ -1608,6 +1939,7 @@ main() {
         renew) tools+=(openssl kubectl timeout awk base64 chown sync) ;;
         *) k2s_wa_usage; return 2 ;;
     esac
+    k2s_wa_check_timings || return 2
     k2s_wa_require_root || return 4
     k2s_wa_require_tools "${tools[@]}" || return 4
     if [[ "$cmd" == 'verify' ]]; then

@@ -398,6 +398,7 @@ func (a *IPAllocator) IsInLinuxSubnet(ip string) bool {
 // IPAllocator manages IP allocation from Linux and Windows subnets.
 //
 // Thread safety: mu serializes all allocation; inFlight bridges the gap between webhook response and API persistence, expiring after inFlightTTL.
+// It also holds the clusterIP of a Service that the reconciler deleted until the Service is replaced or restored.
 //
 // Single-replica only -- inFlight is in-process; scale to >1 requires a shared store (e.g. IPPool CRD).
 type IPAllocator struct {
@@ -459,6 +460,31 @@ func (a *IPAllocator) AllocateIP(osType string, usedIPs map[string]bool) (string
 // markInFlight records ip as in-flight. Must be called with mu held.
 func (a *IPAllocator) markInFlight(ip string) {
 	a.inFlight[ip] = time.Now().Add(inFlightTTL)
+}
+
+// reserve keeps ip from being allocated until expiry. release ends the hold
+// and restores a shorter hold that it extended; a hold that outlasts this one,
+// e.g. that of an admission after this hold expired, stays untouched.
+func (a *IPAllocator) reserve(ip string, expiry time.Time) (release func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	previous, held := a.inFlight[ip]
+	if held && !previous.Before(expiry) {
+		return func() {}
+	}
+	a.inFlight[ip] = expiry
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if current, ok := a.inFlight[ip]; !ok || current.After(expiry) {
+			return
+		}
+		if held {
+			a.inFlight[ip] = previous
+		} else {
+			delete(a.inFlight, ip)
+		}
+	}
 }
 
 // cleanupExpiredInFlight evicts in-flight entries whose TTL has elapsed.

@@ -91,6 +91,21 @@ var _ = Describe("backup pkg", func() {
 			Expect(metadata["ingress"]).To(MatchJSON(`"nginx"`))
 			Expect(metadata["omitOpensearch"]).To(MatchJSON(`false`))
 		})
+
+		It("persists addon options without infrastructure placement", func() {
+			directory := GinkgoT().TempDir()
+			configPath := filepath.Join(directory, "setup.json")
+			manifestPath := filepath.Join(directory, "backup.json")
+			config := `{"EnabledAddons":[{"Name":"ingress","Implementation":"nginx","OmitCertMgr":true}]}`
+			original := []byte(`{"k2sVersion":"1.0","addon":"ingress","implementation":"nginx","files":[]}`)
+			Expect(os.WriteFile(configPath, []byte(config), 0o600)).To(Succeed())
+			Expect(os.WriteFile(manifestPath, original, 0o600)).To(Succeed())
+
+			Expect(addPlacementMetadata(manifestPath, configPath, "ingress", "nginx")).To(Succeed())
+
+			Expect(placementMetadataFromFile(manifestPath)["omitCertMgr"]).To(MatchJSON(`true`))
+			Expect(placementMetadataFromFile(manifestPath)).NotTo(HaveKey("infraNodeSelector"))
+		})
 	})
 
 	Describe("createZipFromDir", func() {

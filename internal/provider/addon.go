@@ -143,6 +143,8 @@ type AddonRestoreConfig struct {
 	// EnableParams carries pre-formatted Enable.ps1 parameters that replay the
 	// placement recorded in backup.json. Only the Windows provider uses them.
 	EnableParams []string
+	// Params carries native enable options recorded in backup.json.
+	Params map[string]string
 	// InfraNodeSelector is the placement recorded in backup.json, if any.
 	InfraNodeSelector string
 	ShowOutput        bool

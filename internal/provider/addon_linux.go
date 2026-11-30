@@ -82,6 +82,11 @@ func (p *linuxAddonProvider) Enable(cfg AddonEnableConfig) error {
 	}
 
 	if cfg.Name == "registry" {
+		unlock, err := lockRegistryAddonOperation()
+		if err != nil {
+			return err
+		}
+		defer unlock()
 		return p.enableRegistry(cfg)
 	}
 	if cfg.Name == "ingress" {
@@ -129,16 +134,19 @@ func (p *linuxAddonProvider) Enable(cfg AddonEnableConfig) error {
 }
 
 func (p *linuxAddonProvider) enableRegistry(cfg AddonEnableConfig) error {
-	return p.enableRegistryWithOptions(cfg, false)
+	return p.enableRegistryWithOptionsContext(context.Background(), cfg, false)
 }
 
-func (p *linuxAddonProvider) enableRegistryForRestore(cfg AddonEnableConfig) error {
-	return p.enableRegistryWithOptions(cfg, true)
+func (p *linuxAddonProvider) enableRegistryForRestore(ctx context.Context, cfg AddonEnableConfig) error {
+	return p.enableRegistryWithOptionsContext(ctx, cfg, true)
 }
 
-func (p *linuxAddonProvider) enableRegistryWithOptions(cfg AddonEnableConfig, deferRollout bool) error {
+func (p *linuxAddonProvider) enableRegistryWithOptionsContext(ctx context.Context, cfg AddonEnableConfig, deferRollout bool) error {
 	if p.isAddonEnabledInConfig("registry") {
 		return fmt.Errorf("addon 'registry' is already enabled, nothing to do")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	ingressType := cfg.Params["ingress"]
@@ -154,10 +162,12 @@ func (p *linuxAddonProvider) enableRegistryWithOptions(cfg AddonEnableConfig, de
 	}
 
 	// 1. Create storage directory on host
-	_ = exec.Command("sudo", "mkdir", "-p", "/registry", "/registry/auth", "/registry/repository").Run()
+	if err := runLinuxAddonProcess(ctx, cfg.ShowOutput, "sudo", "mkdir", "-p", "/registry", "/registry/auth", "/registry/repository"); err != nil {
+		return fmt.Errorf("creating registry storage directory failed: %w", err)
+	}
 
 	// 2. Create registry namespace
-	_ = exec.Command("kubectl", "create", "namespace", "registry").Run()
+	_ = runLinuxAddonProcess(ctx, cfg.ShowOutput, "kubectl", "create", "namespace", "registry")
 
 	// 3. Render registry manifests to a temporary directory without modifying installDir
 	registryManifestsDir := filepath.Join(p.installDir, "addons", "registry", "manifests", "registry")
@@ -194,38 +204,36 @@ func (p *linuxAddonProvider) enableRegistryWithOptions(cfg AddonEnableConfig, de
 	}
 
 	// 4. Apply registry kustomize manifests from temp directory
-	cmd := exec.Command("kubectl", "apply", "-k", tmpManifestsDir)
-	if cfg.ShowOutput {
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-	}
-	if err := cmd.Run(); err != nil {
+	if err := runLinuxAddonProcess(ctx, cfg.ShowOutput, "kubectl", "apply", "-k", tmpManifestsDir); err != nil {
 		return fmt.Errorf("kubectl apply -k registry failed: %w", err)
 	}
 
 	if !deferRollout {
 		// 5. Wait for registry statefulset rollout
-		rolloutCmd := exec.Command("kubectl", "rollout", "status", "statefulset/registry", "-n", "registry", "--timeout=180s")
-		if cfg.ShowOutput {
-			rolloutCmd.Stdout = os.Stdout
-			rolloutCmd.Stderr = os.Stderr
-		}
-		if err := rolloutCmd.Run(); err != nil {
+		if err := runLinuxAddonProcess(ctx, cfg.ShowOutput, "kubectl", "rollout", "status", "statefulset/registry", "-n", "registry", "--timeout=180s"); err != nil {
 			return fmt.Errorf("registry rollout failed: %w", err)
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// 6. Ensure /etc/hosts has k2s.registry.local pointing to node IP
-	nodeIP := getNodeIP()
+	nodeIP := getNodeIPContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if nodeIP != "" && nodeIP != "127.0.0.1" {
-		setHostEntry("k2s.registry.local", nodeIP)
+		setHostEntryContext(ctx, "k2s.registry.local", nodeIP)
 	} else {
-		setHostEntry("k2s.registry.local", "127.0.0.1")
+		setHostEntryContext(ctx, "k2s.registry.local", "127.0.0.1")
 	}
 
 	// 7. Update setup.json and configure ingress / nodeport
 	_ = p.addAddonToConfig("registry", "")
-	_ = p.updateRegistryIngress()
+	if err := p.updateRegistryIngressContext(ctx); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -413,7 +421,12 @@ func (p *linuxAddonProvider) enableIngress(cfg AddonEnableConfig) error {
 
 	setHostEntry("k2s.cluster.local", nodeIP)
 	configureClusterLocalDns()
-	_ = p.addAddonToConfig("ingress", impl)
+	if err := p.addAddonToConfig("ingress", impl); err != nil {
+		return err
+	}
+	if err := p.setAddonOptionInConfig("ingress", impl, "OmitCertMgr", omitCertMgr); err != nil {
+		return err
+	}
 	_ = p.updateRegistryIngress()
 
 	return nil
@@ -423,7 +436,12 @@ func (p *linuxAddonProvider) Disable(cfg AddonDisableConfig) error {
 	slog.Info("[Addon] Disabling addon", "name", cfg.Name, "implementation", cfg.Implementation)
 
 	if cfg.Name == "registry" {
-		return p.disableRegistry(cfg)
+		unlock, err := lockRegistryAddonOperation()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return p.disableRegistryLocked(cfg)
 	}
 	if cfg.Name == "ingress" {
 		return p.disableIngress(cfg)
@@ -442,7 +460,7 @@ func (p *linuxAddonProvider) Disable(cfg AddonDisableConfig) error {
 	return nil
 }
 
-func (p *linuxAddonProvider) disableRegistry(cfg AddonDisableConfig) error {
+func (p *linuxAddonProvider) disableRegistryLocked(cfg AddonDisableConfig) error {
 	if !p.isAddonEnabledInConfig("registry") && !isAddonDeployed("registry") {
 		return fmt.Errorf("addon 'registry' is already disabled, nothing to do")
 	}
@@ -546,71 +564,84 @@ func (p *linuxAddonProvider) runRegistryScript(name string, args ...string) {
 }
 
 func (p *linuxAddonProvider) updateRegistryIngress() error {
+	return p.updateRegistryIngressContext(context.Background())
+}
+
+func (p *linuxAddonProvider) updateRegistryIngressContext(ctx context.Context) error {
 	if !p.isAddonEnabledInConfig("registry") && !isAddonDeployed("registry") {
 		return nil
 	}
+	run := func(args ...string) error {
+		return runLinuxAddonProcess(ctx, false, "kubectl", args...)
+	}
+	script := func(name string, args ...string) error {
+		return runLinuxAddonProcess(ctx, false, "bash", append([]string{p.registryScript(name)}, args...)...)
+	}
 
 	if p.isAddonEnabledInConfig("ingress", "nginx") {
-		_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"), "--ignore-not-found").Run()
-		_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"), "--ignore-not-found").Run()
-		_ = exec.Command("kubectl", "delete", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"), "--ignore-not-found").Run()
+		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"), "--ignore-not-found")
+		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"), "--ignore-not-found")
+		_ = run("delete", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"), "--ignore-not-found")
 
-		_ = exec.Command("kubectl", "apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx")).Run()
+		_ = run("apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"))
 
-		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local:30500")
-		p.runRegistryScript(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
+		_ = script(removeRegistryScript, "--registry", "k2s.registry.local:30500")
+		_ = script(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
 
 		_ = p.removeRegistryFromConfig("k2s.registry.local:30500")
 		_ = p.addRegistryToConfig("k2s.registry.local")
 	} else if p.isAddonEnabledInConfig("ingress", "traefik") {
-		_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"), "--ignore-not-found").Run()
-		_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"), "--ignore-not-found").Run()
-		_ = exec.Command("kubectl", "delete", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"), "--ignore-not-found").Run()
+		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"), "--ignore-not-found")
+		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"), "--ignore-not-found")
+		_ = run("delete", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"), "--ignore-not-found")
 
-		_ = exec.Command("kubectl", "apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik")).Run()
+		_ = run("apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"))
 
-		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local:30500")
-		p.runRegistryScript(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
+		_ = script(removeRegistryScript, "--registry", "k2s.registry.local:30500")
+		_ = script(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
 
 		_ = p.removeRegistryFromConfig("k2s.registry.local:30500")
 		_ = p.addRegistryToConfig("k2s.registry.local")
 	} else if p.isAddonEnabledInConfig("ingress", "nginx-gw") {
-		_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"), "--ignore-not-found").Run()
-		_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"), "--ignore-not-found").Run()
-		_ = exec.Command("kubectl", "delete", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"), "--ignore-not-found").Run()
+		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"), "--ignore-not-found")
+		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"), "--ignore-not-found")
+		_ = run("delete", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"), "--ignore-not-found")
 
-		_ = ensureTlsSecret("nginx-gw", "k2s-registry-local-tls", "k2s.registry.local")
+		_ = ensureTlsSecretContext(ctx, "nginx-gw", "k2s-registry-local-tls", "k2s.registry.local")
 		certFile := filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw", "k2s-registry-local-tls-certificate.yaml")
-		if isCertManagerReady() {
-			_ = exec.Command("kubectl", "apply", "-f", certFile).Run()
+		if isCertManagerReadyContext(ctx) {
+			_ = run("apply", "-f", certFile)
 		}
 
-		_ = exec.Command("kubectl", "apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw")).Run()
+		_ = run("apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"))
 
-		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local:30500")
-		p.runRegistryScript(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
+		_ = script(removeRegistryScript, "--registry", "k2s.registry.local:30500")
+		_ = script(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
 
 		_ = p.removeRegistryFromConfig("k2s.registry.local:30500")
 		_ = p.addRegistryToConfig("k2s.registry.local")
 	} else {
-		_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"), "--ignore-not-found").Run()
-		_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"), "--ignore-not-found").Run()
-		_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"), "--ignore-not-found").Run()
+		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"), "--ignore-not-found")
+		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"), "--ignore-not-found")
+		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"), "--ignore-not-found")
 
-		_ = exec.Command("kubectl", "apply", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml")).Run()
+		_ = run("apply", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"))
 
-		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local")
-		p.runRegistryScript(addRegistryScript, "--registry", "k2s.registry.local:30500", "--plain-http")
+		_ = script(removeRegistryScript, "--registry", "k2s.registry.local")
+		_ = script(addRegistryScript, "--registry", "k2s.registry.local:30500", "--plain-http")
 
 		_ = p.removeRegistryFromConfig("k2s.registry.local")
 		_ = p.addRegistryToConfig("k2s.registry.local:30500")
 	}
-
-	return nil
+	return ctx.Err()
 }
 
 func ensureTlsSecret(namespace, secretName, commonName string) error {
-	out, err := exec.Command("kubectl", "get", "secret", secretName, "-n", namespace, "--ignore-not-found").Output()
+	return ensureTlsSecretContext(context.Background(), namespace, secretName, commonName)
+}
+
+func ensureTlsSecretContext(ctx context.Context, namespace, secretName, commonName string) error {
+	out, err := registryKubectlOutput(ctx, "get", "secret", secretName, "-n", namespace, "--ignore-not-found")
 	if err == nil && len(strings.TrimSpace(string(out))) > 0 {
 		return nil
 	}
@@ -631,23 +662,25 @@ func ensureTlsSecret(namespace, secretName, commonName string) error {
 	certFile.Close()
 	defer os.Remove(certPath)
 
-	genCmd := exec.Command("openssl", "req", "-x509", "-nodes", "-days", "365",
+	if err := runLinuxAddonProcess(ctx, false, "openssl", "req", "-x509", "-nodes", "-days", "365",
 		"-newkey", "rsa:2048",
 		"-keyout", keyPath,
 		"-out", certPath,
 		"-subj", fmt.Sprintf("/CN=%s", commonName),
-	)
-	if err := genCmd.Run(); err != nil {
+	); err != nil {
 		slog.Warn("[Addon] openssl req failed", "error", err)
 		return err
 	}
 
-	createCmd := exec.Command("kubectl", "create", "secret", "tls", secretName,
+	kubectlArgs, err := registryKubectlArgs()
+	if err != nil {
+		return err
+	}
+	return runLinuxAddonProcess(ctx, false, "kubectl", append(kubectlArgs, "create", "secret", "tls", secretName,
 		"-n", namespace,
 		fmt.Sprintf("--cert=%s", certPath),
 		fmt.Sprintf("--key=%s", keyPath),
-	)
-	return createCmd.Run()
+	)...)
 }
 
 func (p *linuxAddonProvider) ensureGatewayApiCrds() error {
@@ -761,7 +794,11 @@ func (p *linuxAddonProvider) disableCertManager() error {
 }
 
 func isCertManagerReady() bool {
-	out, err := exec.Command("kubectl", "get", "deployment", "cert-manager", "-n", "cert-manager", "-o", "jsonpath={.status.readyReplicas}").Output()
+	return isCertManagerReadyContext(context.Background())
+}
+
+func isCertManagerReadyContext(ctx context.Context) bool {
+	out, err := registryKubectlOutput(ctx, "get", "deployment", "cert-manager", "-n", "cert-manager", "-o", "jsonpath={.status.readyReplicas}")
 	return err == nil && strings.TrimSpace(string(out)) != "" && strings.TrimSpace(string(out)) != "0"
 }
 
@@ -1233,6 +1270,38 @@ func (p *linuxAddonProvider) addAddonToConfig(addonName string, impl ...string) 
 	return kjson.ToFile(configPath, cfgMap)
 }
 
+func (p *linuxAddonProvider) setAddonOptionInConfig(addonName, implementation, key string, value any) error {
+	configDir := p.configDir
+	if configDir == "" {
+		configDir = host.K2sConfigDir()
+	}
+	configPath := filepath.Join(configDir, definitions.K2sRuntimeConfigFileName)
+	cfgMap, err := kjson.FromFile[map[string]any](configPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("loading setup config: %w", err)
+	}
+	rawAddons, ok := (*cfgMap)["EnabledAddons"].([]any)
+	if !ok {
+		return fmt.Errorf("setup config has no EnabledAddons list")
+	}
+	for _, addon := range rawAddons {
+		entry, ok := addon.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := entry["Name"].(string)
+		impl, _ := entry["Implementation"].(string)
+		if strings.EqualFold(name, addonName) && strings.EqualFold(impl, implementation) {
+			entry[key] = value
+			return kjson.ToFile(configPath, cfgMap)
+		}
+	}
+	return fmt.Errorf("enabled addon '%s %s' is missing from setup config", addonName, implementation)
+}
+
 func (p *linuxAddonProvider) removeAddonFromConfig(addonName string, impl ...string) error {
 	configDir := p.configDir
 	if configDir == "" {
@@ -1416,14 +1485,17 @@ func removeHostsContent(content, hostname string) string {
 }
 
 func setHostEntry(hostname, ip string) {
+	setHostEntryContext(context.Background(), hostname, ip)
+}
+
+func setHostEntryContext(ctx context.Context, hostname, ip string) {
 	content, err := os.ReadFile("/etc/hosts")
 	if err != nil {
 		return
 	}
 	newContent := updateHostsContent(string(content), hostname, ip)
 	if err := os.WriteFile("/etc/hosts", []byte(newContent), 0o644); err != nil {
-		cmd := exec.Command("sudo", "sh", "-c", fmt.Sprintf("printf '%%s\n' %q > /etc/hosts", newContent))
-		_ = cmd.Run()
+		_ = runLinuxAddonProcess(ctx, false, "sudo", "sh", "-c", fmt.Sprintf("printf '%%s\n' %q > /etc/hosts", newContent))
 	}
 }
 
@@ -1440,7 +1512,11 @@ func removeHostEntry(hostname string) {
 }
 
 func getNodeIP() string {
-	out, err := exec.Command("kubectl", "get", "nodes", "-o", "jsonpath={.items[0].status.addresses[?(@.type==\"InternalIP\")].address}").Output()
+	return getNodeIPContext(context.Background())
+}
+
+func getNodeIPContext(ctx context.Context) string {
+	out, err := registryKubectlOutput(ctx, "get", "nodes", "-o", "jsonpath={.items[0].status.addresses[?(@.type==\"InternalIP\")].address}")
 	if err == nil && len(strings.TrimSpace(string(out))) > 0 {
 		return strings.TrimSpace(string(out))
 	}

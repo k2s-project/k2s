@@ -104,6 +104,15 @@ var _ = Describe("Linux addon backup and restore", func() {
 	It("refuses a registry restore when the previous repository exists", func() {
 		testRestoreRegistryRefusesWhenPreviousRepositoryExists(newAddonBackupTestT())
 	})
+	It("validates allowed restore resources and their Kubernetes identities", func() {
+		testRestoreRejectsUnexpectedResourcesAndIdentities(newAddonBackupTestT())
+	})
+	It("persists Linux ingress enable options in runtime configuration", func() {
+		testLinuxIngressEnableOptionIsPersisted(newAddonBackupTestT())
+	})
+	It("replaces mounted registry repositories and recovers failed swaps", func() {
+		testMountedRegistryRepositoryReplacement(newAddonBackupTestT())
+	})
 })
 
 type addonBackupTestT struct {
@@ -690,7 +699,7 @@ func testRestoreRegistryReturnsConfigMapApplyErrors(t addonBackupTestT) {
 		{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 		{Name: "repository/new", Typeflag: tar.TypeReg, Mode: 0o644},
 	})
-	writeTestFile(t, filepath.Join(backupDir, registryConfigBackupFile), "{}")
+	writeTestFile(t, filepath.Join(backupDir, registryConfigBackupFile), registryConfigMapJSON)
 	fake := stubAddonCommands(t, func(args []string) ([]byte, error) {
 		if args[0] == "apply" {
 			return nil, errors.New("API unavailable")
@@ -709,6 +718,7 @@ func testRestoreRegistryReturnsConfigMapApplyErrors(t addonBackupTestT) {
 		"get pods -n registry -l app=registry -o name --request-timeout=<n>s",
 		"apply --server-side --force-conflicts --field-manager=k2s-addon-restore -f " + filepath.Join(backupDir, registryConfigBackupFile),
 		"scale statefulset registry -n registry --replicas=1",
+		"rollout status statefulset registry -n registry --timeout=300s",
 	}
 	if got := fake.kubectlCalls(); !slices.Equal(got, want) {
 		t.Fatalf("unexpected kubectl calls:\n got: %v\nwant: %v", got, want)
@@ -969,6 +979,7 @@ func testRestoreRegistryAbortsWhenPodsDoNotTerminate(t addonBackupTestT) {
 		"scale statefulset registry -n registry --replicas=0",
 		"get pods -n registry -l app=registry -o name --request-timeout=<n>s",
 		"scale statefulset registry -n registry --replicas=1",
+		"rollout status statefulset registry -n registry --timeout=300s",
 	}
 	// The pods are polled until the deadline, so repeated polls collapse into one.
 	if got := slices.Compact(fake.kubectlCalls()); !slices.Equal(got, want) {
@@ -1006,6 +1017,7 @@ func testRestoreRegistryAbortsWhenTerminationDeadlineIsExpired(t addonBackupTest
 	want := []string{
 		"scale statefulset registry -n registry --replicas=0",
 		"scale statefulset registry -n registry --replicas=1",
+		"rollout status statefulset registry -n registry --timeout=300s",
 	}
 	if got := fake.kubectlCalls(); !slices.Equal(got, want) {
 		t.Fatalf("unexpected kubectl calls:\n got: %v\nwant: %v", got, want)
@@ -1022,15 +1034,15 @@ func testRestoreRegistryKeepsRepositoryAndScalesUpWhenExtractionFails(t addonBac
 	fake := stubAddonCommands(t, func(args []string) ([]byte, error) {
 		return nil, nil
 	})
-	original := linuxAddonCommandOutput
-	linuxAddonCommandOutput = func(name string, args ...string) ([]byte, error) {
+	original := linuxAddonCommandOutputWithContext
+	linuxAddonCommandOutputWithContext = func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		if name == "sudo" && len(args) > 0 && args[0] == "tar" {
 			fake.calls = append(fake.calls, name+" "+strings.Join(args, " "))
 			return nil, errors.New("no space left on device")
 		}
-		return original(name, args...)
+		return original(ctx, name, args...)
 	}
-	t.Cleanup(func() { linuxAddonCommandOutput = original })
+	t.Cleanup(func() { linuxAddonCommandOutputWithContext = original })
 
 	err := restoreRegistry(backupDir, []string{registryRepositoryArchive})
 
@@ -1049,6 +1061,7 @@ func testRestoreRegistryKeepsRepositoryAndScalesUpWhenExtractionFails(t addonBac
 		"scale statefulset registry -n registry --replicas=0",
 		"get pods -n registry -l app=registry -o name --request-timeout=<n>s",
 		"scale statefulset registry -n registry --replicas=1",
+		"rollout status statefulset registry -n registry --timeout=300s",
 	}
 	if got := fake.kubectlCalls(); !slices.Equal(got, want) {
 		t.Fatalf("unexpected kubectl calls:\n got: %v\nwant: %v", got, want)
@@ -1114,5 +1127,166 @@ func testRestoreRegistryRefusesWhenPreviousRepositoryExists(t addonBackupTestT) 
 	}
 	if _, err := os.Stat(filepath.Join(targetDir, "repository", "current")); err != nil {
 		t.Fatalf("expected current repository to be untouched: %v", err)
+	}
+}
+
+func testRestoreRejectsUnexpectedResourcesAndIdentities(t addonBackupTestT) {
+	tests := []struct {
+		name           string
+		addon          string
+		implementation string
+		file           string
+		content        string
+		want           string
+		withArchive    bool
+	}{
+		{
+			name:           "registry ConfigMap identity",
+			addon:          "registry",
+			implementation: "registry",
+			file:           registryConfigBackupFile,
+			content:        `{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"registry-config","namespace":"other"}}`,
+			want:           "expected ConfigMap registry-config in namespace registry",
+			withArchive:    true,
+		},
+		{
+			name:           "ingress resource kind",
+			addon:          "ingress",
+			implementation: "nginx",
+			file:           "ingress-nginx-controller-configmap.yaml",
+			content:        "apiVersion: v1\nkind: ClusterRole\nmetadata:\n  name: ingress-nginx-controller\n  namespace: ingress-nginx\n",
+			want:           "expected ConfigMap ingress-nginx-controller in namespace ingress-nginx",
+		},
+		{
+			name:           "unlisted ingress file",
+			addon:          "ingress",
+			implementation: "nginx",
+			file:           "clusterrole.yaml",
+			content:        "apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: privileged\n",
+			want:           "file 'clusterrole.yaml' is not allowed",
+		},
+	}
+
+	for _, tc := range tests {
+		backupDir := t.TempDir()
+		if tc.withArchive {
+			writeTestArchive(t, filepath.Join(backupDir, registryRepositoryArchive), []tar.Header{
+				{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
+			})
+		}
+		writeTestFile(t, filepath.Join(backupDir, tc.file), tc.content)
+		files, _ := json.Marshal([]string{tc.file})
+		manifest := fmt.Sprintf(`{"k2sVersion":"v1","addon":%q,"implementation":%q,"files":%s}`,
+			tc.addon, tc.implementation, files)
+		if tc.withArchive {
+			files, _ = json.Marshal([]string{registryRepositoryArchive, tc.file})
+			manifest = fmt.Sprintf(`{"k2sVersion":"v1","addon":%q,"files":%s}`, tc.addon, files)
+		}
+		writeTestFile(t, filepath.Join(backupDir, addonBackupManifestFileName), manifest)
+		fake := stubAddonCommands(t, nil)
+
+		err := newBackupTestProvider(t).Restore(AddonRestoreConfig{
+			AddonName: tc.addon, Implementation: tc.implementation, BackupDir: backupDir,
+		})
+
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: expected error containing %q, got: %v", tc.name, tc.want, err)
+		}
+		if len(fake.calls) != 0 {
+			t.Fatalf("%s: expected no cluster commands before validation, got: %v", tc.name, fake.calls)
+		}
+	}
+}
+
+func testLinuxIngressEnableOptionIsPersisted(t addonBackupTestT) {
+	p := newBackupTestProvider(t, map[string]string{"Name": "ingress", "Implementation": "nginx"})
+
+	if err := p.setAddonOptionInConfig("ingress", "nginx", "OmitCertMgr", true); err != nil {
+		t.Fatalf("setAddonOptionInConfig() failed: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(p.configDir, definitions.K2sRuntimeConfigFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		EnabledAddons []map[string]any
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	if config.EnabledAddons[0]["OmitCertMgr"] != true {
+		t.Fatalf("expected OmitCertMgr to be persisted, got: %v", config.EnabledAddons)
+	}
+}
+
+func testMountedRegistryRepositoryReplacement(t addonBackupTestT) {
+	for _, tc := range []struct {
+		name            string
+		failInitialMove bool
+		failNewMove     bool
+		failRollback    bool
+	}{
+		{name: "success"},
+		{name: "initial move failure", failInitialMove: true},
+		{name: "new repository move failure", failNewMove: true},
+		{name: "rollback failure", failNewMove: true, failRollback: true},
+	} {
+		repositoryDir := t.TempDir()
+		writeTestFile(t, filepath.Join(repositoryDir, "old"), "original data")
+		backupDir := t.TempDir()
+		writeTestArchive(t, filepath.Join(backupDir, registryRepositoryArchive), []tar.Header{
+			{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
+			{Name: "repository/new", Typeflag: tar.TypeReg, Mode: 0o644},
+		})
+		stubAddonCommands(t, nil)
+		original := linuxAddonCommandOutputWithContext
+		failed := false
+		linuxAddonCommandOutputWithContext = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if name == "sudo" && len(args) > 1 && args[0] == "find" && !failed {
+				if tc.failInitialMove && args[1] == repositoryDir {
+					failed = true
+					return nil, errors.New("initial move failed")
+				}
+				if tc.failNewMove && args[1] == filepath.Join(repositoryDir, registryRestoreStagingDir, "repository") {
+					failed = true
+					return nil, errors.New("new repository move failed")
+				}
+			} else if name == "sudo" && tc.failRollback && len(args) > 1 && args[0] == "find" &&
+				args[1] == filepath.Join(repositoryDir, registryRestorePreviousDir) {
+				return nil, errors.New("rollback failed")
+			}
+			return original(ctx, name, args...)
+		}
+		t.Cleanup(func() { linuxAddonCommandOutputWithContext = original })
+
+		recovered, err := replaceMountedRegistryRepositoryContext(context.Background(),
+			filepath.Join(backupDir, registryRepositoryArchive), repositoryDir)
+
+		switch tc.name {
+		case "success":
+			if err != nil || !recovered {
+				t.Fatalf("%s: expected successful replacement, got recovered=%v err=%v", tc.name, recovered, err)
+			}
+			if _, err := os.Stat(filepath.Join(repositoryDir, "old")); !os.IsNotExist(err) {
+				t.Fatalf("%s: expected old content to be replaced, stat error: %v", tc.name, err)
+			}
+			if _, err := os.Stat(filepath.Join(repositoryDir, "new")); err != nil {
+				t.Fatalf("%s: expected new content, got: %v", tc.name, err)
+			}
+		case "rollback failure":
+			if err == nil || recovered {
+				t.Fatalf("%s: expected unrecovered error, got recovered=%v err=%v", tc.name, recovered, err)
+			}
+			if data, err := os.ReadFile(filepath.Join(repositoryDir, registryRestorePreviousDir, "old")); err != nil || string(data) != "original data" {
+				t.Fatalf("%s: expected original content preserved in previous repository, got %q (%v)", tc.name, data, err)
+			}
+		default:
+			if err == nil || !recovered {
+				t.Fatalf("%s: expected recovered error, got recovered=%v err=%v", tc.name, recovered, err)
+			}
+			if data, err := os.ReadFile(filepath.Join(repositoryDir, "old")); err != nil || string(data) != "original data" {
+				t.Fatalf("%s: expected original content recovered, got %q (%v)", tc.name, data, err)
+			}
+		}
 	}
 }

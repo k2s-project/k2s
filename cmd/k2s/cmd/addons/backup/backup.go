@@ -190,7 +190,8 @@ func addPlacementMetadata(manifestPath, configPath, addonName, implementation st
 			}
 		}
 	}
-	if owner == nil || owner.InfraNodeSelector == "" {
+	if owner == nil || owner.InfraNodeSelector == "" && owner.StorageNode == "" && owner.Ingress == "" &&
+		owner.OmitGrafana == nil && owner.OmitOpensearch == nil && owner.OmitCertMgr == nil {
 		return nil
 	}
 	data, err := os.ReadFile(manifestPath)
@@ -204,8 +205,10 @@ func addPlacementMetadata(manifestPath, configPath, addonName, implementation st
 	if manifest == nil {
 		return errors.New("invalid backup.json: expected an object")
 	}
-	if err := setManifestField(manifest, "infraNodeSelector", owner.InfraNodeSelector); err != nil {
-		return err
+	if owner.InfraNodeSelector != "" {
+		if err := setManifestField(manifest, "infraNodeSelector", owner.InfraNodeSelector); err != nil {
+			return err
+		}
 	}
 	if owner.StorageNode != "" {
 		if err := setManifestField(manifest, "storageNode", owner.StorageNode); err != nil {
@@ -335,7 +338,7 @@ func defaultZipPathIfEmpty(zipPath string, addonsCmdName string) (string, error)
 			return "", err
 		}
 		safe := strings.NewReplacer(" ", "_", "\\", "_", "/", "_").Replace(addonsCmdName)
-		zipPath = filepath.Join(wd, fmt.Sprintf("%s_backup_%s.zip", safe, time.Now().Format("20060102_150405")))
+		zipPath = filepath.Join(wd, fmt.Sprintf("%s_backup_%s_%s.zip", safe, time.Now().Format("20060102_150405"), rand.Text()))
 	}
 	if !strings.HasSuffix(strings.ToLower(zipPath), ".zip") {
 		zipPath += ".zip"

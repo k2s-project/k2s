@@ -121,8 +121,8 @@ func runRestore(cmd *cobra.Command, args []string) error {
 		EnableParams:      selectorEnableParams(addon.Metadata.Name, manifest),
 		InfraNodeSelector: strings.TrimSpace(manifest.InfraNodeSelector),
 	}
-	if err := context.Providers().Addon.ValidateRestore(restoreConfig); err != nil {
-		return err
+	if manifest.OmitCertMgr != nil {
+		restoreConfig.Params = map[string]string{"omitcertmgr": strconv.FormatBool(*manifest.OmitCertMgr)}
 	}
 	if len(manifest.Files) == 0 {
 		slog.Info("Backup contains no files; restore will only (re)enable the addon", "addon", addon.Metadata.Name, "implementation", impl.Name)

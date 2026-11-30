@@ -59,8 +59,11 @@ func (p *linuxSystemProvider) Package(cfg SystemPackageConfig) error {
 		}
 		return p.buildNodePackage(cfg)
 	}
-	return NotSupportedError("system package",
-		"offline packaging on Linux hosts is not yet implemented")
+	if cfg.ForDeltaPackage {
+		return NotSupportedError("system package delta",
+			"delta package creation on Linux hosts is not yet implemented")
+	}
+	return p.buildFullPackage(cfg)
 }
 
 func (p *linuxSystemProvider) Reset(_ SystemResetConfig) error {

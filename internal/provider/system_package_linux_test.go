@@ -19,9 +19,14 @@ func TestFullPackageArgs(t *testing.T) {
 	}
 }
 
-func TestPackageDeltaNotSupported(t *testing.T) {
-	p := &linuxSystemProvider{}
-	if err := p.Package(SystemPackageConfig{ForDeltaPackage: true}); err == nil {
-		t.Fatal("expected NotSupported")
+func TestDeltaPackageArgs(t *testing.T) {
+	cfg := SystemPackageConfig{OutputDir: "/o", PackageName: "d.zip", BasePackagePath: "/a.zip", TargetPackagePath: "/b.zip"}
+	args, err := deltaPackageArgs(cfg)
+	if err != nil || len(args) != 8 || args[5] != "/a.zip" || args[7] != "/b.zip" {
+		t.Fatalf("unexpected: %v %v", args, err)
+	}
+	cfg.TargetPackagePath = ""
+	if _, err := deltaPackageArgs(cfg); err == nil {
+		t.Fatal("expected error for missing target package")
 	}
 }

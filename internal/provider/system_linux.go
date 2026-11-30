@@ -60,8 +60,7 @@ func (p *linuxSystemProvider) Package(cfg SystemPackageConfig) error {
 		return p.buildNodePackage(cfg)
 	}
 	if cfg.ForDeltaPackage {
-		return NotSupportedError("system package delta",
-			"delta package creation on Linux hosts is not yet implemented")
+		return p.buildDeltaPackage(cfg)
 	}
 	return p.buildFullPackage(cfg)
 }

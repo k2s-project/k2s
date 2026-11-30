@@ -476,11 +476,12 @@ func readAddonBackupManifest(backupDir string) (addonBackupManifest, error) {
 
 // kubeResourceBackup describes a Kubernetes object exported as YAML.
 type kubeResourceBackup struct {
-	kind      string
-	name      string
-	namespace string
-	file      string
-	optional  bool // a missing object is skipped instead of failing the backup
+	apiVersion string
+	kind       string
+	name       string
+	namespace  string
+	file       string
+	optional   bool // a missing object is skipped instead of failing the backup
 }
 
 func backupKubeResources(backupDir, namespace string, resources []kubeResourceBackup) ([]string, error) {
@@ -674,8 +675,8 @@ func validateRegistryBackup(backupDir string, files []string) error {
 		return fmt.Errorf("backup does not contain required archive '%s'", registryRepositoryArchive)
 	}
 	allowed := map[string]kubeResourceBackup{
-		registryConfigBackupFile: {kind: "ConfigMap", name: registryConfigMapName, namespace: registryNamespace},
-		"registry-config.yaml":   {kind: "ConfigMap", name: registryConfigMapName, namespace: registryNamespace},
+		registryConfigBackupFile: {apiVersion: "v1", kind: "ConfigMap", name: registryConfigMapName, namespace: registryNamespace},
+		"registry-config.yaml":   {apiVersion: "v1", kind: "ConfigMap", name: registryConfigMapName, namespace: registryNamespace},
 	}
 	for _, file := range files {
 		if file == registryRepositoryArchive {
@@ -705,8 +706,8 @@ func validateIngressNginxBackup(backupDir string, files []string) error {
 		return errors.New("backup does not contain required file 'ingress-nginx-controller-configmap.yaml'")
 	}
 	return validateKubeBackupFiles(backupDir, files, map[string]kubeResourceBackup{
-		"ingress-nginx-controller-configmap.yaml": {kind: "ConfigMap", name: "ingress-nginx-controller", namespace: "ingress-nginx"},
-		"nginx-cluster-local-ingress.yaml":        {kind: "Ingress", name: "nginx-cluster-local", namespace: "ingress-nginx"},
+		"ingress-nginx-controller-configmap.yaml": {apiVersion: "v1", kind: "ConfigMap", name: "ingress-nginx-controller", namespace: "ingress-nginx"},
+		"nginx-cluster-local-ingress.yaml":        {apiVersion: "networking.k8s.io/v1", kind: "Ingress", name: "nginx-cluster-local", namespace: "ingress-nginx"},
 	})
 }
 
@@ -715,7 +716,7 @@ func validateIngressTraefikBackup(backupDir string, files []string) error {
 		return errors.New("backup does not contain required file 'traefik-cluster-local-ingress.yaml'")
 	}
 	return validateKubeBackupFiles(backupDir, files, map[string]kubeResourceBackup{
-		"traefik-cluster-local-ingress.yaml": {kind: "Ingress", name: "traefik-cluster-local", namespace: "ingress-traefik"},
+		"traefik-cluster-local-ingress.yaml": {apiVersion: "networking.k8s.io/v1", kind: "Ingress", name: "traefik-cluster-local", namespace: "ingress-traefik"},
 	})
 }
 
@@ -751,7 +752,13 @@ func validateKubeBackupResource(path string, expected kubeResourceBackup) error 
 	if err := decoder.Decode(&resource); err != nil {
 		return fmt.Errorf("invalid backup resource '%s': %w", filepath.Base(path), err)
 	}
-	if strings.TrimSpace(resource.APIVersion) == "" || resource.Kind != expected.kind || resource.Metadata.Name != expected.name ||
+	if strings.TrimSpace(resource.APIVersion) == "" {
+		return fmt.Errorf("invalid backup resource '%s': apiVersion is required", filepath.Base(path))
+	}
+	if resource.APIVersion != expected.apiVersion {
+		return fmt.Errorf("invalid backup resource '%s': expected apiVersion %s", filepath.Base(path), expected.apiVersion)
+	}
+	if resource.Kind != expected.kind || resource.Metadata.Name != expected.name ||
 		resource.Metadata.Namespace != expected.namespace {
 		return fmt.Errorf("invalid backup resource '%s': expected %s %s in namespace %s",
 			filepath.Base(path), expected.kind, expected.name, expected.namespace)

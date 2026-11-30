@@ -1195,7 +1195,16 @@ func testRestoreRejectsUnexpectedResourcesAndIdentities(t addonBackupTestT) {
 			implementation: "registry",
 			file:           registryConfigBackupFile,
 			content:        `{"kind":"ConfigMap","metadata":{"name":"registry-config","namespace":"registry"}}`,
-			want:           "expected ConfigMap registry-config in namespace registry",
+			want:           "apiVersion is required",
+			withArchive:    true,
+		},
+		{
+			name:           "registry ConfigMap unsupported apiVersion",
+			addon:          "registry",
+			implementation: "registry",
+			file:           registryConfigBackupFile,
+			content:        `{"apiVersion":"example.invalid/v1","kind":"ConfigMap","metadata":{"name":"registry-config","namespace":"registry"}}`,
+			want:           "expected apiVersion v1",
 			withArchive:    true,
 		},
 		{

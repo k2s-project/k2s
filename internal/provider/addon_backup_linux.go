@@ -101,7 +101,11 @@ func runLinuxAddonCommandOutputWithContext(ctx context.Context, name string, arg
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		commandErr := fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		if ctx.Err() != nil {
+			return out, errors.Join(commandErr, ctx.Err())
+		}
+		return out, commandErr
 	}
 	return out, nil
 }
@@ -113,7 +117,11 @@ func runLinuxAddonProcess(ctx context.Context, showOutput bool, name string, arg
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
 	}
-	return cmd.Run()
+	if err := cmd.Run(); err != nil && ctx.Err() != nil {
+		return errors.Join(err, ctx.Err())
+	} else {
+		return err
+	}
 }
 
 func configureLinuxAddonProcessGroup(cmd *exec.Cmd) {
@@ -267,6 +275,12 @@ func (p *linuxAddonProvider) Restore(cfg AddonRestoreConfig) error {
 		err = p.Enable(enableConfig)
 	}
 	if err != nil {
+		if name == "registry" && len(files) > 0 {
+			recoveryCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			recoveryErr := restoreRegistryReplicasContext(recoveryCtx, 1)
+			cancel()
+			err = errors.Join(err, recoveryErr)
+		}
 		return fmt.Errorf("enabling addon '%s' for restore failed: %w", name, err)
 	}
 
@@ -803,7 +817,7 @@ func restoreRegistry(backupDir string, files []string) error {
 
 func restoreRegistryValidated(ctx context.Context, backupDir string, files []string) error {
 	if err := ctx.Err(); err != nil {
-		return err
+		return resumeRegistryAfterFailure(err, true)
 	}
 	archivePath := filepath.Join(backupDir, registryRepositoryArchive)
 	repositoryDir := filepath.Join(linuxRegistryDataDir, "repository")

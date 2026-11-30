@@ -113,6 +113,12 @@ var _ = Describe("Linux addon backup and restore", func() {
 	It("replaces mounted registry repositories and recovers failed swaps", func() {
 		testMountedRegistryRepositoryReplacement(newAddonBackupTestT())
 	})
+	It("restores registry replicas when restore context is cancelled", func() {
+		testRegistryRestoreCancellationTriggersRecovery(newAddonBackupTestT())
+	})
+	It("cancels and waits for addon subprocesses", func() {
+		testLinuxAddonCommandCancellation(newAddonBackupTestT())
+	})
 })
 
 type addonBackupTestT struct {
@@ -1288,5 +1294,39 @@ func testMountedRegistryRepositoryReplacement(t addonBackupTestT) {
 				t.Fatalf("%s: expected original content recovered, got %q (%v)", tc.name, data, err)
 			}
 		}
+	}
+}
+
+func testRegistryRestoreCancellationTriggersRecovery(t addonBackupTestT) {
+	fake := stubRegistryBackupCommands(t, 1, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	err := restoreRegistryValidated(ctx, t.TempDir(), []string{registryRepositoryArchive})
+
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected canceled restore error, got: %v", err)
+	}
+	want := []string{
+		"scale statefulset registry -n registry --replicas=1",
+		"rollout status statefulset registry -n registry --timeout=300s",
+	}
+	if got := fake.kubectlCalls(); !slices.Equal(got, want) {
+		t.Fatalf("expected replica recovery after cancellation:\n got: %v\nwant: %v", got, want)
+	}
+}
+
+func testLinuxAddonCommandCancellation(t addonBackupTestT) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+
+	_, err := runLinuxAddonCommandOutputWithContext(ctx, "sh", "-c", "sleep 10")
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected command cancellation, got: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("command process group was not stopped promptly: %s", elapsed)
 	}
 }

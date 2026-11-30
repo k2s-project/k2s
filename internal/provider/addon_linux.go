@@ -155,7 +155,7 @@ func (p *linuxAddonProvider) enableRegistryWithOptionsContext(ctx context.Contex
 			return fmt.Errorf("ingress implementation '%s' is not supported", ingressType)
 		}
 		if !p.isAddonEnabledInConfig("ingress", ingressType) {
-			if err := p.enableIngress(AddonEnableConfig{Name: "ingress", Implementation: ingressType, ShowOutput: cfg.ShowOutput}); err != nil {
+			if err := p.enableIngressLocked(AddonEnableConfig{Name: "ingress", Implementation: ingressType, ShowOutput: cfg.ShowOutput}); err != nil {
 				return fmt.Errorf("auto-enabling ingress %s for registry failed: %w", ingressType, err)
 			}
 		}
@@ -239,6 +239,15 @@ func (p *linuxAddonProvider) enableRegistryWithOptionsContext(ctx context.Contex
 }
 
 func (p *linuxAddonProvider) enableIngress(cfg AddonEnableConfig) error {
+	unlock, err := lockRegistryAddonOperation()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return p.enableIngressLocked(cfg)
+}
+
+func (p *linuxAddonProvider) enableIngressLocked(cfg AddonEnableConfig) error {
 	impl := cfg.Implementation
 	if impl == "" {
 		impl = "nginx"
@@ -497,6 +506,15 @@ func (p *linuxAddonProvider) disableRegistryLocked(cfg AddonDisableConfig) error
 }
 
 func (p *linuxAddonProvider) disableIngress(cfg AddonDisableConfig) error {
+	unlock, err := lockRegistryAddonOperation()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return p.disableIngressLocked(cfg)
+}
+
+func (p *linuxAddonProvider) disableIngressLocked(cfg AddonDisableConfig) error {
 	impl := cfg.Implementation
 	if impl == "" {
 		impl = "nginx"
@@ -575,7 +593,11 @@ func (p *linuxAddonProvider) updateRegistryIngressContext(ctx context.Context) e
 		return runLinuxAddonProcess(ctx, false, "kubectl", args...)
 	}
 	script := func(name string, args ...string) error {
-		return runLinuxAddonProcess(ctx, false, "bash", append([]string{p.registryScript(name)}, args...)...)
+		err := runLinuxAddonProcess(ctx, false, "bash", append([]string{p.registryScript(name)}, args...)...)
+		if err != nil {
+			slog.Warn("[Addon] Registry script failed", "script", name, "error", err)
+		}
+		return err
 	}
 
 	if p.isAddonEnabledInConfig("ingress", "nginx") {
@@ -1300,6 +1322,38 @@ func (p *linuxAddonProvider) setAddonOptionInConfig(addonName, implementation, k
 		}
 	}
 	return fmt.Errorf("enabled addon '%s %s' is missing from setup config", addonName, implementation)
+}
+
+func (p *linuxAddonProvider) addonOptionInConfig(addonName, implementation, key string) (any, bool, error) {
+	configDir := p.configDir
+	if configDir == "" {
+		configDir = host.K2sConfigDir()
+	}
+	configPath := filepath.Join(configDir, definitions.K2sRuntimeConfigFileName)
+	cfgMap, err := kjson.FromFile[map[string]any](configPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("loading setup config: %w", err)
+	}
+	rawAddons, ok := (*cfgMap)["EnabledAddons"].([]any)
+	if !ok {
+		return nil, false, nil
+	}
+	for _, addon := range rawAddons {
+		entry, ok := addon.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := entry["Name"].(string)
+		impl, _ := entry["Implementation"].(string)
+		if strings.EqualFold(name, addonName) && strings.EqualFold(impl, implementation) {
+			value, found := entry[key]
+			return value, found, nil
+		}
+	}
+	return nil, false, nil
 }
 
 func (p *linuxAddonProvider) removeAddonFromConfig(addonName string, impl ...string) error {

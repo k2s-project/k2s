@@ -138,7 +138,7 @@ sudo ./k2s addons restore registry
 
 The registry backup temporarily scales the registry StatefulSet to zero and waits for its pods to stop before archiving. Registry image pulls are unavailable during this interval; schedule backups when this interruption is acceptable.
 
-When `-f` is omitted, backups are written to and looked up in `/var/lib/k2s/Addons`, a private root-owned directory. When specifying `-f` as root, save the archive in a directory that other users cannot modify.
+When `-f` is omitted, backups are written to and looked up in `/var/backups/k2s/Addons`, a private root-owned directory outside the configuration tree removed by uninstall. When specifying `-f` as root, save the archive in a directory that other users cannot modify.
 
 Other addons are rejected with a *not supported* error before anything is changed. Backups that record an infrastructure node selector cannot be restored on a Linux host, because selector placement is supported on *Windows*-hosted clusters only.
 

@@ -35,6 +35,9 @@ var _ = Describe("Linux addon backup and restore", func() {
 	It("requires an enabled addon", func() {
 		testBackupRequiresEnabledAddon(newAddonBackupTestT())
 	})
+	It("rejects registry operation locks for non-root callers", func() {
+		testRegistryOperationLockRequiresRoot(newAddonBackupTestT())
+	})
 	It("archives the registry repository and minimal ConfigMap", func() {
 		testBackupRegistryArchivesRepositoryAndMinimalConfigMap(newAddonBackupTestT())
 	})
@@ -106,6 +109,9 @@ var _ = Describe("Linux addon backup and restore", func() {
 	})
 	It("validates allowed restore resources and their Kubernetes identities", func() {
 		testRestoreRejectsUnexpectedResourcesAndIdentities(newAddonBackupTestT())
+	})
+	It("rejects empty or incomplete Linux addon backups before enabling", func() {
+		testRestoreRejectsEmptyOrIncompleteBackups(newAddonBackupTestT())
 	})
 	It("persists Linux ingress enable options in runtime configuration", func() {
 		testLinuxIngressEnableOptionIsPersisted(newAddonBackupTestT())
@@ -239,7 +245,12 @@ func newBackupTestProvider(t addonBackupTestT, enabledAddons ...map[string]strin
 	t.Helper()
 	originalLockPath := registryOperationLockPath
 	registryOperationLockPath = filepath.Join(t.TempDir(), "registry-addon.lock")
-	t.Cleanup(func() { registryOperationLockPath = originalLockPath })
+	originalIsRoot := registryOperationIsRoot
+	registryOperationIsRoot = func() bool { return true }
+	t.Cleanup(func() {
+		registryOperationLockPath = originalLockPath
+		registryOperationIsRoot = originalIsRoot
+	})
 	configDir := t.TempDir()
 	data, err := json.Marshal(map[string]any{"EnabledAddons": enabledAddons})
 	if err != nil {
@@ -504,6 +515,23 @@ func testBackupIngressNginxExportsControllerConfigAndSkipsMissingIngress(t addon
 		return nil, nil
 	})
 	p := newBackupTestProvider(t, map[string]string{"Name": "ingress", "Implementation": "nginx"})
+	configPath := filepath.Join(p.configDir, definitions.K2sRuntimeConfigFileName)
+	configData, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var runtimeConfig map[string]any
+	if err := json.Unmarshal(configData, &runtimeConfig); err != nil {
+		t.Fatal(err)
+	}
+	runtimeConfig["EnabledAddons"].([]any)[0].(map[string]any)["OmitCertMgr"] = true
+	configData, err = json.Marshal(runtimeConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, configData, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	backupDir := t.TempDir()
 
 	if err := p.Backup(AddonBackupConfig{AddonName: "ingress", Implementation: "nginx", BackupDir: backupDir}); err != nil {
@@ -513,6 +541,9 @@ func testBackupIngressNginxExportsControllerConfigAndSkipsMissingIngress(t addon
 	manifest := readBackupManifest(t, backupDir)
 	if manifest["addon"] != "ingress" || manifest["implementation"] != "nginx" {
 		t.Fatalf("unexpected backup.json: %v", manifest)
+	}
+	if manifest["omitCertMgr"] != true {
+		t.Fatalf("expected backup to preserve omitCertMgr, got: %v", manifest["omitCertMgr"])
 	}
 	if files, _ := json.Marshal(manifest["files"]); string(files) != `["ingress-nginx-controller-configmap.yaml"]` {
 		t.Fatalf("unexpected files: %s", files)
@@ -680,6 +711,9 @@ func testRestoreSelectorHasLinuxSpecificGuidance(t addonBackupTestT) {
 
 func testRegistryKubectlArgsUseValidatedKubeconfig(t addonBackupTestT) {
 	path := filepath.Join(t.TempDir(), "config")
+	originalLocalPath := registryLocalKubeconfigPath
+	registryLocalKubeconfigPath = path
+	t.Cleanup(func() { registryLocalKubeconfigPath = originalLocalPath })
 	writeTestFile(t, path, "apiVersion: v1\ncurrent-context: k2s-context\ncontexts:\n- name: k2s-context\n  context:\n    cluster: k2s\n    user: admin\n")
 	previous := os.Getenv("KUBECONFIG")
 	if err := os.Setenv("KUBECONFIG", path); err != nil {
@@ -1156,6 +1190,15 @@ func testRestoreRejectsUnexpectedResourcesAndIdentities(t addonBackupTestT) {
 			withArchive:    true,
 		},
 		{
+			name:           "registry ConfigMap missing apiVersion",
+			addon:          "registry",
+			implementation: "registry",
+			file:           registryConfigBackupFile,
+			content:        `{"kind":"ConfigMap","metadata":{"name":"registry-config","namespace":"registry"}}`,
+			want:           "expected ConfigMap registry-config in namespace registry",
+			withArchive:    true,
+		},
+		{
 			name:           "ingress resource kind",
 			addon:          "ingress",
 			implementation: "nginx",
@@ -1175,18 +1218,24 @@ func testRestoreRejectsUnexpectedResourcesAndIdentities(t addonBackupTestT) {
 
 	for _, tc := range tests {
 		backupDir := t.TempDir()
+		files := []string{tc.file}
+		if tc.name == "unlisted ingress file" {
+			writeTestFile(t, filepath.Join(backupDir, "ingress-nginx-controller-configmap.yaml"),
+				"apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ingress-nginx-controller\n  namespace: ingress-nginx\n")
+			files = append(files, "ingress-nginx-controller-configmap.yaml")
+		}
 		if tc.withArchive {
 			writeTestArchive(t, filepath.Join(backupDir, registryRepositoryArchive), []tar.Header{
 				{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 			})
 		}
 		writeTestFile(t, filepath.Join(backupDir, tc.file), tc.content)
-		files, _ := json.Marshal([]string{tc.file})
+		fileList, _ := json.Marshal(files)
 		manifest := fmt.Sprintf(`{"k2sVersion":"v1","addon":%q,"implementation":%q,"files":%s}`,
-			tc.addon, tc.implementation, files)
+			tc.addon, tc.implementation, fileList)
 		if tc.withArchive {
-			files, _ = json.Marshal([]string{registryRepositoryArchive, tc.file})
-			manifest = fmt.Sprintf(`{"k2sVersion":"v1","addon":%q,"files":%s}`, tc.addon, files)
+			fileList, _ = json.Marshal([]string{registryRepositoryArchive, tc.file})
+			manifest = fmt.Sprintf(`{"k2sVersion":"v1","addon":%q,"files":%s}`, tc.addon, fileList)
 		}
 		writeTestFile(t, filepath.Join(backupDir, addonBackupManifestFileName), manifest)
 		fake := stubAddonCommands(t, nil)
@@ -1200,6 +1249,57 @@ func testRestoreRejectsUnexpectedResourcesAndIdentities(t addonBackupTestT) {
 		}
 		if len(fake.calls) != 0 {
 			t.Fatalf("%s: expected no cluster commands before validation, got: %v", tc.name, fake.calls)
+		}
+	}
+}
+
+func testRegistryOperationLockRequiresRoot(t addonBackupTestT) {
+	originalLockPath := registryOperationLockPath
+	registryOperationLockPath = filepath.Join(t.TempDir(), "registry-addon.lock")
+	t.Cleanup(func() { registryOperationLockPath = originalLockPath })
+	originalIsRoot := registryOperationIsRoot
+	registryOperationIsRoot = func() bool { return false }
+	t.Cleanup(func() { registryOperationIsRoot = originalIsRoot })
+
+	if _, err := lockRegistryAddonOperation(); err == nil || !strings.Contains(err.Error(), "require root privileges") {
+		t.Fatalf("expected root privilege error, got: %v", err)
+	}
+	if _, err := os.Stat(registryOperationLockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected lock not to be created, got: %v", err)
+	}
+}
+
+func testRestoreRejectsEmptyOrIncompleteBackups(t addonBackupTestT) {
+	for _, tc := range []struct {
+		addon          string
+		implementation string
+		files          []string
+		want           string
+	}{
+		{addon: "registry", implementation: "registry", files: []string{}, want: "required archive"},
+		{addon: "ingress", implementation: "nginx", files: []string{}, want: "required file 'ingress-nginx-controller-configmap.yaml'"},
+		{addon: "ingress", implementation: "nginx", files: []string{"nginx-cluster-local-ingress.yaml"}, want: "required file 'ingress-nginx-controller-configmap.yaml'"},
+		{addon: "ingress", implementation: "traefik", files: []string{}, want: "required file 'traefik-cluster-local-ingress.yaml'"},
+	} {
+		backupDir := t.TempDir()
+		if len(tc.files) > 0 {
+			writeTestFile(t, filepath.Join(backupDir, tc.files[0]), "apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: nginx-cluster-local\n  namespace: ingress-nginx\n")
+		}
+		manifest, err := json.Marshal(addonBackupManifest{
+			Addon:          tc.addon,
+			Implementation: tc.implementation,
+			Files:          tc.files,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, filepath.Join(backupDir, addonBackupManifestFileName), string(manifest))
+
+		err = newBackupTestProvider(t).ValidateRestore(AddonRestoreConfig{
+			AddonName: tc.addon, Implementation: tc.implementation, BackupDir: backupDir,
+		})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s %s: expected error containing %q, got: %v", tc.addon, tc.implementation, tc.want, err)
 		}
 	}
 }

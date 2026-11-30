@@ -132,6 +132,9 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := context.Providers().Addon.ValidateRestore(restoreConfig); err != nil {
+		return err
+	}
 	if isAddonEnabled(runtimeConfig, addon.Metadata.Name, impl.Name) {
 		return fmt.Errorf("addon '%s' must be disabled before restore", impl.AddonsCmdName)
 	}
@@ -152,23 +155,26 @@ func runRestore(cmd *cobra.Command, args []string) error {
 }
 
 func selectorEnableParams(addonName string, manifest backupManifest) []string {
-	if !addonplacement.SupportsAddon(addonName) || strings.TrimSpace(manifest.InfraNodeSelector) == "" {
-		return nil
+	var params []string
+	if addonplacement.SupportsAddon(addonName) && strings.TrimSpace(manifest.InfraNodeSelector) != "" {
+		params = append(params, fmt.Sprintf(" -InfraNodeSelector %s", utils.EscapeWithSingleQuotes(strings.TrimSpace(manifest.InfraNodeSelector))))
+		if storageNode := strings.TrimSpace(manifest.StorageNode); storageNode != "" {
+			params = append(params, fmt.Sprintf(" -StorageNode %s", utils.EscapeWithSingleQuotes(storageNode)))
+		}
+		if ingress := strings.TrimSpace(manifest.Ingress); ingress != "" && !strings.EqualFold(addonName, "dashboard") {
+			params = append(params, fmt.Sprintf(" -Ingress %s", utils.EscapeWithSingleQuotes(ingress)))
+		}
+		if manifest.OmitGrafana != nil {
+			params = append(params, fmt.Sprintf(" -OmitGrafana:%s", powershellBool(*manifest.OmitGrafana)))
+		}
+		if manifest.OmitOpensearch != nil {
+			params = append(params, fmt.Sprintf(" -OmitOpensearch:%s", powershellBool(*manifest.OmitOpensearch)))
+		}
+		if manifest.OmitCertMgr != nil && !strings.EqualFold(addonName, "ingress") {
+			params = append(params, fmt.Sprintf(" -OmitCertMgr:%s", powershellBool(*manifest.OmitCertMgr)))
+		}
 	}
-	params := []string{fmt.Sprintf(" -InfraNodeSelector %s", utils.EscapeWithSingleQuotes(strings.TrimSpace(manifest.InfraNodeSelector)))}
-	if storageNode := strings.TrimSpace(manifest.StorageNode); storageNode != "" {
-		params = append(params, fmt.Sprintf(" -StorageNode %s", utils.EscapeWithSingleQuotes(storageNode)))
-	}
-	if ingress := strings.TrimSpace(manifest.Ingress); ingress != "" && !strings.EqualFold(addonName, "dashboard") {
-		params = append(params, fmt.Sprintf(" -Ingress %s", utils.EscapeWithSingleQuotes(ingress)))
-	}
-	if manifest.OmitGrafana != nil {
-		params = append(params, fmt.Sprintf(" -OmitGrafana:%s", powershellBool(*manifest.OmitGrafana)))
-	}
-	if manifest.OmitOpensearch != nil {
-		params = append(params, fmt.Sprintf(" -OmitOpensearch:%s", powershellBool(*manifest.OmitOpensearch)))
-	}
-	if manifest.OmitCertMgr != nil {
+	if strings.EqualFold(addonName, "ingress") && manifest.OmitCertMgr != nil {
 		params = append(params, fmt.Sprintf(" -OmitCertMgr:%s", powershellBool(*manifest.OmitCertMgr)))
 	}
 	return params

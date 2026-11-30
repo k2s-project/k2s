@@ -23,7 +23,7 @@ func DefaultBackupDir() string {
 	if runtime.GOOS == "windows" {
 		return `C:\Temp\k2s\Addons`
 	}
-	return filepath.Join(string(filepath.Separator), "var", "lib", "k2s", "Addons")
+	return filepath.Join(string(filepath.Separator), "var", "backups", "k2s", "Addons")
 }
 
 func EnsureDefaultBackupDir() (string, error) {

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,9 @@ var _ = Describe("Linux addon backup and restore", func() {
 	})
 	It("archives the registry repository and minimal ConfigMap", func() {
 		testBackupRegistryArchivesRepositoryAndMinimalConfigMap(newAddonBackupTestT())
+	})
+	It("does not archive while registry pods remain and restores their replica count", func() {
+		testBackupRegistryAbortsIfPodsDoNotTerminate(newAddonBackupTestT())
 	})
 	It("keeps the registry data archive when the ConfigMap is missing", func() {
 		testBackupRegistryWithoutConfigMapKeepsDataArchive(newAddonBackupTestT())
@@ -148,6 +152,29 @@ func stubAddonCommands(t addonBackupTestT, kubectl func(args []string) ([]byte, 
 	}
 	t.Cleanup(func() { linuxAddonCommandOutput = original })
 	return fake
+}
+
+func stubRegistryBackupCommands(t addonBackupTestT, replicas int, kubectl func(args []string) ([]byte, error), pods ...func(args []string) ([]byte, error)) *fakeAddonCommands {
+	return stubAddonCommands(t, func(args []string) ([]byte, error) {
+		switch {
+		case strings.Join(args, " ") == "get statefulset registry -n registry -o jsonpath={.spec.replicas}":
+			return []byte(strconv.Itoa(replicas)), nil
+		case strings.HasPrefix(strings.Join(args, " "), "scale statefulset registry -n registry --replicas="):
+			return nil, nil
+		case strings.HasPrefix(strings.Join(args, " "), "rollout status statefulset registry -n registry --timeout="):
+			return nil, nil
+		case strings.HasPrefix(strings.Join(args, " "), "get pods -n registry -l app=registry -o name"):
+			if len(pods) > 0 {
+				return pods[0](args)
+			}
+			return nil, nil
+		default:
+			if kubectl == nil {
+				t.Fatalf("unexpected kubectl call: %v", args)
+			}
+			return kubectl(args)
+		}
+	})
 }
 
 var requestTimeoutPattern = regexp.MustCompile(`--request-timeout=\d+s`)
@@ -280,7 +307,7 @@ func testBackupRegistryArchivesRepositoryAndMinimalConfigMap(t addonBackupTestT)
 	dataDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(dataDir, "repository", "docker", "registry", "v2", "blobs", "data"), "layer")
 	writeTestFile(t, filepath.Join(dataDir, "auth", "htpasswd"), "secret")
-	stubAddonCommands(t, func(args []string) ([]byte, error) {
+	fake := stubRegistryBackupCommands(t, 3, func(args []string) ([]byte, error) {
 		if strings.Join(args, " ") != "get configmap registry-config -n registry -o json" {
 			t.Fatalf("unexpected kubectl call: %v", args)
 		}
@@ -329,12 +356,49 @@ func testBackupRegistryArchivesRepositoryAndMinimalConfigMap(t addonBackupTestT)
 	if dataField, _ := json.Marshal(configMap["data"]); string(dataField) != `{"config.yml":"version: 0.1\n"}` {
 		t.Fatalf("unexpected ConfigMap data: %s", dataField)
 	}
+	podsIndex := slices.IndexFunc(fake.calls, func(call string) bool { return strings.HasPrefix(call, "kubectl get pods ") })
+	archiveIndex := slices.IndexFunc(fake.calls, func(call string) bool { return strings.HasPrefix(call, "sudo tar ") })
+	scaleUpIndex := slices.Index(fake.calls, "kubectl scale statefulset registry -n registry --replicas=3")
+	if podsIndex < 0 || archiveIndex <= podsIndex || scaleUpIndex <= archiveIndex {
+		t.Fatalf("expected registry pods to terminate before archiving and replica count to be restored after, got: %v", fake.calls)
+	}
+	if !slices.Contains(fake.kubectlCalls(), "scale statefulset registry -n registry --replicas=3") {
+		t.Fatalf("expected original replica count to be restored, got: %v", fake.kubectlCalls())
+	}
+}
+
+func testBackupRegistryAbortsIfPodsDoNotTerminate(t addonBackupTestT) {
+	dataDir := useRegistryDataDir(t)
+	writeTestFile(t, filepath.Join(dataDir, "repository", "blob"), "layer")
+	originalTimeout := registryPodsTerminationTimeout
+	registryPodsTerminationTimeout = time.Millisecond
+	t.Cleanup(func() { registryPodsTerminationTimeout = originalTimeout })
+	fake := stubRegistryBackupCommands(t, 2, nil, func(args []string) ([]byte, error) {
+		return []byte("pod/registry-0"), nil
+	})
+	p := newBackupTestProvider(t, map[string]string{"Name": "registry"})
+	backupDir := t.TempDir()
+
+	err := p.Backup(AddonBackupConfig{AddonName: "registry", Implementation: "registry", BackupDir: backupDir})
+
+	if err == nil || !strings.Contains(err.Error(), "registry pods did not terminate") {
+		t.Fatalf("expected backup to abort when registry pods remain, got: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(backupDir, registryRepositoryArchive)); !os.IsNotExist(err) {
+		t.Fatalf("expected no archive when registry pods remain, got stat error: %v", err)
+	}
+	if slices.Contains(fake.calls, "sudo tar -czf "+filepath.Join(backupDir, registryRepositoryArchive)+" -C "+dataDir+" repository") {
+		t.Fatalf("expected tar not to run while registry pods remain, got: %v", fake.calls)
+	}
+	if !slices.Contains(fake.kubectlCalls(), "scale statefulset registry -n registry --replicas=2") {
+		t.Fatalf("expected original replica count to be restored after wait failure, got: %v", fake.kubectlCalls())
+	}
 }
 
 func testBackupRegistryWithoutConfigMapKeepsDataArchive(t addonBackupTestT) {
 	dataDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(dataDir, "repository", "blob"), "layer")
-	stubAddonCommands(t, func(args []string) ([]byte, error) {
+	stubRegistryBackupCommands(t, 1, func(args []string) ([]byte, error) {
 		return nil, notFound("configmaps", "registry-config")
 	})
 	p := newBackupTestProvider(t, map[string]string{"Name": "registry"})
@@ -352,7 +416,7 @@ func testBackupRegistryWithoutConfigMapKeepsDataArchive(t addonBackupTestT) {
 func testBackupRegistryFailsOnConfigMapExportErrors(t addonBackupTestT) {
 	dataDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(dataDir, "repository", "blob"), "layer")
-	stubAddonCommands(t, func(args []string) ([]byte, error) {
+	fake := stubRegistryBackupCommands(t, 1, func(args []string) ([]byte, error) {
 		return nil, errors.New("Unable to connect to the server: dial tcp 172.19.1.100:6443: connect: connection refused")
 	})
 	p := newBackupTestProvider(t, map[string]string{"Name": "registry"})
@@ -365,6 +429,9 @@ func testBackupRegistryFailsOnConfigMapExportErrors(t addonBackupTestT) {
 	}
 	if _, err := os.Stat(filepath.Join(backupDir, addonBackupManifestFileName)); !os.IsNotExist(err) {
 		t.Fatalf("expected no backup.json after a failed backup, got stat error: %v", err)
+	}
+	if !slices.Contains(fake.kubectlCalls(), "scale statefulset registry -n registry --replicas=1") {
+		t.Fatalf("expected registry replicas to be restored after backup failure, got: %v", fake.kubectlCalls())
 	}
 }
 
@@ -501,7 +568,7 @@ func testRestoreRegistryReplacesRepositoryWithBackupContent(t addonBackupTestT) 
 	// Create the backup from one data directory ...
 	sourceDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(sourceDir, "repository", "docker", "registry", "v2", "blobs", "data"), "layer")
-	stubAddonCommands(t, func(args []string) ([]byte, error) {
+	stubRegistryBackupCommands(t, 1, func(args []string) ([]byte, error) {
 		return []byte(registryConfigMapJSON), nil
 	})
 	backupDir := t.TempDir()
@@ -931,7 +998,7 @@ func testApplyBackupFilesFailsOnOtherErrors(t addonBackupTestT) {
 func testRestoreRegistryRefusesWhenPreviousRepositoryExists(t addonBackupTestT) {
 	sourceDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(sourceDir, "repository", "blob"), "layer")
-	stubAddonCommands(t, func(args []string) ([]byte, error) {
+	stubRegistryBackupCommands(t, 1, func(args []string) ([]byte, error) {
 		return []byte(registryConfigMapJSON), nil
 	})
 	backupDir := t.TempDir()

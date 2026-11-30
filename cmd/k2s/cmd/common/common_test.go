@@ -8,14 +8,15 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/go-logr/logr"
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
 	"github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/providers/kubeconfig"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v2"
 )
@@ -112,6 +113,7 @@ var _ = Describe("common", func() {
 
 			BeforeEach(func() {
 				kubeConfigDir = GinkgoT().TempDir()
+				GinkgoT().Setenv("KUBECONFIG", "")
 			})
 
 			writeKubeConfig := func(currentContext, contextName, clusterName string) {
@@ -186,6 +188,20 @@ var _ = Describe("common", func() {
 
 					Expect(err).ToNot(HaveOccurred())
 				})
+			})
+
+			It("binds Linux kubectl to the validated kubeconfig", Label("unit"), func() {
+				if runtime.GOOS != "linux" {
+					Skip("Linux-specific kubeconfig binding")
+				}
+				writeKubeConfig("my-context", "my-context", "my-cluster")
+				GinkgoT().Setenv("KUBECONFIG", filepath.Join(kubeConfigDir, "other-config"))
+
+				sut := newSut()
+				err := sut.EnsureK2sK8sContext("my-cluster")
+
+				Expect(err).ToNot(HaveOccurred())
+				Expect(os.Getenv("KUBECONFIG")).To(Equal(filepath.Join(kubeConfigDir, kubeconfig.DefaultFileName)))
 			})
 
 			When("the cluster context is not the current context", func() {

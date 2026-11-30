@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -296,18 +298,29 @@ func applyBackupFiles(backupDir string, files []string) error {
 	return nil
 }
 
-func backupRegistry(backupDir string) ([]string, error) {
+func backupRegistry(backupDir string) (files []string, resultErr error) {
 	repositoryDir := filepath.Join(linuxRegistryDataDir, "repository")
 	if info, err := os.Stat(repositoryDir); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("registry repository directory '%s' not found", repositoryDir)
 	}
+
+	replicas, err := quiesceRegistryForBackup()
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := restoreRegistryReplicas(replicas); err != nil {
+			resultErr = errors.Join(resultErr,
+				fmt.Errorf("restoring registry replica count to %d failed: %w", replicas, err))
+		}
+	}()
 
 	// Same archive layout as the Windows backup ('repository/...' relative to the data directory).
 	archivePath := filepath.Join(backupDir, registryRepositoryArchive)
 	if _, err := linuxAddonCommandOutput("sudo", "tar", "-czf", archivePath, "-C", linuxRegistryDataDir, "repository"); err != nil {
 		return nil, fmt.Errorf("archiving '%s' failed: %w", repositoryDir, err)
 	}
-	files := []string{registryRepositoryArchive}
+	files = []string{registryRepositoryArchive}
 
 	out, err := linuxAddonCommandOutput("kubectl", "get", "configmap", registryConfigMapName, "-n", registryNamespace, "-o", "json")
 	if err != nil {
@@ -326,6 +339,53 @@ func backupRegistry(backupDir string) ([]string, error) {
 		return nil, err
 	}
 	return append(files, registryConfigBackupFile), nil
+}
+
+func quiesceRegistryForBackup() (int, error) {
+	out, err := linuxAddonCommandOutput("kubectl", "get", "statefulset", registryStatefulSet,
+		"-n", registryNamespace, "-o", "jsonpath={.spec.replicas}")
+	if err != nil {
+		return 0, fmt.Errorf("reading StatefulSet '%s' replica count failed: %w", registryStatefulSet, err)
+	}
+	replicas, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || replicas < 0 {
+		return 0, fmt.Errorf("reading StatefulSet '%s' replica count returned invalid value %q", registryStatefulSet, strings.TrimSpace(string(out)))
+	}
+
+	slog.Info("[AddonBackup] Scaling registry StatefulSet to 0")
+	if _, err := linuxAddonCommandOutput("kubectl", "scale", "statefulset", registryStatefulSet,
+		"-n", registryNamespace, "--replicas=0"); err != nil {
+		scaleErr := fmt.Errorf("scaling down StatefulSet '%s' failed: %w", registryStatefulSet, err)
+		if restoreErr := restoreRegistryReplicas(replicas); restoreErr != nil {
+			return 0, errors.Join(scaleErr,
+				fmt.Errorf("restoring registry replica count to %d failed: %w", replicas, restoreErr))
+		}
+		return 0, scaleErr
+	}
+	if !waitForNoRegistryPods() {
+		waitErr := fmt.Errorf("registry pods did not terminate within %s; backup was not created", registryPodsTerminationTimeout)
+		if restoreErr := restoreRegistryReplicas(replicas); restoreErr != nil {
+			return 0, errors.Join(waitErr,
+				fmt.Errorf("restoring registry replica count to %d failed: %w", replicas, restoreErr))
+		}
+		return 0, waitErr
+	}
+	return replicas, nil
+}
+
+func restoreRegistryReplicas(replicas int) error {
+	if _, err := linuxAddonCommandOutput("kubectl", "scale", "statefulset", registryStatefulSet,
+		"-n", registryNamespace, fmt.Sprintf("--replicas=%d", replicas)); err != nil {
+		return fmt.Errorf("scaling StatefulSet '%s' to %d failed: %w", registryStatefulSet, replicas, err)
+	}
+	if replicas == 0 {
+		return nil
+	}
+	if _, err := linuxAddonCommandOutput("kubectl", "rollout", "status", "statefulset", registryStatefulSet,
+		"-n", registryNamespace, "--timeout=300s"); err != nil {
+		return fmt.Errorf("StatefulSet '%s' did not become ready in time: %w", registryStatefulSet, err)
+	}
+	return nil
 }
 
 // minimalConfigMap keeps only the identity and data of a ConfigMap, dropping

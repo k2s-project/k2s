@@ -260,9 +260,6 @@ func (c *CmdContext) EnsureK2sK8sContext(clusterName string) error {
 				kubeConfigPath = adminConfig
 			}
 		}
-		if os.Getenv("KUBECONFIG") == "" {
-			_ = os.Setenv("KUBECONFIG", kubeConfigPath)
-		}
 	}
 
 	kubeConfig, err := kubeconfig.FromFile(kubeConfigPath)
@@ -283,6 +280,11 @@ func (c *CmdContext) EnsureK2sK8sContext(clusterName string) error {
 	}
 
 	if context.Name == kubeConfig.CurrentContext {
+		if runtime.GOOS == "linux" {
+			if err := os.Setenv("KUBECONFIG", kubeConfigPath); err != nil {
+				return fmt.Errorf("setting KUBECONFIG to validated kubeconfig failed: %w", err)
+			}
+		}
 		slog.Debug("K2s K8s context set as current context")
 		return nil
 	}

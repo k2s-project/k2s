@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText:  © 2025 The K2s Authors
+// SPDX-FileCopyrightText:  © 2026 The K2s Authors
 // SPDX-License-Identifier: Apache-2.0
 
 //go:build linux
@@ -21,26 +21,22 @@ import (
 	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/host"
 	kjson "github.com/k2s-project/k2s/internal/json"
+	"github.com/k2s-project/k2s/internal/output"
+	"github.com/k2s-project/k2s/internal/providers/bash"
 	"gopkg.in/yaml.v3"
 )
-
-func init() {
-	if os.Getenv("KUBECONFIG") == "" {
-		if _, err := os.Stat("/etc/kubernetes/admin.conf"); err == nil {
-			_ = os.Setenv("KUBECONFIG", "/etc/kubernetes/admin.conf")
-		}
-	}
-}
 
 type linuxAddonProvider struct {
 	installDir string
 	configDir  string
+	stdWriter  output.StreamWriter
 }
 
 func newLinuxAddonProvider(cfg ProviderConfig) *linuxAddonProvider {
 	return &linuxAddonProvider{
 		installDir: cfg.InstallDir,
 		configDir:  cfg.ConfigDir,
+		stdWriter:  cfg.StdWriter,
 	}
 }
 
@@ -50,6 +46,19 @@ type addonManifest struct {
 		Name        string `yaml:"name"`
 		Description string `yaml:"description"`
 	} `yaml:"metadata"`
+}
+
+const (
+	addRegistryScript    = "Add-Registry.sh"
+	removeRegistryScript = "Remove-Registry.sh"
+)
+
+func init() {
+	if os.Getenv("KUBECONFIG") == "" {
+		if _, err := os.Stat("/etc/kubernetes/admin.conf"); err == nil {
+			_ = os.Setenv("KUBECONFIG", "/etc/kubernetes/admin.conf")
+		}
+	}
 }
 
 func (p *linuxAddonProvider) loadManifest(addonName string) (*addonManifest, error) {
@@ -168,7 +177,7 @@ func (p *linuxAddonProvider) enableRegistry(cfg AddonEnableConfig) error {
 		if entry.Name() == "persistent-volume.yaml" {
 			data = []byte(strings.Replace(string(data), "__STORAGE_NODE__", storageNode, 1))
 		}
-		if err := os.WriteFile(dstPath, data, 0644); err != nil {
+		if err := os.WriteFile(dstPath, data, 0o644); err != nil {
 			return fmt.Errorf("writing rendered %s: %w", entry.Name(), err)
 		}
 	}
@@ -443,10 +452,9 @@ func (p *linuxAddonProvider) disableRegistry(cfg AddonDisableConfig) error {
 	removeHostEntry("k2s.registry.local")
 
 	// Remove registries via Remove-Registry.sh
-	rmRegScript := filepath.Join(p.installDir, "lib", "scripts", "linux", "debian", "host", "image", "registry", "Remove-Registry.sh")
-	if _, err := os.Stat(rmRegScript); err == nil {
-		_ = exec.Command(rmRegScript, "--registry", "k2s.registry.local:30500").Run()
-		_ = exec.Command(rmRegScript, "--registry", "k2s.registry.local").Run()
+	if _, err := os.Stat(p.registryScript(removeRegistryScript)); err == nil {
+		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local:30500")
+		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local")
 	}
 
 	// Update setup.json
@@ -513,13 +521,21 @@ func (p *linuxAddonProvider) disableIngress(cfg AddonDisableConfig) error {
 	return nil
 }
 
+func (p *linuxAddonProvider) registryScript(name string) string {
+	return filepath.Join(p.installDir, "lib", "scripts", "linux", "debian", "host", "image", "registry", name)
+}
+
+// runRegistryScript is best-effort: the script logs to the K2s log file itself, so only the failure is noted here.
+func (p *linuxAddonProvider) runRegistryScript(name string, args ...string) {
+	if err := bash.NewScript(p.registryScript(name)).WithArgs(args...).Exec(); err != nil {
+		slog.Warn("[Addon] Registry script failed", "script", name, "error", err)
+	}
+}
+
 func (p *linuxAddonProvider) updateRegistryIngress() error {
 	if !p.isAddonEnabledInConfig("registry") && !isAddonDeployed("registry") {
 		return nil
 	}
-
-	addRegScript := filepath.Join(p.installDir, "lib", "scripts", "linux", "debian", "host", "image", "registry", "Add-Registry.sh")
-	rmRegScript := filepath.Join(p.installDir, "lib", "scripts", "linux", "debian", "host", "image", "registry", "Remove-Registry.sh")
 
 	if p.isAddonEnabledInConfig("ingress", "nginx") {
 		_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"), "--ignore-not-found").Run()
@@ -528,8 +544,8 @@ func (p *linuxAddonProvider) updateRegistryIngress() error {
 
 		_ = exec.Command("kubectl", "apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx")).Run()
 
-		_ = exec.Command(rmRegScript, "--registry", "k2s.registry.local:30500").Run()
-		_ = exec.Command(addRegScript, "--registry", "k2s.registry.local", "--plain-http").Run()
+		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local:30500")
+		p.runRegistryScript(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
 
 		_ = p.removeRegistryFromConfig("k2s.registry.local:30500")
 		_ = p.addRegistryToConfig("k2s.registry.local")
@@ -540,8 +556,8 @@ func (p *linuxAddonProvider) updateRegistryIngress() error {
 
 		_ = exec.Command("kubectl", "apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik")).Run()
 
-		_ = exec.Command(rmRegScript, "--registry", "k2s.registry.local:30500").Run()
-		_ = exec.Command(addRegScript, "--registry", "k2s.registry.local", "--plain-http").Run()
+		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local:30500")
+		p.runRegistryScript(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
 
 		_ = p.removeRegistryFromConfig("k2s.registry.local:30500")
 		_ = p.addRegistryToConfig("k2s.registry.local")
@@ -558,8 +574,8 @@ func (p *linuxAddonProvider) updateRegistryIngress() error {
 
 		_ = exec.Command("kubectl", "apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw")).Run()
 
-		_ = exec.Command(rmRegScript, "--registry", "k2s.registry.local:30500").Run()
-		_ = exec.Command(addRegScript, "--registry", "k2s.registry.local", "--plain-http").Run()
+		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local:30500")
+		p.runRegistryScript(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
 
 		_ = p.removeRegistryFromConfig("k2s.registry.local:30500")
 		_ = p.addRegistryToConfig("k2s.registry.local")
@@ -570,8 +586,8 @@ func (p *linuxAddonProvider) updateRegistryIngress() error {
 
 		_ = exec.Command("kubectl", "apply", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml")).Run()
 
-		_ = exec.Command(rmRegScript, "--registry", "k2s.registry.local").Run()
-		_ = exec.Command(addRegScript, "--registry", "k2s.registry.local:30500", "--plain-http").Run()
+		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local")
+		p.runRegistryScript(addRegistryScript, "--registry", "k2s.registry.local:30500", "--plain-http")
 
 		_ = p.removeRegistryFromConfig("k2s.registry.local")
 		_ = p.addRegistryToConfig("k2s.registry.local:30500")
@@ -975,14 +991,108 @@ func (p *linuxAddonProvider) Status(cfg AddonStatusConfig) (*AddonStatusResult, 
 	return result, nil
 }
 
-func (p *linuxAddonProvider) Export(_ AddonExportConfig) error {
-	return NotSupportedError("addons export",
-		"addon export on Linux hosts is not yet implemented")
+// Export runs Export-Addon.sh, the native Linux counterpart of addons/Export.ps1: it writes the addons
+// as an OCI artifact K2s-<version>-addons-<names>.oci.tar into the output directory. Windows images
+// cannot be pulled on a Linux host and are skipped.
+func (p *linuxAddonProvider) Export(cfg AddonExportConfig) error {
+	args := []string{"--output-dir", cfg.OutputDir}
+	for _, name := range cfg.Names {
+		args = append(args, "--addon", name)
+	}
+	if cfg.OmitImages {
+		args = append(args, "--omit-images")
+	}
+	if cfg.OmitPackages {
+		args = append(args, "--omit-packages")
+	}
+
+	slog.Info("[Addon] Exporting addons", "directory", cfg.OutputDir, "names", cfg.Names, "omitImages", cfg.OmitImages, "omitPackages", cfg.OmitPackages)
+
+	return p.runAddonScript("Export-Addon.sh", "addons export", args, cfg.ShowOutput)
 }
 
-func (p *linuxAddonProvider) Import(_ AddonImportConfig) error {
-	return NotSupportedError("addons import",
-		"addon import on Linux hosts is not yet implemented")
+// Import runs Import-Addon.sh, the native Linux counterpart of addons/Import.ps1: it stages the addons
+// of an exported OCI artifact into the addons directory and loads their Linux images into the container
+// runtime of this host, or over SSH into the nodes selected with --node/--nodes. Addons are not
+// enabled; that is 'k2s addons enable'.
+func (p *linuxAddonProvider) Import(cfg AddonImportConfig) error {
+	args := []string{"--file", cfg.ArtifactFile, "--config-dir", p.setupConfigDir()}
+	for _, name := range cfg.Names {
+		args = append(args, "--addon", name)
+	}
+	for _, omit := range cfg.Omit {
+		args = append(args, "--omit", omit)
+	}
+	if cfg.Nodes != "" {
+		args = append(args, "--nodes", cfg.Nodes)
+	}
+	if cfg.SshPrivateKeyPath != "" {
+		args = append(args, "--ssh-key", cfg.SshPrivateKeyPath)
+	}
+
+	slog.Info("[Addon] Importing addons", "artifact", cfg.ArtifactFile, "names", cfg.Names, "omit", cfg.Omit, "nodes", cfg.Nodes)
+
+	return p.runAddonScript("Import-Addon.sh", "addons import --node/--nodes", args, cfg.ShowOutput)
+}
+
+// addonScriptExitNotSupported is the exit code with which an addon script rejects a request that the
+// Linux host cannot serve, e.g. importing images onto a Windows node.
+const addonScriptExitNotSupported = 3
+
+// runAddonScript runs an addon script of lib/scripts/linux/debian/host/addon. Its last error line is
+// the reason of a failure; the not-supported exit code becomes a NotSupportedError for the operation.
+func (p *linuxAddonProvider) runAddonScript(name, operation string, args []string, showOutput bool) error {
+	scriptOut := &scriptOutput{next: p.stdWriter}
+	script := filepath.Join(p.installDir, "lib", "scripts", "linux", "debian", "host", "addon", name)
+	err := bash.NewScript(script).WithArgs(args...).WithShowLogs(showOutput).WithStdWriter(scriptOut).Exec()
+	if err == nil {
+		return nil
+	}
+
+	reason := scriptOut.lastError
+	if reason == "" {
+		reason = err.Error()
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == addonScriptExitNotSupported {
+		return NotSupportedError(operation, reason)
+	}
+	return errors.New(reason)
+}
+
+// scriptOutput passes the output of a script on and keeps its last error line, which is the reason a
+// failing script reports.
+type scriptOutput struct {
+	next      output.StreamWriter
+	lastError string
+}
+
+func (o *scriptOutput) WriteStdOut(message string) {
+	if o.next != nil {
+		o.next.WriteStdOut(message)
+	}
+}
+
+func (o *scriptOutput) WriteStdErr(message string) {
+	if line := strings.TrimSpace(message); line != "" {
+		o.lastError = line
+	}
+	if o.next != nil {
+		o.next.WriteStdErr(message)
+	}
+}
+
+func (o *scriptOutput) Flush() {
+	if o.next != nil {
+		o.next.Flush()
+	}
+}
+
+func (p *linuxAddonProvider) setupConfigDir() string {
+	if p.configDir != "" {
+		return p.configDir
+	}
+	return host.K2sConfigDir()
 }
 
 func (p *linuxAddonProvider) RunCommand(cfg AddonRunCommandConfig) error {
@@ -1298,7 +1408,7 @@ func setHostEntry(hostname, ip string) {
 		return
 	}
 	newContent := updateHostsContent(string(content), hostname, ip)
-	if err := os.WriteFile("/etc/hosts", []byte(newContent), 0644); err != nil {
+	if err := os.WriteFile("/etc/hosts", []byte(newContent), 0o644); err != nil {
 		cmd := exec.Command("sudo", "sh", "-c", fmt.Sprintf("printf '%%s\n' %q > /etc/hosts", newContent))
 		_ = cmd.Run()
 	}
@@ -1310,7 +1420,7 @@ func removeHostEntry(hostname string) {
 		return
 	}
 	newContent := removeHostsContent(string(content), hostname)
-	if err := os.WriteFile("/etc/hosts", []byte(newContent), 0644); err != nil {
+	if err := os.WriteFile("/etc/hosts", []byte(newContent), 0o644); err != nil {
 		cmd := exec.Command("sudo", "sh", "-c", fmt.Sprintf("printf '%%s\n' %q > /etc/hosts", newContent))
 		_ = cmd.Run()
 	}

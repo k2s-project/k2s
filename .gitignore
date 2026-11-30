@@ -120,6 +120,7 @@ addons/hooks
 /bin/cloudinitisobuilder
 /bin/httpproxy
 /bin/yaml2json
+/bin/dnsproxy
 
 tmp/**/*
 
@@ -207,4 +208,8 @@ testResults.xml
 .github/instructions
 .github/prompts
 .github/skills
+
+build/bom/vcs-resolution-report.json
+build/bom/k2s-bom.json
+build/bom/k2s-bom.xml
 

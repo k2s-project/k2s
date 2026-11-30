@@ -20,7 +20,31 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/k2s-project/k2s/internal/core/config"
 )
+
+// zipSource places the files under root into the zip under the given top-level prefix.
+type zipSource struct {
+	prefix string
+	root   string
+}
+
+type fileSnapshot struct {
+	path              string
+	content           []byte
+	mode              os.FileMode
+	uid               int
+	gid               int
+	linkTarget        string
+	linkTargetPath    string
+	linkTargetContent []byte
+	linkTargetMode    os.FileMode
+	linkTargetUID     int
+	linkTargetGID     int
+	linkTargetExists  bool
+	exists            bool
+}
 
 // gpuDebPackages mirrors the list downloaded by Get-NvidiaGpuDebPackagesFromInternet
 // in common-setup.module.psm1 (the Windows/Hyper-V build path).
@@ -30,6 +54,25 @@ var gpuDebPackages = []string{
 	"nvidia-container-toolkit-base",
 	"nvidia-container-runtime",
 	"nvidia-container-toolkit",
+}
+
+// nodePackageTools maps the host commands the node package build runs to their Debian packages.
+var nodePackageTools = []struct{ command, debPackage string }{
+	{"apt-get", "apt"},
+	{"dpkg-deb", "dpkg"},
+	{"skopeo", "skopeo"},
+}
+
+var hostAptFiles = []string{
+	"/etc/apt/apt.conf.d/10sandbox-for-k2s",
+	"/etc/apt/apt.conf.d/90k2s-proxy",
+	"/etc/apt/apt.conf.d/95k2s-proxy",
+	"/etc/apt/sources.list.d/kubernetes.list",
+	"/etc/apt/sources.list.d/cri-o.list",
+	"/etc/apt/sources.list.d/nvidia-container-toolkit.list",
+	"/usr/share/keyrings/kubernetes-apt-keyring.gpg",
+	"/usr/share/keyrings/cri-o-apt-keyring.gpg",
+	"/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg",
 }
 
 func lockAPTConfiguration(path string) (*os.File, error) {
@@ -68,14 +111,6 @@ func validateRequiredDebPackages(dir string, required []string) error {
 		return fmt.Errorf("required packages are missing from %s: %s", dir, strings.Join(missing, ", "))
 	}
 	return nil
-}
-
-func runLogged(name string, args ...string) error {
-	fmt.Printf("[NodePkg] + %s %s\n", name, strings.Join(args, " "))
-	cmd := exec.Command(name, args...)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
 }
 
 func runLoggedWithEnv(ctx context.Context, env map[string]string, name string, args ...string) error {
@@ -192,6 +227,34 @@ func validateBuildHostOS(targetOS, osReleasePath string) error {
 	return nil
 }
 
+func requireNodePackageTools(lookPath func(string) (string, error)) error {
+	var missingCommands, missingPackages []string
+	for _, tool := range nodePackageTools {
+		if _, err := lookPath(tool.command); err != nil {
+			missingCommands = append(missingCommands, tool.command)
+			missingPackages = append(missingPackages, tool.debPackage)
+		}
+	}
+	if len(missingCommands) == 0 {
+		return nil
+	}
+	return fmt.Errorf("building a node package needs %s on this host; install it with 'sudo apt-get install %s'",
+		strings.Join(missingCommands, ", "), strings.Join(missingPackages, " "))
+}
+
+// defaultNodePackageProxy returns the K2s proxy, which forwards to the install proxy, like New-K2sNodePackage.ps1.
+// A build host without a K2s installation (e.g. an arm64 build host) downloads directly.
+func defaultNodePackageProxy(installDir, configDir string) (string, error) {
+	if _, err := config.ReadRuntimeConfig(configDir); err != nil {
+		return "", nil
+	}
+	kubeSwitch, err := config.ReadKubeSwitchConfig(installDir)
+	if err != nil {
+		return "", fmt.Errorf("could not determine the K2s proxy address: %w", err)
+	}
+	return "http://" + kubeSwitch.Address + ":8181", nil
+}
+
 func validateNodePackageProxy(proxy string) error {
 	if proxy == "" {
 		return nil
@@ -283,6 +346,11 @@ func downloadNvidiaGpuPackages(ctx context.Context, targetPath, proxy, aptConfig
 // at destZipPath. Callers are responsible for only exposing destZipPath to the rest of
 // the system once this returns successfully.
 func buildZip(ctx context.Context, destZipPath, srcRoot string) error {
+	return buildZipSources(ctx, destZipPath, zipSource{prefix: "packages", root: srcRoot})
+}
+
+// buildZipSources writes each source under its prefix into a new zip file at destZipPath.
+func buildZipSources(ctx context.Context, destZipPath string, sources ...zipSource) error {
 	zf, err := os.CreateTemp(filepath.Dir(destZipPath), "."+filepath.Base(destZipPath)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("could not create temporary output for %s: %w", destZipPath, err)
@@ -291,10 +359,12 @@ func buildZip(ctx context.Context, destZipPath, srcRoot string) error {
 	defer os.Remove(tmpZipPath)
 
 	zw := zip.NewWriter(zf)
-	if err := zipDir(ctx, zw, srcRoot, "packages"); err != nil {
-		zw.Close()
-		zf.Close()
-		return fmt.Errorf("could not zip packages: %w", err)
+	for _, source := range sources {
+		if err := zipDir(ctx, zw, source.root, source.prefix); err != nil {
+			zw.Close()
+			zf.Close()
+			return fmt.Errorf("could not zip %s: %w", source.prefix, err)
+		}
 	}
 	if err := zw.Close(); err != nil {
 		zf.Close()
@@ -345,34 +415,6 @@ func zipDir(ctx context.Context, zw *zip.Writer, srcRoot, destPrefix string) err
 		_, err = io.Copy(w, f)
 		return err
 	})
-}
-
-var hostAptFiles = []string{
-	"/etc/apt/apt.conf.d/10sandbox-for-k2s",
-	"/etc/apt/apt.conf.d/90k2s-proxy",
-	"/etc/apt/apt.conf.d/95k2s-proxy",
-	"/etc/apt/sources.list.d/kubernetes.list",
-	"/etc/apt/sources.list.d/cri-o.list",
-	"/etc/apt/sources.list.d/nvidia-container-toolkit.list",
-	"/usr/share/keyrings/kubernetes-apt-keyring.gpg",
-	"/usr/share/keyrings/cri-o-apt-keyring.gpg",
-	"/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg",
-}
-
-type fileSnapshot struct {
-	path              string
-	content           []byte
-	mode              os.FileMode
-	uid               int
-	gid               int
-	linkTarget        string
-	linkTargetPath    string
-	linkTargetContent []byte
-	linkTargetMode    os.FileMode
-	linkTargetUID     int
-	linkTargetGID     int
-	linkTargetExists  bool
-	exists            bool
 }
 
 func snapshotFiles(paths []string) ([]fileSnapshot, error) {
@@ -524,11 +566,9 @@ func fileOwner(info os.FileInfo) (uid, gid int, ok bool) {
 // Dependency resolution uses an isolated empty package database so installed build-host
 // packages cannot be omitted from the resulting offline package.
 //
-// Unlike the Windows-built package, this does not pre-stage container images as OCI
-// archives: 'k2s node add' with a package built here still needs network access to
-// pull Kubernetes/flannel/GPU images at join time. Only the .deb packages are bundled
-// for offline use. This is a deliberate, documented gap for the initial arm64 support
-// (see docs/op-manual/creating-offline-package.md), not an oversight.
+// The resulting zip has the same layout as the Windows-built package: packages/<os>/ with
+// the .deb files and images/ with the Kubernetes, flannel and (optionally) NVIDIA container
+// images as OCI archives, exported with skopeo (see node_package_images_linux.go).
 func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildErr error) {
 	targetDir := cfg.OutputDir
 	zipName := cfg.PackageName
@@ -543,6 +583,16 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 	osName := cfg.OS
 	arch := cfg.Architecture
 	includeGpu := cfg.IncludeGPU
+	if proxy == "" {
+		defaultProxy, err := defaultNodePackageProxy(p.installDir, p.configDir)
+		if err != nil {
+			return err
+		}
+		if defaultProxy != "" {
+			proxy = defaultProxy
+			fmt.Printf("[NodePkg] No proxy specified. Defaulting to K2s transparent proxy '%s'.\n", proxy)
+		}
+	}
 	if err := validateNodePackageProxy(proxy); err != nil {
 		return err
 	}
@@ -561,6 +611,9 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 	}
 
 	if err := validateBuildHostOS(osName, "/etc/os-release"); err != nil {
+		return err
+	}
+	if err := requireNodePackageTools(exec.LookPath); err != nil {
 		return err
 	}
 
@@ -689,6 +742,16 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 		return err
 	}
 
+	imagesDir := filepath.Join(stagingDir, "images")
+	kubeadmDebs, err := filepath.Glob(filepath.Join(k8sPkgDir, "kubeadm_*.deb"))
+	if err != nil || len(kubeadmDebs) == 0 {
+		return fmt.Errorf("kubeadm package not found in %s", k8sPkgDir)
+	}
+	fmt.Println("[NodePkg] === Exporting container images ===")
+	if err := exportNodePackageImages(buildCtx, imagesDir, kubeadmDebs[0], k8sVersion, arch, installDir, proxy, includeGpu); err != nil {
+		return fmt.Errorf("container image export failed: %w", err)
+	}
+
 	fmt.Println("[NodePkg] === Creating output zip ===")
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return fmt.Errorf("could not create target directory: %w", err)
@@ -697,7 +760,10 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 	// written: a partial zip left at zipTarget after a failed/interrupted run would
 	// otherwise be mistaken for a finished package by the "already exists" check above
 	// on the next invocation.
-	if err := buildZip(buildCtx, zipTarget, filepath.Join(stagingDir, "packages")); err != nil {
+	if err := buildZipSources(buildCtx, zipTarget,
+		zipSource{prefix: "packages", root: filepath.Join(stagingDir, "packages")},
+		zipSource{prefix: "images", root: imagesDir},
+	); err != nil {
 		return err
 	}
 

@@ -34,19 +34,23 @@ k2s install [flags]
 
 | Flag | Short | Description |
 |------|-------|-------------|
-| `--master-cpus` | | Number of CPUs allocated to master VM |
-| `--master-memory` | | RAM for master VM (minimum 2 GB) |
-| `--master-memory-min` | | Minimum RAM for dynamic memory (enables dynamic memory) |
-| `--master-memory-max` | | Maximum RAM for dynamic memory (enables dynamic memory) |
-| `--master-disk` | | Disk size for master VM (minimum 10 GB) |
+| `--master-cpus` | | Number of CPUs allocated to master VM (Windows host) |
+| `--master-memory` | | RAM for master VM (minimum 2 GB) (Windows host) |
+| `--master-memory-min` | | Minimum RAM for dynamic memory (enables dynamic memory) (Windows host) |
+| `--master-memory-max` | | Maximum RAM for dynamic memory (enables dynamic memory) (Windows host) |
+| `--master-disk` | | Disk size for master VM (minimum 10 GB) (Windows host) |
+| `--worker-cpus` | | Number of CPUs allocated to the managed Windows worker VM (Linux host) |
+| `--worker-memory` | | RAM for the managed Windows worker VM (minimum 2 GB, format `<number>GB`) (Linux host) |
+| `--worker-disk` | | Disk size for the managed Windows worker VM (minimum 20 GB, format `<number>GB`) (Linux host) |
+| `--windows-qcow2-path` | | Path to a prepared Windows QCOW2 image for the managed Windows worker VM (Linux host) |
 | `--proxy` | `-p` | HTTP proxy |
 | `--no-proxy` | | No-proxy hosts/domains (comma-separated) |
 | `--config` | `-c` | Path to config file |
-| `--wsl` | | Use WSL 2 for hosting the KubeMaster |
+| `--wsl` | | Use WSL 2 for hosting the KubeMaster (Windows host) |
 | `--linux-only` | | No Windows worker node |
 | `--force-online-installation` | `-f` | Force online installation |
 | `--delete-files-for-offline-installation` | `-d` | Delete offline-only files after online install |
-| `--k8s-bins` | | Path to locally built Kubernetes binaries |
+| `--k8s-bins` | | Path to locally built Kubernetes binaries (Windows host) |
 | `--skip-start` | | Do not start the cluster after installation |
 | `--append-log` | | Append to existing log file |
 | `--additional-hooks-dir` | | Directory with additional hook scripts |
@@ -94,7 +98,7 @@ Installs a minimal *buildonly* setup (Linux VM without Windows worker node, inte
 k2s install buildonly [flags]
 ```
 
-Accepts the same VM-resource, proxy, and config flags as `install`.
+Accepts the flags `--master-cpus`, `--master-memory`, `--master-memory-min`, `--master-memory-max`, `--master-disk`, `--proxy`, `--no-proxy`, `--config`, `--wsl`, `--force-online-installation`, `--delete-files-for-offline-installation` and `--append-log` (same meaning as for `install`).
 
 ---
 
@@ -143,6 +147,7 @@ k2s stop [flags]
 |------|-------|-------------|
 | `--cache-vswitch` | | Cache vswitches for cluster connectivity |
 | `--node` | | Stop only the specified additional node |
+| `--no-wait` | | Skip waiting for the node readiness transition (skips the ~50 second wait for `NotReady` state) |
 | `--additional-hooks-dir` | | Directory with additional hook scripts |
 
 ---
@@ -175,6 +180,8 @@ k2s version
 
 Manage container images on the cluster nodes.
 
+The subcommands `pull`, `push`, `tag`, `export`, `import`, `rm`, `clean`, `registry add`, `registry rm` and `registry ls` additionally accept `--node` (node name, e.g. `worker-1`) and `--nodes` (comma-separated node names) to target specific nodes.
+
 ### image ls
 
 List images on all nodes.
@@ -186,6 +193,8 @@ k2s image ls [flags]
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--include-k8s-images` | `-A` | Include Kubernetes system images |
+| `--node` | | Node name to list images from (e.g. `worker-1`) |
+| `--nodes` | | Comma-separated node names to list images from |
 | `--output` | `-o` | Output format: `json` |
 
 ### image build
@@ -258,7 +267,7 @@ k2s image export [flags]
 
 | Flag | Short | Description |
 |------|-------|-------------|
-| `--id` | | Image ID |
+| `--id` | `-i` | Image ID |
 | `--name` | `-n` | Image name including tag |
 | `--tar` | `-t` | Output tar file path |
 | `--docker-archive` | | Export as docker-archive (default: oci-archive) |
@@ -301,10 +310,10 @@ k2s image rm [flags]
 
 | Flag | Short | Description |
 |------|-------|-------------|
-| `--id` | | Image ID |
-| `--name` | | Image name |
+| `--id` | `-i` | Image ID |
+| `--name` | `-n` | Image name |
 | `--from-registry` | | Remove from local registry |
-| `--force` | | Force removal (removes containers using the image first) |
+| `--force` | `-f` | Force removal (removes containers using the image first) |
 
 ### image clean
 
@@ -414,12 +423,12 @@ Enable or disable a specific addon. The subcommands and their flags are defined 
 
 ```console
 k2s addons enable <addon> [flags]
-k2s addons disable <addon>
+k2s addons disable <addon> [flags]
 ```
 
 !!! example
     ```console
-    k2s addons enable ingress
+    k2s addons enable ingress nginx
     k2s addons enable registry
     k2s addons disable dashboard
     ```
@@ -440,6 +449,16 @@ k2s addons status <addon> [flags]
 
 Export an addon and its container images as an OCI artifact.
 
+Exports of addons with several implementations (e.g. `storage`, `ingress`,
+`rollout`) include the files at the addon root (such as `README.md`, companion
+license files and shared modules like `storage-validation.module.psm1`, but not
+`addon.manifest.yaml`) in a `shared-scripts` layer, independently of image and
+package omission options. Single-implementation addons do not produce this
+layer. Import restores these shared files to the addon root without replacing
+implementation-specific READMEs.
+
+importer when importing archives containing this layer.
+
 ```console
 k2s addons export <addon> [flags]
 ```
@@ -447,6 +466,14 @@ k2s addons export <addon> [flags]
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--directory` | `-d` | Target directory for the exported artifact |
+| `--omit-images` | | Omit container images from export |
+| `--omit-packages` | | Omit packages (debian, linux, windows) from export |
+
+!!! note "Linux host (experimental)"
+    On a Linux host the export is done by the Bash script `lib/scripts/linux/debian/host/addon/Export-Addon.sh`; no PowerShell is involved. It writes the same OCI layout, layers, annotations and file name (`K2s-<version>-addons-<names>.oci.tar`) as on Windows, so the artifact can be imported on Windows and Linux hosts. Linux images are pulled with `buildah` and exported in the same `oci-archive` format. Windows images (`#windows_image` and `offline_usage.windows`) cannot be pulled on a Linux host and are skipped; the export reports how many were skipped. Offline packages are downloaded like on Windows, but on the host itself: the `repos` commands of the addon manifest run on the host and may add apt sources, Debian packages are downloaded with `apt-get --download-only` (and kept in `~/.<addon>` for later exports), and Linux `curl` packages are downloaded through the K2s HTTP proxy (`<kubeSwitch>:8181`); Windows packages are skipped, they are only used on Windows hosts. Use `--omit-packages` to leave the host unchanged. So that an artifact never lacks content it needs offline, the export fails when a requested addon implementation does not exist, a Helm chart cannot be rendered, or a Debian package cannot be downloaded. The export needs `tar`, `sha256sum`, `jq` and [yq](https://github.com/mikefarah/yq){target="_blank"}, plus `buildah` unless `--omit-images` is given and `helm` for Helm-based addons.
+
+!!! note "Linux-only installation on a Windows host"
+    A Linux-only installation has no Windows node, so `Export.ps1` skips the Windows images and the Windows `curl` packages (and reports how many) while exporting everything else as usual; image listing and export there only query the Linux control plane. Import skips the Windows images there as well.
 
 ### addons import
 
@@ -459,10 +486,19 @@ k2s addons import <addon> [flags]
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--file` | `-f` | Path to the OCI artifact tar file |
-| `--node` | | Target node name for addon image import (e.g. `worker-1`); defaults to control-plane and local Windows host when omitted |
+| `--node` | | Target node name for addon image import (e.g. `worker-1`); defaults to the nodes described below |
 | `--nodes` | | Target node names (comma-separated) for addon image import (e.g. `worker-1,worker-2`) |
+| `--omit` | | Skip the images of an omitted addon functionality, e.g. `omitCertMgr` or `ingress/nginx:omitCertMgr`. Repeatable |
 
-By default the addon images are imported onto the control-plane node and the local Windows host. Use `--node` to import them onto a specific worker node, control-plane, or local Windows host, or `--nodes` to import them onto multiple nodes. When both `--node` and `--nodes` are provided, `--nodes` takes precedence. Target nodes must exist and be in the `Ready` state; otherwise the command fails without importing anything.
+Addon import supports Windows-hosted mixed clusters, Windows-hosted `--linux-only` installations, and native Linux installations (experimental). Default image targets depend on the setup:
+
+| Setup | Default image targets |
+|-------|-----------------------|
+| Windows host with Linux and Windows nodes | Linux images on the control-plane; Windows images on the local Windows worker |
+| Windows host installed with `--linux-only` | Linux images on the control-plane; Windows images are skipped |
+| Native Linux host | Linux images on the local host; Windows images are skipped |
+
+Use `--node` to import images onto a specific worker node, control-plane, or local Windows worker, or `--nodes` to import them onto multiple nodes. Only select nodes present in your installation; native Linux import supports Linux targets only. When both `--node` and `--nodes` are provided, `--nodes` takes precedence. Target nodes must exist and be in the `Ready` state; otherwise the command fails without importing anything.
 
 ```console
 # Import an addon and distribute its images to a specific worker node
@@ -471,6 +507,13 @@ k2s addons import registry -f C:\tmp\addons.oci.tar --node worker-1
 # Import an addon and distribute its images to multiple worker nodes
 k2s addons import registry -f C:\tmp\addons.oci.tar --nodes worker-1,worker-2
 ```
+
+!!! note "Linux host"
+    On a Linux host the import is done by the Bash script `lib/scripts/linux/debian/host/addon/Import-Addon.sh`; no PowerShell is involved. It needs `tar`, `sha256sum`, `jq` and [yq](https://github.com/mikefarah/yq){target="_blank"}, which the K2s Linux host installation already provides. The addon files are staged into the `addons` directory and the Linux images are imported into the container runtime of the host. `--omit` works as described above. Without `--node`/`--nodes` the images go to the local host only. With `--node`/`--nodes` they go exactly to the selected nodes: the local host node (its node name or `linux`) is imported directly, and an additional Linux worker is reached over SSH (archive copy to disk-backed `/var/tmp`, `sudo buildah pull`, cleanup). A worker must be listed in the cluster descriptor (`cluster.json`) with IP address and user, and must be `Ready`. Explicit local targets are checked for readiness using the actual local node name. Windows nodes are rejected, and the Windows images of the artifact are not imported. The offline packages are put in place like on Windows, so that the addons can be enabled offline: the Debian packages replace `~/.<addon>`, a Linux package with an absolute destination is copied there on the host, and one with a relative destination goes to `~/.<addon>/<destination>`; when the last selected node is an additional Linux worker, the Debian packages and relatively placed Linux packages go to that worker instead. Windows packages are skipped. All explicitly selected nodes are checked before anything is imported. Remote temporary archives are removed after successful imports and failed uploads/imports; cleanup failures are reported alongside the original error.
+
+    ```console
+    k2s addons import registry -f /tmp/addons.oci.tar
+    ```
 
 ### addons backup
 
@@ -520,6 +563,8 @@ k2s system upgrade [flags]
 | `--backup-dir` | `-b` | Backup directory |
 | `--force` | `-f` | Force upgrade even if versions are not consecutive |
 | `--additional-hooks-dir` | | Directory with additional hook scripts |
+| `--node` | `-n` | Name of the worker node to upgrade (requires `--path`) |
+| `--path` | | Path to a node package zip for an offline node upgrade (requires `--node`) |
 
 ### system package
 
@@ -534,7 +579,7 @@ k2s system package [flags]
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--target-dir` | `-d` | **Required.** Target directory |
-| `--name` | `-n` | **Required.** Package zip file name |
+| `--name` | `-n` | **Required.** Package zip file name; must end with `.zip` |
 | `--for-offline-installation` | | Create offline package |
 | `--delta-package` | | Create a delta package |
 | `--package-version-from` | | Base full-package zip (required with `--delta-package`) |
@@ -565,7 +610,7 @@ Example for node package with GPU support:
 k2s system package --node-package --os debian13 --include-gpu --target-dir "C:\out" --name "debian13-gpu.zip"
 ```
 
-Example for an arm64 node package, run on a Linux arm64 host:
+Example for an arm64 node package, run on a Linux arm64 host (prerequisites: [Node Package on a Linux Host](../op-manual/creating-offline-package.md#node-package-on-a-linux-host)):
 
 ```console
 sudo k2s system package --node-package --os debian13 --arch arm64 --target-dir /tmp/out --name debian13-node-arm64.zip
@@ -625,6 +670,8 @@ k2s system dump [flags]
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--skip-open` | `-S` | Do not open the dump folder afterwards |
+| `--node` | | Additional node name to collect diagnostics for (e.g. `worker-1`) |
+| `--nodes` | | Comma-separated additional node names to collect diagnostics for |
 
 ### system check
 
@@ -649,6 +696,33 @@ k2s system certificate renew [flags]
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--force` | `-f` | Force renewal |
+
+### system certificate autorotation
+
+Manage kubelet certificate auto-rotation (control-plane node only). The flags are mutually exclusive.
+
+```console
+k2s system certificate autorotation [flags]
+```
+
+| Flag | Short | Description |
+|------|-------|-------------|
+| `--enable` | `-e` | Enable kubelet certificate auto-rotation |
+| `--disable` | `-d` | Disable kubelet certificate auto-rotation |
+| `--status` | `-s` | Show the current auto-rotation status |
+
+### system compact
+
+Compact the VHDX disk of the control-plane node to reclaim unused space. If the cluster was running before compaction, it restarts afterwards unless `--no-restart` is given; a cluster that was already stopped remains stopped. Supported for the standard and Linux-only setups; not supported for WSL-based and build-only setups. See [Compacting VHDX Storage](../op-manual/compacting-vhdx-storage.md).
+
+```console
+k2s system compact [flags]
+```
+
+| Flag | Short | Description |
+|------|-------|-------------|
+| `--no-restart` | | Keep the cluster stopped after compaction |
+| `--yes` | `-y` | Skip confirmation prompts |
 
 ### system proxy
 
@@ -720,7 +794,7 @@ Currently, `node` commands document and support additional Linux worker nodes on
 
 ### node add
 
-Add a node to the cluster. Currently, this is documented for Linux worker nodes.
+Add a Linux worker node to the cluster over SSH. The node's OS and CPU architecture are detected automatically; an unsupported OS or architecture prints a warning and no node is added. The lowercased hostname of the node becomes its Kubernetes node name.
 
 ```console
 k2s node add [flags]
@@ -730,11 +804,12 @@ k2s node add [flags]
 |------|-------|-------------|
 | `--ip-addr` | `-i` | **Required.** IP address of the node |
 | `--username` | `-u` | **Required.** SSH username |
-| `--name` | `-m` | Hostname of the node |
-| `--role` | `-r` | Node role (default `worker`) |
+| `--role` | `-r` | Node role (default `worker`). Only `worker` is supported at the moment; any other value prints a warning and no node is added |
 | `--node-package` | `-p` | Path to a node package ZIP for offline installation |
 
 Use `--node-package` together with a node package created through `k2s system package --node-package --os ...` on an installed *K2s* cluster when adding a Linux worker node without internet access.
+
+The public *K2s* SSH key (`sshKey` section and `configDir.ssh` of `cfg/config.json`, e.g. `%USERPROFILE%\.ssh\k2s\id_rsa.pub` on *Windows* or `~/.ssh/k2s/id_ed25519.pub` on a *Linux* host) must already be authorized on the node (`~/.ssh/authorized_keys` of the SSH user); `k2s node add` does not install it. See [Extending a K2s Cluster](../op-manual/extending-k2s-cluster.md).
 
 ### node remove
 
@@ -849,8 +924,8 @@ k2s node copy [flags]
 | `--source` | `-s` | **Required.** Source path |
 | `--target` | `-t` | **Required.** Target path |
 | `--reverse` | `-r` | Copy from node to host |
-| `--port` | `-p` | SSH port |
-| `--timeout` | | Connection timeout |
+| `--port` | `-p` | SSH port (default `22`) |
+| `--timeout` | | Connection timeout (default `30s`) |
 
 ### node exec
 
@@ -865,8 +940,8 @@ k2s node exec [flags]
 | `--ip-addr` | `-i` | **Required.** Node IP address |
 | `--username` | `-u` | **Required.** SSH username |
 | `--command` | `-c` | **Required.** Command to execute |
-| `--port` | `-p` | SSH port |
-| `--timeout` | | Connection timeout |
+| `--port` | `-p` | SSH port (default `22`) |
+| `--timeout` | | Connection timeout (default `30s`) |
 | `--raw` | `-r` | Print only remote output |
 
 ### node connect
@@ -881,5 +956,5 @@ k2s node connect [flags]
 |------|-------|-------------|
 | `--ip-addr` | `-i` | **Required.** Node IP address |
 | `--username` | `-u` | **Required.** SSH username |
-| `--port` | `-p` | SSH port |
-| `--timeout` | | Connection timeout |
+| `--port` | `-p` | SSH port (default `22`) |
+| `--timeout` | | Connection timeout (default `30s`) |

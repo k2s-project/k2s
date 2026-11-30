@@ -1,11 +1,52 @@
 # SPDX-FileCopyrightText: © 2026 The K2s Authors
 # SPDX-License-Identifier: Apache-2.0
 
-name: CI - Windows Cluster
+name: CI - E2E Windows Cluster
 
 # Never run untrusted pull-request code on an elevated self-hosted runner.
 on:
   workflow_dispatch:
+    inputs:
+      addon:
+        description: 'Addon whose full test set (all acceptance suites in its folder) runs after the core suite. "none" runs the core suite only.'
+        type: choice
+        required: true
+        default: 'none'
+        options:
+          - none
+          - autoscaling
+          - dashboard
+          - dicom
+          - ingress/nginx-gw
+          - ingress/traefik
+          - logging
+          - metrics
+          - monitoring
+          - registry
+          - rollout/argocd
+          - security
+          - storage/ceph
+          - storage/smb
+          - viewer
+          - windows-exporter
+  # Called by ci-e2e-nightly.yml.
+  workflow_call:
+    inputs:
+      addon:
+        description: 'Addon whose full test set runs after the core suite. "none" runs the core suite only.'
+        type: string
+        required: false
+        default: 'none'
+      run:
+        description: 'Nightly repetition number used to distinguish artifacts.'
+        type: number
+        required: false
+        default: 1
+      timeout_minutes:
+        description: 'Job timeout. The nightly caps it so that a hung run cannot block the repetitions that follow.'
+        type: number
+        required: false
+        default: 540
 
 permissions:
   contents: read
@@ -18,8 +59,10 @@ jobs:
   install-and-test:
     name: Install and test Hyper-V cluster
     runs-on: [self-hosted, k2s-win11-runner]
-    environment: k2s-windows-e2e
-    timeout-minutes: 240
+    environment: >-
+      ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
+      'k2s-windows-e2e-nightly' || 'k2s-windows-e2e' }}
+    timeout-minutes: ${{ inputs.timeout_minutes || 540 }}
     defaults:
       run:
         shell: powershell
@@ -130,6 +173,27 @@ jobs:
               --output-dir="$env:RUNNER_TEMP\k2s-test-results" .\test\e2e\cluster\core
           if ($LASTEXITCODE -ne 0) { throw "Core acceptance suite failed with exit $LASTEXITCODE" }
 
+      - name: Run addon acceptance suite
+        if: ${{ inputs.addon != 'none' }}
+        timeout-minutes: 240
+        env:
+          ADDON_TEST_PATH: ${{ inputs.addon }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location 'C:\k2s'
+          . .\.github\scripts\windows-cluster-proxy.ps1
+          Initialize-K2sCiProxy -ConfigPath '.\cfg\config.json'
+          $addonDir = Join-Path '.\test\e2e\addons' ($env:ADDON_TEST_PATH -replace '/', '\')
+          if (-not (Test-Path $addonDir)) { throw "Addon test directory $addonDir does not exist." }
+          $junitName = 'addon-' + ($env:ADDON_TEST_PATH -replace '[/\\]', '-') + '.xml'
+          # Addon suites start with all addons disabled (framework.EnsureAddonsAreDisabled); the core suite leaves none enabled.
+          # -r runs every suite under the addon folder (enable/disable, security, backup/restore, export/import, ...)
+          # one after another. --keep-going continues after a failing suite so all results are collected.
+          & go run github.com/onsi/ginkgo/v2/ginkgo -r -v --procs=1 --keep-going --fail-on-empty --timeout=60m `
+              --label-filter='addon && acceptance' --junit-report=$junitName `
+              --output-dir="$env:RUNNER_TEMP\k2s-test-results" $addonDir
+          if ($LASTEXITCODE -ne 0) { throw "Addon acceptance suite '$env:ADDON_TEST_PATH' failed with exit $LASTEXITCODE" }
+
       - name: Collect failure diagnostics
         if: ${{ failure() && steps.install.outcome != 'skipped' && steps.preflight.outcome == 'success' }}
         continue-on-error: true
@@ -159,7 +223,7 @@ jobs:
         uses: actions/upload-artifact@v4
         timeout-minutes: 5
         with:
-          name: windows-cluster-${{ github.run_id }}-${{ github.run_attempt }}-test-results
+          name: windows-cluster-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.run || 1 }}-test-results
           path: ${{ runner.temp }}/k2s-test-results/
           if-no-files-found: warn
           retention-days: 7
@@ -169,7 +233,7 @@ jobs:
         uses: actions/upload-artifact@v4
         timeout-minutes: 5
         with:
-          name: windows-cluster-${{ github.run_id }}-${{ github.run_attempt }}-k2s-log
+          name: windows-cluster-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.run || 1 }}-k2s-log
           path: C:/var/log/k2s.log
           if-no-files-found: warn
           retention-days: 7

@@ -578,30 +578,45 @@ Function Copy-KubernetesImagesFromControlPlaneToRemoteComputer {
         [ValidateScript({ Get-IsValidIPv4Address($_) })]
         [string] $IpAddress = $(throw 'Argument missing: IpAddress'),
         [string] $Architecture = 'amd64',
-        [string] $ControlPlaneArchitecture = 'amd64'
+        [string] $ControlPlaneArchitecture = 'amd64',
+        [switch] $UseNodePackageArtifacts = $false
     )
+
+    $executeRemoteCommandOnRemoteComputer = {
+        param(
+            $command = $(throw 'Argument missing: Command'),
+            [switch]$IgnoreErrors = $false, [string]$RepairCmd = $null, [uint16]$Retries = 0
+        )
+        (Invoke-CmdOnVmViaSSHKey -CmdToExecute $command -UserName $UserName -IpAddress $IpAddress -Retries $Retries -RepairCmd $RepairCmd -IgnoreErrors:$IgnoreErrors).Output | Write-Log
+    }
+
+    $imagesPath = Get-DirectoryOfKubenodeImagesOnWindowsHost -Architecture $Architecture
+    if ($UseNodePackageArtifacts) {
+        $imageArchives = @(Get-ChildItem -LiteralPath $imagesPath -Filter '*.tar' -File -ErrorAction SilentlyContinue)
+        if ($imageArchives.Count -eq 0) {
+            throw "[NodeAdd] Explicit node package contains no usable images for architecture '$Architecture' in '$imagesPath'."
+        }
+
+        Write-Log "[NodeAdd] Importing bundled container images for architecture '$Architecture' from '$imagesPath'"
+        foreach ($imageArchive in $imageArchives) {
+            Copy-ToRemoteComputerViaSshKey -Source $imageArchive.FullName -Target '/tmp/import.tar' -UserName $UserName -IpAddress $IpAddress
+            &$executeRemoteCommandOnRemoteComputer 'sudo buildah pull oci-archive:/tmp/import.tar 2>&1'
+            &$executeRemoteCommandOnRemoteComputer 'cd /tmp && sudo rm -rf import.tar'
+        }
+        return
+    }
 
     if ($Architecture -ne $ControlPlaneArchitecture) {
         $remoteUser = "$UserName@$IpAddress"
         Write-Log "[NodeAdd] Worker architecture '$Architecture' differs from control-plane architecture '$ControlPlaneArchitecture'; pulling compatible Kubernetes and flannel images on the worker."
         $kubernetesImageResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo kubeadm config images pull --cri-socket unix:///run/crio/crio.sock --kubernetes-version $kubernetesVersion" -UserName $UserName -IpAddress $IpAddress
         Assert-ProvisioningCommandResult -Result $kubernetesImageResult -RemoteUser $remoteUser
-        foreach ($image in @('docker.io/flannel/flannel-cni-plugin:v1.9.1-flannel3', 'docker.io/flannel/flannel:v0.28.10')) {
+        foreach ($image in @('docker.io/flannel/flannel-cni-plugin:v1.10.0-flannel1', 'docker.io/flannel/flannel:v0.28.11')) {
             $flannelImageResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo crictl --runtime-endpoint unix:///run/crio/crio.sock pull $image" -UserName $UserName -IpAddress $IpAddress
             Assert-ProvisioningCommandResult -Result $flannelImageResult -RemoteUser $remoteUser
         }
         return
     }
-
-    $executeRemoteCommandOnRemoteComputer = { 
-        param(
-            $command = $(throw 'Argument missing: Command'), 
-            [switch]$IgnoreErrors = $false, [string]$RepairCmd = $null, [uint16]$Retries = 0
-        )
-        (Invoke-CmdOnVmViaSSHKey -CmdToExecute $command -UserName $UserName -IpAddress $IpAddress -Retries $Retries -RepairCmd $RepairCmd -IgnoreErrors:$IgnoreErrors).Output | Write-Log
-    }
-
-    $imagesPath = $directoryOfKubenodeImagesOnWindowsHost
 
     Write-Log 'Copy container images from the control plane node to the Windows host' 
     Copy-KubernetesImagesFromControlPlaneNodeToWindowsHost -TargetPath $imagesPath
@@ -796,7 +811,7 @@ function Set-CrioOfflineImageRetention {
     }
 }
 
-# Returns the image reference with the highest version tag per repository, e.g. kube-apiserver:v1.37.2 over v1.36.4.
+# Returns the image reference with the highest version tag per repository, e.g. kube-apiserver:v1.37.3 over v1.36.4.
 function Select-NewestImageRefs {
     param (
         [string[]] $ImageRefs
@@ -1035,8 +1050,8 @@ function Get-FlannelImages {
 
     Write-Log 'Get images used by flannel'
 
-    &$executeRemoteCommand 'sudo crictl pull docker.io/flannel/flannel-cni-plugin:v1.9.1-flannel3'
-    &$executeRemoteCommand 'sudo crictl pull docker.io/flannel/flannel:v0.28.10'
+    &$executeRemoteCommand 'sudo crictl pull docker.io/flannel/flannel-cni-plugin:v1.10.0-flannel1'
+    &$executeRemoteCommand 'sudo crictl pull docker.io/flannel/flannel:v0.28.11'
 }
 
 <#
@@ -2570,7 +2585,11 @@ function Get-BaseDirectoryOfKubenodeDebPackagesOnWindowsHost {
 }
 
 function Get-DirectoryOfKubenodeImagesOnWindowsHost {
-    return $directoryOfKubenodeImagesOnWindowsHost
+    param([string] $Architecture = '')
+    if ([string]::IsNullOrWhiteSpace($Architecture)) {
+        return $directoryOfKubenodeImagesOnWindowsHost
+    }
+    return Join-Path $directoryOfKubenodeImagesOnWindowsHost $Architecture
 }
 
 function Get-DirectoryOfLinuxNodeArtifactsOnWindowsHost {

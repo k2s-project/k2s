@@ -74,9 +74,9 @@
       "type": "application"
     },
     {
-      "group": "https://dl.k8s.io/v1.37.2/bin/windows/amd64/kubelet.exe",
+      "group": "https://dl.k8s.io/v1.37.3/bin/windows/amd64/kubelet.exe",
       "name": "kubelet",
-      "version": "v1.37.2",
+      "version": "v1.37.3",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -93,13 +93,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/kubernetes/kubelet@v1.37.2",
+      "purl": "pkg:github/kubernetes/kubelet@v1.37.3",
       "type": "application"
     },
     {
-      "group": "https://dl.k8s.io/v1.37.2/bin/windows/amd64/kubeadm.exe",
+      "group": "https://dl.k8s.io/v1.37.3/bin/windows/amd64/kubeadm.exe",
       "name": "kubeadm",
-      "version": "v1.37.2",
+      "version": "v1.37.3",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -116,13 +116,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/kubernetes/kubeadm@v1.37.2",
+      "purl": "pkg:github/kubernetes/kubeadm@v1.37.3",
       "type": "application"
     },
     {
-      "group": "https://dl.k8s.io/v1.37.2/bin/windows/amd64/kube-proxy.exe",
+      "group": "https://dl.k8s.io/v1.37.3/bin/windows/amd64/kube-proxy.exe",
       "name": "kube-proxy",
-      "version": "v1.37.2",
+      "version": "v1.37.3",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -139,13 +139,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/kubernetes/kube-proxy@v1.37.2",
+      "purl": "pkg:github/kubernetes/kube-proxy@v1.37.3",
       "type": "application"
     },
     {
-      "group": "https://dl.k8s.io/v1.37.2/bin/windows/amd64/kubectl.exe",
+      "group": "https://dl.k8s.io/v1.37.3/bin/windows/amd64/kubectl.exe",
       "name": "kubectl",
-      "version": "v1.37.2",
+      "version": "v1.37.3",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -162,7 +162,7 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/kubernetes/kubectl@v1.37.2",
+      "purl": "pkg:github/kubernetes/kubectl@v1.37.3",
       "type": "application"
     },
     {
@@ -258,9 +258,9 @@
       "type": "application"
     },
     {
-      "group": "https://download.docker.com/win/static/stable/x86_64/docker-29.9.3.zip",
+      "group": "https://download.docker.com/win/static/stable/x86_64/docker-29.10.1.zip",
       "name": "dockerd",
-      "version": "v29.9.3",
+      "version": "v29.10.1",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -277,13 +277,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/moby/moby@29.9.3",
+      "purl": "pkg:github/moby/moby@29.10.1",
       "type": "application"
     },
     {
-      "group": "https://download.docker.com/win/static/stable/x86_64/docker-29.9.3.zip",
+      "group": "https://download.docker.com/win/static/stable/x86_64/docker-29.10.1.zip",
       "name": "docker",
-      "version": "v29.9.3",
+      "version": "v29.10.1",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -300,13 +300,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/moby/moby@29.9.3",
+      "purl": "pkg:github/moby/moby@29.10.1",
       "type": "application"
     },
     {
-      "group": "https://download.docker.com/win/static/stable/x86_64/docker-29.9.3.zip",
+      "group": "https://download.docker.com/win/static/stable/x86_64/docker-29.10.1.zip",
       "name": "docker-proxy",
-      "version": "v29.9.3",
+      "version": "v29.10.1",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -323,13 +323,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/moby/moby@29.9.3",
+      "purl": "pkg:github/moby/moby@29.10.1",
       "type": "application"
     },
     {
-      "group": "https://github.com/flannel-io/flannel/releases/download/v0.28.10/flanneld.exe",
+      "group": "https://github.com/flannel-io/flannel/releases/download/v0.28.11/flanneld.exe",
       "name": "flanneld",
-      "version": "v0.28.10",
+      "version": "v0.28.11",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -346,13 +346,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/flannel-io/flannel@v0.28.10",
+      "purl": "pkg:github/flannel-io/flannel@v0.28.11",
       "type": "application"
     },
     {
-      "group": "https://github.com/flannel-io/cni-plugin/releases/download/v1.9.1-flannel3/flannel-amd64.exe",
+      "group": "https://github.com/flannel-io/cni-plugin/releases/download/v1.10.0-flannel1/flannel-amd64.exe",
       "name": "flannel",
-      "version": "v1.9.1-flannel3",
+      "version": "v1.10.0-flannel1",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -369,13 +369,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/flannel-io/cni-plugin@v1.9.1-flannel3",
+      "purl": "pkg:github/flannel-io/cni-plugin@v1.10.0-flannel1",
       "type": "application"
     },
     {
-      "group": "https://github.com/containernetworking/plugins/releases/download/v1.9.1/cni-plugins-windows-amd64-v1.9.1.tgz",
+      "group": "https://github.com/containernetworking/plugins/releases/download/v1.10.0/cni-plugins-windows-amd64-v1.10.0.tgz",
       "name": "host-local",
-      "version": "v1.9.1",
+      "version": "v1.10.0",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -392,13 +392,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/containernetworking/plugins@v1.9.1",
+      "purl": "pkg:github/containernetworking/plugins@v1.10.0",
       "type": "application"
     },
     {
-      "group": "https://github.com/containernetworking/plugins/releases/download/v1.9.1/cni-plugins-windows-amd64-v1.9.1.tgz",
+      "group": "https://github.com/containernetworking/plugins/releases/download/v1.10.0/cni-plugins-windows-amd64-v1.10.0.tgz",
       "name": "win-bridge",
-      "version": "v1.9.1",
+      "version": "v1.10.0",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -415,13 +415,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/containernetworking/plugins@v1.9.1",
+      "purl": "pkg:github/containernetworking/plugins@v1.10.0",
       "type": "application"
     },
     {
-      "group": "https://github.com/containernetworking/plugins/releases/download/v1.9.1/cni-plugins-windows-amd64-v1.9.1.tgz",
+      "group": "https://github.com/containernetworking/plugins/releases/download/v1.10.0/cni-plugins-windows-amd64-v1.10.0.tgz",
       "name": "win-overlay",
-      "version": "v1.9.1",
+      "version": "v1.10.0",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -438,7 +438,7 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/containernetworking/plugins@v1.9.1",
+      "purl": "pkg:github/containernetworking/plugins@v1.10.0",
       "type": "application"
     },
     {
@@ -649,16 +649,16 @@
       "type": "application"
     },
     {
-      "group": "https://github.com/oras-project/oras/releases/download/v1.3.6/oras_1.3.6_windows_amd64.zip",
+      "group": "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_windows_amd64.zip",
       "name": "oras",
-      "version": "v1.3.6",
+      "version": "v1.4.0",
       "description": "",
       "scope": "required",
       "licenses": [
         {
           "license": {
             "id": "Apache-2.0",
-            "url": "https://github.com/oras-project/oras/blob/v1.3.6/LICENSE"
+            "url": "https://github.com/oras-project/oras/blob/v1.4.0/LICENSE"
           }
         }
       ],
@@ -668,7 +668,7 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/oras-project/oras@v1.3.6",
+      "purl": "pkg:github/oras-project/oras@v1.4.0",
       "type": "application"
     }
   ],

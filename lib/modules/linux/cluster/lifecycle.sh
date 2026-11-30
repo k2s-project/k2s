@@ -8,9 +8,22 @@ fi
 readonly K2S_LIFECYCLE_SH_LOADED=1
 
 k2s_load_operation() {
-  [[ "${1:-}" == '--operation-file' && -f "${2:-}" ]] || return 2
-  [[ $(stat -c '%a' "$2") == 600 ]] || return 1
-  jq -e '(.installDir | type == "string" and length > 0) and (.configDir | type == "string" and length > 0) and ((.noProxy // []) | type == "array") and ((.skipStart // false) | type == "boolean") and ((.skipPurge // false) | type == "boolean")' "$2" >/dev/null || return 2
+  if [[ "${1:-}" != '--operation-file' || -z "${2:-}" ]]; then
+    printf '%s\n' 'Expected --operation-file <configuration.json>. Use the k2s CLI to generate the operation configuration.' >&2
+    return 2
+  fi
+  if [[ ! -f "$2" ]]; then
+    printf 'Lifecycle operation file does not exist: %s\n' "$2" >&2
+    return 2
+  fi
+  if [[ $(stat -c '%a' "$2") != 600 ]]; then
+    printf 'Lifecycle operation file must have permissions 0600: %s\n' "$2" >&2
+    return 1
+  fi
+  jq -e '(.installDir | type == "string" and length > 0) and (.configDir | type == "string" and length > 0) and ((.noProxy // []) | type == "array") and ((.skipStart // false) | type == "boolean") and ((.skipPurge // false) | type == "boolean")' "$2" >/dev/null || {
+    printf 'Invalid lifecycle operation configuration: %s\n' "$2" >&2
+    return 2
+  }
   K2S_INSTALL_DIR=$(jq -er '.installDir' "$2") || return 2
   K2S_CONFIG_DIR=$(jq -er '.configDir' "$2") || return 2
   K2S_VERSION=$(jq -r '.version // empty' "$2") || return 2
@@ -54,14 +67,17 @@ k2s_merge_no_proxy() {
 }
 
 k2s_require_host() {
-  k2s_require_root || return 3
+  [[ ${EUID} -eq 0 ]] || { k2s_log_prereq_failure 'K2s Linux host operations must be run as root.'; return 3; }
   k2s_require_install_dir || return 1
-  [[ $(. /etc/os-release; printf '%s-%s' "$ID" "$VERSION_ID") == debian-13* ]] || return 3
+  [[ $(. /etc/os-release; printf '%s-%s' "$ID" "$VERSION_ID") == debian-13* ]] || { k2s_log_prereq_failure 'K2s native Linux hosts require Debian 13.'; return 3; }
   local tool
   for tool in jq flock systemctl apt-get dpkg modprobe sysctl chattr lsattr ip ss; do
-    k2s_require_command "$tool" || return 4
+    command -v "$tool" >/dev/null 2>&1 || { k2s_log_prereq_failure "Required command is not available: $tool"; return 4; }
   done
-  [[ $(wc -l < /proc/swaps) -le 1 ]] || return 3
+  for tool in ssh ssh-keygen; do
+    command -v "$tool" >/dev/null 2>&1 || { k2s_log_prereq_failure "Required command $tool is not available. Install the package openssh-client."; return 4; }
+  done
+  [[ $(wc -l < /proc/swaps) -le 1 ]] || { k2s_log_prereq_failure 'Swap must be disabled on the host.'; return 3; }
 }
 
 k2s_windows_worker_install() {
@@ -124,15 +140,22 @@ k2s_install_cluster() {
   k2s_require_host || return $?
   k2s_merge_no_proxy || return $?
   if [[ "$K2S_LINUX_ONLY" != true ]]; then
+    k2s_log INFO 'Preflighting managed KVM Windows worker.'
+    k2s_windows_worker_preflight_host || return $?
     k2s_windows_worker_install_host_dependencies || return $?
+    k2s_windows_worker_preflight_tools || return $?
   fi
   k2s_log INFO 'Configuring K2s proxy compatibility network.'
   k2s_proxy_network_install || return $?
+  k2s_log INFO 'Ensuring the K2s SSH key pair.'
+  k2s_ssh_ensure_key || return $?
   k2s_enable_host_ssh || return $?
   k2s_log INFO 'Configuring K2s HTTP proxy service.'
   k2s_proxy_install || return $?
+  k2s_proxy_config_write || return $?
   k2s_log INFO 'Provisioning Kubernetes and CRI-O packages.'
   k2s_packages_install || return $?
+  k2s_crio_configure_mirror_registries || return $?
   k2s_log INFO 'Initializing the Kubernetes control plane.'
   k2s_control_plane_install || return $?
   k2s_log INFO 'Binding kube-proxy to the configured KubeSwitch IPv4 address.'
@@ -146,8 +169,8 @@ k2s_install_cluster() {
   k2s_log INFO 'Waiting for Flannel CNI to become ready.'
   if ! k2s_kubectl -n kube-flannel rollout status daemonset/kube-flannel-ds --timeout=120s; then
     k2s_log ERROR 'Flannel did not become ready. Capturing pod and event diagnostics.'
-    k2s_kubectl -n kube-flannel get pods -o wide 2>&1 | tee -a "$K2S_LOG_FILE" || true
-    k2s_kubectl -n kube-flannel get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 | tee -a "$K2S_LOG_FILE" || true
+    k2s_kubectl -n kube-flannel get pods -o wide 2>&1 | k2s_log_output || true
+    k2s_kubectl -n kube-flannel get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 | k2s_log_output || true
     return 1
   fi
   k2s_log INFO 'Deploying ClusterIP allocation webhook.'
@@ -164,8 +187,8 @@ k2s_install_cluster() {
   rm -f "$rendered_deployment"
   if ! k2s_kubectl -n k2s-webhook rollout status deployment/clusterip-webhook --timeout=120s; then
     k2s_log ERROR 'ClusterIP webhook rollout did not complete. Capturing pod and event diagnostics.'
-    k2s_kubectl -n k2s-webhook get pods -o wide 2>&1 | tee -a "$K2S_LOG_FILE" || true
-    k2s_kubectl -n k2s-webhook get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 | tee -a "$K2S_LOG_FILE" || true
+    k2s_kubectl -n k2s-webhook get pods -o wide 2>&1 | k2s_log_output || true
+    k2s_kubectl -n k2s-webhook get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 | k2s_log_output || true
     return 1
   fi
   k2s_log INFO 'Installing bundled Linux control-plane tools.'
@@ -196,7 +219,16 @@ k2s_start_cluster() {
   k2s_dns_start
   [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_start
 }
-k2s_stop_cluster() { [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop || true; k2s_dns_stop; systemctl stop kubelet 2>/dev/null || true; systemctl stop crio k2s-httpproxy k2s-proxy-network 2>/dev/null || true; }
+
+k2s_stop_cluster() {
+  [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop || true
+  k2s_dns_stop
+  systemctl stop kubelet 2>/dev/null || true
+  k2s_log INFO 'Stopping all pods.'
+  k2s_crio_stop_pods
+  systemctl stop crio k2s-httpproxy k2s-proxy-network 2>/dev/null || true
+  k2s_wait_for_api_port_release || k2s_log WARN 'Port 6443 is still in use after stopping K2s.'
+}
 
 k2s_wait_for_api_port_release() {
   local deadline=$((SECONDS + 60))
@@ -215,14 +247,14 @@ k2s_stop_cluster_for_uninstall() {
   # Stop static-pod containers before CRI-O is disabled so kube-apiserver
   # releases port 6443 deterministically for the next installation.
   if command -v crictl >/dev/null 2>&1; then
-    for container_id in $(crictl --runtime-endpoint unix:///var/run/crio/crio.sock ps -q 2>/dev/null); do
-      crictl --runtime-endpoint unix:///var/run/crio/crio.sock stop "$container_id" 2>/dev/null || true
-      crictl --runtime-endpoint unix:///var/run/crio/crio.sock rm "$container_id" 2>/dev/null || true
+    for container_id in $(k2s_crictl ps -q 2>/dev/null); do
+      k2s_crictl stop "$container_id" 2>/dev/null || true
+      k2s_crictl rm "$container_id" 2>/dev/null || true
     done
     # Remove any residual pods/containers (etcd, apiserver, etc.) that would otherwise be
     # resumed on the next start and keep control-plane ports (6443/2379/2380/10257/10259) bound.
-    crictl --runtime-endpoint unix:///var/run/crio/crio.sock rm -fa 2>/dev/null || true
-    crictl --runtime-endpoint unix:///var/run/crio/crio.sock rmp -fa 2>/dev/null || true
+    k2s_crictl rm -fa 2>/dev/null || true
+    k2s_crictl rmp -fa 2>/dev/null || true
   fi
   systemctl disable --now crio 2>/dev/null || true
   systemctl stop k2s-httpproxy k2s-proxy-network 2>/dev/null || true
@@ -251,7 +283,9 @@ k2s_uninstall_cluster() {
   ip link delete cni0 2>/dev/null || true
   ip link delete flannel.1 2>/dev/null || true
   rm -f /etc/systemd/system/k2s-dnsproxy.service /etc/k2s/dnsproxy.yaml /etc/systemd/system/kubelet.service.d/20-k2s-logging.conf
+  k2s_crio_remove_mirror_registries
   k2s_proxy_cleanup || return $?
+  [[ "$K2S_SKIP_PURGE" == true ]] || k2s_ssh_remove_key || true
   rm -rf "$K2S_CONFIG_DIR"
 }
 
@@ -260,10 +294,8 @@ k2s_dispatch_lifecycle() {
   shift
 
   k2s_load_operation "$@" || return $?
-  k2s_initialize_logging
+  k2s_initialize_logging --capture
   k2s_log INFO "Starting native Debian 13 lifecycle operation: $operation"
-  export K2S_LOG_STREAMED=true
-  exec > >(tee -a "$K2S_LOG_FILE") 2>&1
   trap 'exit_code=$?; k2s_log ERROR "Native Debian 13 lifecycle operation failed at shell line $LINENO (exit code $exit_code)"' ERR
   if k2s_lock_and_run "k2s_${operation}_cluster"; then
     k2s_log INFO "Completed native Debian 13 lifecycle operation: $operation"

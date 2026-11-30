@@ -11,6 +11,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -18,11 +19,101 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/k2s-project/k2s/internal/definitions"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
+
+var _ = Describe("Linux addon backup and restore", func() {
+	It("rejects addons without a Linux implementation", func() {
+		testBackupRejectsAddonsWithoutLinuxImplementation(newAddonBackupTestT())
+	})
+	It("requires an enabled addon", func() {
+		testBackupRequiresEnabledAddon(newAddonBackupTestT())
+	})
+	It("archives the registry repository and minimal ConfigMap", func() {
+		testBackupRegistryArchivesRepositoryAndMinimalConfigMap(newAddonBackupTestT())
+	})
+	It("keeps the registry data archive when the ConfigMap is missing", func() {
+		testBackupRegistryWithoutConfigMapKeepsDataArchive(newAddonBackupTestT())
+	})
+	It("fails when exporting the registry ConfigMap fails", func() {
+		testBackupRegistryFailsOnConfigMapExportErrors(newAddonBackupTestT())
+	})
+	It("fails when the registry repository directory is missing", func() {
+		testBackupRegistryFailsWithoutRepositoryDirectory(newAddonBackupTestT())
+	})
+	It("exports the nginx controller ConfigMap and skips a missing ingress", func() {
+		testBackupIngressNginxExportsControllerConfigAndSkipsMissingIngress(newAddonBackupTestT())
+	})
+	It("requires the Traefik cluster-local ingress", func() {
+		testBackupIngressTraefikRequiresClusterLocalIngress(newAddonBackupTestT())
+	})
+	It("rejects unsupported restore inputs before enabling the addon", func() {
+		testRestoreRejectsUnsupportedInputsBeforeEnablingTheAddon(newAddonBackupTestT())
+	})
+	It("replaces the registry repository with backup content", func() {
+		testRestoreRegistryReplacesRepositoryWithBackupContent(newAddonBackupTestT())
+	})
+	It("requires the registry repository archive", func() {
+		testRestoreRegistryRequiresRepositoryArchive(newAddonBackupTestT())
+	})
+	It("replaces conflicting objects when applying backup files", func() {
+		testApplyBackupFilesReplacesObjectsOnConflict(newAddonBackupTestT())
+	})
+	It("rejects invalid registry archives before touching the registry", func() {
+		testRestoreRegistryRejectsInvalidArchivesBeforeTouchingTheRegistry(newAddonBackupTestT())
+	})
+	It("accepts hard links inside the registry repository", func() {
+		testValidateRepositoryArchiveAcceptsHardLinksInsideRepository(newAddonBackupTestT())
+	})
+	It("rejects registry restores without an archive before enabling", func() {
+		testRestoreRegistryBackupWithoutArchiveIsRejectedBeforeEnabling(newAddonBackupTestT())
+	})
+	It("aborts when registry pods do not terminate", func() {
+		testRestoreRegistryAbortsWhenPodsDoNotTerminate(newAddonBackupTestT())
+	})
+	It("aborts when the registry pod termination deadline has expired", func() {
+		testRestoreRegistryAbortsWhenTerminationDeadlineIsExpired(newAddonBackupTestT())
+	})
+	It("preserves repository data and scales up after extraction fails", func() {
+		testRestoreRegistryKeepsRepositoryAndScalesUpWhenExtractionFails(newAddonBackupTestT())
+	})
+	It("does not replace objects for unrelated conflict text", func() {
+		testApplyBackupFilesDoesNotReplaceOnUnrelatedConflictText(newAddonBackupTestT())
+	})
+	It("fails on other backup file application errors", func() {
+		testApplyBackupFilesFailsOnOtherErrors(newAddonBackupTestT())
+	})
+	It("refuses a registry restore when the previous repository exists", func() {
+		testRestoreRegistryRefusesWhenPreviousRepositoryExists(newAddonBackupTestT())
+	})
+})
+
+type addonBackupTestT struct {
+	ginkgoT FullGinkgoTInterface
+}
+
+func newAddonBackupTestT() addonBackupTestT {
+	return addonBackupTestT{ginkgoT: GinkgoT()}
+}
+
+func (t addonBackupTestT) Cleanup(f func()) { t.ginkgoT.Cleanup(f) }
+func (t addonBackupTestT) Errorf(format string, args ...any) {
+	Expect(false).To(BeTrue(), fmt.Sprintf(format, args...))
+}
+func (t addonBackupTestT) Fatal(args ...any) {
+	Expect(false).To(BeTrue(), fmt.Sprint(args...))
+	t.ginkgoT.FailNow()
+}
+func (t addonBackupTestT) Fatalf(format string, args ...any) {
+	Expect(false).To(BeTrue(), fmt.Sprintf(format, args...))
+	t.ginkgoT.FailNow()
+}
+func (t addonBackupTestT) Helper()         { t.ginkgoT.Helper() }
+func (t addonBackupTestT) TempDir() string { return t.ginkgoT.TempDir() }
 
 // fakeAddonCommands replaces linuxAddonCommandOutput for a test. kubectl calls
 // are answered by the handler; sudo calls run the wrapped command without sudo
@@ -32,7 +123,7 @@ type fakeAddonCommands struct {
 	kubectl func(args []string) ([]byte, error)
 }
 
-func stubAddonCommands(t *testing.T, kubectl func(args []string) ([]byte, error)) *fakeAddonCommands {
+func stubAddonCommands(t addonBackupTestT, kubectl func(args []string) ([]byte, error)) *fakeAddonCommands {
 	t.Helper()
 	fake := &fakeAddonCommands{kubectl: kubectl}
 	original := linuxAddonCommandOutput
@@ -72,7 +163,7 @@ func (f *fakeAddonCommands) kubectlCalls() []string {
 	return calls
 }
 
-func useRegistryDataDir(t *testing.T) string {
+func useRegistryDataDir(t addonBackupTestT) string {
 	t.Helper()
 	dir := t.TempDir()
 	original := linuxRegistryDataDir
@@ -81,7 +172,7 @@ func useRegistryDataDir(t *testing.T) string {
 	return dir
 }
 
-func newBackupTestProvider(t *testing.T, enabledAddons ...map[string]string) *linuxAddonProvider {
+func newBackupTestProvider(t addonBackupTestT, enabledAddons ...map[string]string) *linuxAddonProvider {
 	t.Helper()
 	configDir := t.TempDir()
 	data, err := json.Marshal(map[string]any{"EnabledAddons": enabledAddons})
@@ -94,7 +185,7 @@ func newBackupTestProvider(t *testing.T, enabledAddons ...map[string]string) *li
 	return &linuxAddonProvider{installDir: t.TempDir(), configDir: configDir}
 }
 
-func writeTestFile(t *testing.T, path, content string) {
+func writeTestFile(t addonBackupTestT, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -104,7 +195,7 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
-func readBackupManifest(t *testing.T, backupDir string) map[string]any {
+func readBackupManifest(t addonBackupTestT, backupDir string) map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(backupDir, addonBackupManifestFileName))
 	if err != nil {
@@ -117,7 +208,7 @@ func readBackupManifest(t *testing.T, backupDir string) map[string]any {
 	return manifest
 }
 
-func tarGzEntries(t *testing.T, path string) []string {
+func tarGzEntries(t addonBackupTestT, path string) []string {
 	t.Helper()
 	file, err := os.Open(path)
 	if err != nil {
@@ -153,7 +244,7 @@ const registryConfigMapJSON = `{
   "data": {"config.yml": "version: 0.1\n"}
 }`
 
-func TestBackup_RejectsAddonsWithoutLinuxImplementation(t *testing.T) {
+func testBackupRejectsAddonsWithoutLinuxImplementation(t addonBackupTestT) {
 	fake := stubAddonCommands(t, nil)
 	p := newBackupTestProvider(t, map[string]string{"Name": "monitoring"})
 	backupDir := t.TempDir()
@@ -171,7 +262,7 @@ func TestBackup_RejectsAddonsWithoutLinuxImplementation(t *testing.T) {
 	}
 }
 
-func TestBackup_RequiresEnabledAddon(t *testing.T) {
+func testBackupRequiresEnabledAddon(t addonBackupTestT) {
 	fake := stubAddonCommands(t, nil)
 	p := newBackupTestProvider(t, map[string]string{"Name": "ingress", "Implementation": "traefik"})
 
@@ -185,7 +276,7 @@ func TestBackup_RequiresEnabledAddon(t *testing.T) {
 	}
 }
 
-func TestBackup_RegistryArchivesRepositoryAndMinimalConfigMap(t *testing.T) {
+func testBackupRegistryArchivesRepositoryAndMinimalConfigMap(t addonBackupTestT) {
 	dataDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(dataDir, "repository", "docker", "registry", "v2", "blobs", "data"), "layer")
 	writeTestFile(t, filepath.Join(dataDir, "auth", "htpasswd"), "secret")
@@ -240,7 +331,7 @@ func TestBackup_RegistryArchivesRepositoryAndMinimalConfigMap(t *testing.T) {
 	}
 }
 
-func TestBackup_RegistryWithoutConfigMapKeepsDataArchive(t *testing.T) {
+func testBackupRegistryWithoutConfigMapKeepsDataArchive(t addonBackupTestT) {
 	dataDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(dataDir, "repository", "blob"), "layer")
 	stubAddonCommands(t, func(args []string) ([]byte, error) {
@@ -258,7 +349,7 @@ func TestBackup_RegistryWithoutConfigMapKeepsDataArchive(t *testing.T) {
 	}
 }
 
-func TestBackup_RegistryFailsOnConfigMapExportErrors(t *testing.T) {
+func testBackupRegistryFailsOnConfigMapExportErrors(t addonBackupTestT) {
 	dataDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(dataDir, "repository", "blob"), "layer")
 	stubAddonCommands(t, func(args []string) ([]byte, error) {
@@ -277,7 +368,7 @@ func TestBackup_RegistryFailsOnConfigMapExportErrors(t *testing.T) {
 	}
 }
 
-func TestBackup_RegistryFailsWithoutRepositoryDirectory(t *testing.T) {
+func testBackupRegistryFailsWithoutRepositoryDirectory(t addonBackupTestT) {
 	useRegistryDataDir(t)
 	fake := stubAddonCommands(t, nil)
 	p := newBackupTestProvider(t, map[string]string{"Name": "registry"})
@@ -292,7 +383,7 @@ func TestBackup_RegistryFailsWithoutRepositoryDirectory(t *testing.T) {
 	}
 }
 
-func TestBackup_IngressNginxExportsControllerConfigAndSkipsMissingIngress(t *testing.T) {
+func testBackupIngressNginxExportsControllerConfigAndSkipsMissingIngress(t addonBackupTestT) {
 	const configMapYAML = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ingress-nginx-controller\n"
 	fake := stubAddonCommands(t, func(args []string) ([]byte, error) {
 		switch strings.Join(args, " ") {
@@ -328,7 +419,7 @@ func TestBackup_IngressNginxExportsControllerConfigAndSkipsMissingIngress(t *tes
 	}
 }
 
-func TestBackup_IngressTraefikRequiresClusterLocalIngress(t *testing.T) {
+func testBackupIngressTraefikRequiresClusterLocalIngress(t addonBackupTestT) {
 	stubAddonCommands(t, func(args []string) ([]byte, error) {
 		if strings.Join(args, " ") == "get namespace ingress-traefik" {
 			return []byte("namespace/ingress-traefik"), nil
@@ -344,7 +435,7 @@ func TestBackup_IngressTraefikRequiresClusterLocalIngress(t *testing.T) {
 	}
 }
 
-func TestRestore_RejectsUnsupportedInputsBeforeEnablingTheAddon(t *testing.T) {
+func testRestoreRejectsUnsupportedInputsBeforeEnablingTheAddon(t addonBackupTestT) {
 	validBackup := t.TempDir()
 	writeTestFile(t, filepath.Join(validBackup, addonBackupManifestFileName), `{"k2sVersion":"v1","addon":"registry","files":[]}`)
 
@@ -360,7 +451,7 @@ func TestRestore_RejectsUnsupportedInputsBeforeEnablingTheAddon(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for name, tc := range map[string]struct {
+	for _, tc := range map[string]struct {
 		cfg     AddonRestoreConfig
 		want    string
 		notSupp bool
@@ -392,23 +483,21 @@ func TestRestore_RejectsUnsupportedInputsBeforeEnablingTheAddon(t *testing.T) {
 			want: "reading backup.json failed",
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			fake := stubAddonCommands(t, nil)
-			p := newBackupTestProvider(t)
+		fake := stubAddonCommands(t, nil)
+		p := newBackupTestProvider(t)
 
-			err := p.Restore(tc.cfg)
+		err := p.Restore(tc.cfg)
 
-			if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, ErrNotSupported) != tc.notSupp {
-				t.Fatalf("expected error containing %q (not supported: %v), got: %v", tc.want, tc.notSupp, err)
-			}
-			if len(fake.calls) != 0 {
-				t.Fatalf("expected no commands, got: %v", fake.calls)
-			}
-		})
+		if err == nil || !strings.Contains(err.Error(), tc.want) || errors.Is(err, ErrNotSupported) != tc.notSupp {
+			t.Fatalf("expected error containing %q (not supported: %v), got: %v", tc.want, tc.notSupp, err)
+		}
+		if len(fake.calls) != 0 {
+			t.Fatalf("expected no commands, got: %v", fake.calls)
+		}
 	}
 }
 
-func TestRestoreRegistry_ReplacesRepositoryWithBackupContent(t *testing.T) {
+func testRestoreRegistryReplacesRepositoryWithBackupContent(t addonBackupTestT) {
 	// Create the backup from one data directory ...
 	sourceDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(sourceDir, "repository", "docker", "registry", "v2", "blobs", "data"), "layer")
@@ -455,7 +544,7 @@ func TestRestoreRegistry_ReplacesRepositoryWithBackupContent(t *testing.T) {
 	}
 }
 
-func TestRestoreRegistry_RequiresRepositoryArchive(t *testing.T) {
+func testRestoreRegistryRequiresRepositoryArchive(t addonBackupTestT) {
 	useRegistryDataDir(t)
 	fake := stubAddonCommands(t, nil)
 
@@ -469,7 +558,7 @@ func TestRestoreRegistry_RequiresRepositoryArchive(t *testing.T) {
 	}
 }
 
-func TestApplyBackupFiles_ReplacesObjectsOnConflict(t *testing.T) {
+func testApplyBackupFilesReplacesObjectsOnConflict(t addonBackupTestT) {
 	backupDir := t.TempDir()
 	fake := stubAddonCommands(t, func(args []string) ([]byte, error) {
 		if args[0] == "apply" {
@@ -489,7 +578,7 @@ func TestApplyBackupFiles_ReplacesObjectsOnConflict(t *testing.T) {
 	}
 }
 
-func writeTestArchive(t *testing.T, path string, headers []tar.Header) {
+func writeTestArchive(t addonBackupTestT, path string, headers []tar.Header) {
 	t.Helper()
 	file, err := os.Create(path)
 	if err != nil {
@@ -511,17 +600,17 @@ func writeTestArchive(t *testing.T, path string, headers []tar.Header) {
 	}
 }
 
-func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *testing.T) {
-	for name, tc := range map[string]struct {
-		write func(t *testing.T, path string)
+func testRestoreRegistryRejectsInvalidArchivesBeforeTouchingTheRegistry(t addonBackupTestT) {
+	for _, tc := range map[string]struct {
+		write func(t addonBackupTestT, path string)
 		want  string
 	}{
 		"corrupt archive": {
-			write: func(t *testing.T, path string) { writeTestFile(t, path, "not a tar.gz") },
+			write: func(t addonBackupTestT, path string) { writeTestFile(t, path, "not a tar.gz") },
 			want:  "invalid archive",
 		},
 		"entry outside repository": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 					{Name: "repository/../auth/htpasswd", Typeflag: tar.TypeReg, Mode: 0o644},
@@ -530,7 +619,7 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "'..' path component",
 		},
 		"entry outside repository without parent components": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 					{Name: "auth/htpasswd", Typeflag: tar.TypeReg, Mode: 0o644},
@@ -539,7 +628,7 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "outside of 'repository'",
 		},
 		"parent component staying inside repository": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 					{Name: "repository/sub/../blob", Typeflag: tar.TypeReg, Mode: 0o644},
@@ -548,7 +637,7 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "'..' path component",
 		},
 		"hard link target with parent component": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 					{Name: "repository/a", Typeflag: tar.TypeReg, Mode: 0o644},
@@ -558,7 +647,7 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "'..' path component",
 		},
 		"device node": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 					{Name: "repository/disk", Typeflag: tar.TypeBlock, Devmajor: 8, Mode: 0o666},
@@ -567,7 +656,7 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "not a regular file, directory or hard link",
 		},
 		"setuid file": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 					{Name: "repository/suid", Typeflag: tar.TypeReg, Mode: 0o4755},
@@ -576,7 +665,7 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "setuid or setgid",
 		},
 		"repository is a regular file": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository", Typeflag: tar.TypeReg, Mode: 0o644},
 				})
@@ -584,7 +673,7 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "'repository' must be a directory",
 		},
 		"hard link to a directory": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 					{Name: "repository/link", Typeflag: tar.TypeLink, Linkname: "repository", Mode: 0o755},
@@ -593,7 +682,7 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "missing entry",
 		},
 		"symlink entry": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 					{Name: "repository/link", Typeflag: tar.TypeSymlink, Linkname: "../auth", Mode: 0o777},
@@ -602,7 +691,7 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "symbolic link entry",
 		},
 		"hard link leaving repository": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 					{Name: "repository/link", Typeflag: tar.TypeLink, Linkname: "auth/htpasswd", Mode: 0o644},
@@ -611,7 +700,7 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "outside of 'repository'",
 		},
 		"hard link to missing entry": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 					{Name: "repository/link", Typeflag: tar.TypeLink, Linkname: "repository/missing", Mode: 0o644},
@@ -620,7 +709,7 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "missing entry",
 		},
 		"corrupt gzip checksum": {
-			write: func(t *testing.T, path string) {
+			write: func(t addonBackupTestT, path string) {
 				writeTestArchive(t, path, []tar.Header{
 					{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
 				})
@@ -636,33 +725,31 @@ func TestRestoreRegistry_RejectsInvalidArchivesBeforeTouchingTheRegistry(t *test
 			want: "invalid archive",
 		},
 		"no repository content": {
-			write: func(t *testing.T, path string) { writeTestArchive(t, path, nil) },
+			write: func(t addonBackupTestT, path string) { writeTestArchive(t, path, nil) },
 			want:  "no 'repository' content",
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			dataDir := useRegistryDataDir(t)
-			writeTestFile(t, filepath.Join(dataDir, "repository", "keep"), "data")
-			backupDir := t.TempDir()
-			tc.write(t, filepath.Join(backupDir, registryRepositoryArchive))
-			fake := stubAddonCommands(t, nil)
+		dataDir := useRegistryDataDir(t)
+		writeTestFile(t, filepath.Join(dataDir, "repository", "keep"), "data")
+		backupDir := t.TempDir()
+		tc.write(t, filepath.Join(backupDir, registryRepositoryArchive))
+		fake := stubAddonCommands(t, nil)
 
-			err := restoreRegistry(backupDir, []string{registryRepositoryArchive})
+		err := restoreRegistry(backupDir, []string{registryRepositoryArchive})
 
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("expected error containing %q, got: %v", tc.want, err)
-			}
-			if len(fake.calls) != 0 {
-				t.Fatalf("expected no commands, got: %v", fake.calls)
-			}
-			if _, statErr := os.Stat(filepath.Join(dataDir, "repository", "keep")); statErr != nil {
-				t.Fatalf("expected repository data to be untouched: %v", statErr)
-			}
-		})
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("expected error containing %q, got: %v", tc.want, err)
+		}
+		if len(fake.calls) != 0 {
+			t.Fatalf("expected no commands, got: %v", fake.calls)
+		}
+		if _, statErr := os.Stat(filepath.Join(dataDir, "repository", "keep")); statErr != nil {
+			t.Fatalf("expected repository data to be untouched: %v", statErr)
+		}
 	}
 }
 
-func TestValidateRepositoryArchive_AcceptsHardLinksInsideRepository(t *testing.T) {
+func testValidateRepositoryArchiveAcceptsHardLinksInsideRepository(t addonBackupTestT) {
 	path := filepath.Join(t.TempDir(), registryRepositoryArchive)
 	writeTestArchive(t, path, []tar.Header{
 		{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
@@ -675,7 +762,7 @@ func TestValidateRepositoryArchive_AcceptsHardLinksInsideRepository(t *testing.T
 	}
 }
 
-func TestRestore_RegistryBackupWithoutArchiveIsRejectedBeforeEnabling(t *testing.T) {
+func testRestoreRegistryBackupWithoutArchiveIsRejectedBeforeEnabling(t addonBackupTestT) {
 	backupDir := t.TempDir()
 	writeTestFile(t, filepath.Join(backupDir, registryConfigBackupFile), "{}")
 	writeTestFile(t, filepath.Join(backupDir, addonBackupManifestFileName), `{"k2sVersion":"v1","addon":"registry","files":["registry-config.json"]}`)
@@ -691,7 +778,7 @@ func TestRestore_RegistryBackupWithoutArchiveIsRejectedBeforeEnabling(t *testing
 	}
 }
 
-func TestRestoreRegistry_AbortsWhenPodsDoNotTerminate(t *testing.T) {
+func testRestoreRegistryAbortsWhenPodsDoNotTerminate(t addonBackupTestT) {
 	dataDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(dataDir, "repository", "keep"), "data")
 	backupDir := t.TempDir()
@@ -732,7 +819,7 @@ func TestRestoreRegistry_AbortsWhenPodsDoNotTerminate(t *testing.T) {
 	}
 }
 
-func TestRestoreRegistry_AbortsWhenTerminationDeadlineIsExpired(t *testing.T) {
+func testRestoreRegistryAbortsWhenTerminationDeadlineIsExpired(t addonBackupTestT) {
 	dataDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(dataDir, "repository", "keep"), "data")
 	backupDir := t.TempDir()
@@ -768,7 +855,7 @@ func TestRestoreRegistry_AbortsWhenTerminationDeadlineIsExpired(t *testing.T) {
 	}
 }
 
-func TestRestoreRegistry_KeepsRepositoryAndScalesUpWhenExtractionFails(t *testing.T) {
+func testRestoreRegistryKeepsRepositoryAndScalesUpWhenExtractionFails(t addonBackupTestT) {
 	dataDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(dataDir, "repository", "keep"), "data")
 	backupDir := t.TempDir()
@@ -811,7 +898,7 @@ func TestRestoreRegistry_KeepsRepositoryAndScalesUpWhenExtractionFails(t *testin
 	}
 }
 
-func TestApplyBackupFiles_DoesNotReplaceOnUnrelatedConflictText(t *testing.T) {
+func testApplyBackupFilesDoesNotReplaceOnUnrelatedConflictText(t addonBackupTestT) {
 	fake := stubAddonCommands(t, func(args []string) ([]byte, error) {
 		return nil, errors.New(`admission webhook denied the request: host conflicts with another ingress`)
 	})
@@ -826,7 +913,7 @@ func TestApplyBackupFiles_DoesNotReplaceOnUnrelatedConflictText(t *testing.T) {
 	}
 }
 
-func TestApplyBackupFiles_FailsOnOtherErrors(t *testing.T) {
+func testApplyBackupFilesFailsOnOtherErrors(t addonBackupTestT) {
 	fake := stubAddonCommands(t, func(args []string) ([]byte, error) {
 		return nil, errors.New(`error: error validating "x.yaml": unknown field "foo"`)
 	})
@@ -841,7 +928,7 @@ func TestApplyBackupFiles_FailsOnOtherErrors(t *testing.T) {
 	}
 }
 
-func TestRestoreRegistry_RefusesWhenPreviousRepositoryExists(t *testing.T) {
+func testRestoreRegistryRefusesWhenPreviousRepositoryExists(t addonBackupTestT) {
 	sourceDir := useRegistryDataDir(t)
 	writeTestFile(t, filepath.Join(sourceDir, "repository", "blob"), "layer")
 	stubAddonCommands(t, func(args []string) ([]byte, error) {

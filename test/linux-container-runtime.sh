@@ -210,7 +210,7 @@ pass 'stops CRI-O as before'
 
 [[ "$(k2s_runtime_image_import_command /tmp/pause.tar)" == 'buildah pull oci-archive:/tmp/pause.tar' ]]
 K2S_LINUX_RUNTIME=containerd
-[[ "$(k2s_runtime_image_import_command /tmp/pause.tar)" == 'ctr -n k8s.io images import /tmp/pause.tar && sync' ]]
+[[ "$(k2s_runtime_image_import_command /tmp/pause.tar)" == 'ctr -n k8s.io images import --local --sync-fs /tmp/pause.tar && sync' ]]
 sync() { printf 'sync\n' >> "$CALLS"; }
 : > "$CALLS"
 k2s_runtime_sync_image_store
@@ -322,7 +322,7 @@ k2s_node_install_packages 'dG9rZW4=' > /dev/null
 [[ "$(wc -l < "$TEST_DIR/remote-commands")" -eq 3 ]]
 [[ "$(tail -n 1 "$TEST_DIR/remote-commands")" == 'sudo bash /tmp/k2s-node/scripts/install-containerd-artifacts.sh /tmp/k2s-node/packages/debian13/containerd' ]]
 k2s_node_import_images > /dev/null
-grep -Fxq 'sudo ctr -n k8s.io images import /tmp/k2s-node/images/pause.tar && sync' "$TEST_DIR/remote-commands"
+grep -Fxq 'sudo ctr -n k8s.io images import --local --sync-fs /tmp/k2s-node/images/pause.tar && sync' "$TEST_DIR/remote-commands"
 pass 'installs containerd on the worker of a containerd cluster and imports the images into its store'
 
 kubeadm() { printf 'kubeadm join 192.0.2.1:6443 --token abcdef.0123456789abcdef --discovery-token-ca-cert-hash sha256:0123\n'; }

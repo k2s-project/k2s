@@ -266,7 +266,7 @@ pass 'fetches the content that a containerd image lacks by its digest before the
 printf 'layer' > "$TEST_DIR/blob"
 tar -cf "$TEST_DIR/oci.tar" -C "$TEST_DIR" blob
 run_script containerd Import-Image.sh -t "$TEST_DIR/oci.tar"
-expect_calls "ctr -n k8s.io images import $TEST_DIR/oci.tar" 'sync'
+expect_calls "ctr -n k8s.io images import --local --sync-fs $TEST_DIR/oci.tar" 'sync'
 printf 'no archive' > "$TEST_DIR/broken.tar"
 : > "$CALLS"
 must_fail env K2S_LINUX_RUNTIME=containerd bash "$IMAGE_DIR/Import-Image.sh" -t "$TEST_DIR/broken.tar"
@@ -372,7 +372,7 @@ pass 'pulls the images of an addon export into the image store of the cluster ru
     addon_import_image_on_worker 192.0.2.10 worker "$TEST_DIR/oci.tar"
     remote="$(sed -n 's/^scp worker@192[.]0[.]2[.]10://p' "$CALLS")"
     [[ "$remote" == /var/tmp/k2s-image-import-*.tar ]]
-    expect_calls "scp worker@192.0.2.10:$remote" "ssh sudo ctr -n k8s.io images import $remote && sync 2>&1" "ssh sudo rm -f $remote"
+    expect_calls "scp worker@192.0.2.10:$remote" "ssh sudo ctr -n k8s.io images import --local --sync-fs $remote && sync 2>&1" "ssh sudo rm -f $remote"
     K2S_LINUX_RUNTIME=crio
     : > "$CALLS"
     addon_import_image_on_worker 192.0.2.10 worker "$TEST_DIR/oci.tar"

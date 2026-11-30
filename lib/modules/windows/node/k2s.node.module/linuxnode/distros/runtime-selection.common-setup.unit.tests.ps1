@@ -268,7 +268,7 @@ Describe 'Container runtime of a Linux node' -Tag 'unit', 'ci', 'container-runti
 
             Copy-KubernetesImagesFromControlPlaneToRemoteComputer @node -UseNodePackageArtifacts
 
-            $script:commands | Should -Be @('sudo ctr -n k8s.io images import /tmp/import.tar 2>&1 && sudo sync', 'cd /tmp && sudo rm -rf import.tar')
+            $script:commands | Should -Be @('sudo ctr -n k8s.io images import --local --sync-fs /tmp/import.tar 2>&1 && sudo sync', 'cd /tmp && sudo rm -rf import.tar')
         }
 
         It 'fails when an image of a node package cannot be loaded, after its archive was removed from the node' {

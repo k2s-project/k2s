@@ -281,7 +281,7 @@ Describe 'Image archives of a Linux node' -Tag 'unit', 'ci', 'container-runtime'
         Get-LinuxContainerRuntimeImageExportCommand -Runtime 'containerd' -Image 'registry.k8s.io/pause:3.10' -ArchivePath '/tmp/pause.tar' |
             Should -BeLikeExactly '*; sudo ctr -n k8s.io images export --platform linux/$(dpkg --print-architecture) /tmp/pause.tar registry.k8s.io/pause:3.10 2>&1'
         Get-LinuxContainerRuntimeImageImportCommand -Runtime 'containerd' -ArchivePath '/tmp/import.tar' |
-            Should -BeExactly 'sudo ctr -n k8s.io images import /tmp/import.tar 2>&1 && sudo sync'
+            Should -BeExactly 'sudo ctr -n k8s.io images import --local --sync-fs /tmp/import.tar 2>&1 && sudo sync'
     }
 
     It 'exports a complete containerd image without contacting its registry' {

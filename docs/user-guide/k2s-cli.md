@@ -361,7 +361,7 @@ The command requires *K2s* to be installed, the control-plane VM to be running (
 
 !!! warning "Remaining risk"
     - On a *CRI-O* cluster, if the image store is actually corrupted after an unclean shutdown, CRI-O's storage check removes the damaged images instead of wiping the whole store. `k2s image repair` restores only the system images (control plane, CNI and `clusterip-webhook`). Re-import other images, such as addon and workload images, with `k2s image import`.
-    - On a *containerd* cluster, K2s writes an image to the disk as soon as it is pulled, imported or built, so that the image survives a power loss right afterwards. An image whose pull or import was still running at the power loss can be listed although no container starts from it. Remove such an image with `k2s image rm --force` and pull or import it again.
+    - On a *containerd* cluster, K2s writes an image to the disk as soon as it is pulled, imported or built, so that the image survives a power loss right afterwards. An import that the power loss interrupted can be repeated: import the archive again if the image is not listed. An image whose pull or build was still running at the power loss can be listed although no container starts from it. Remove such an image with `k2s image rm --force` and pull or build it again.
     - The archives are refreshed by `k2s system update` only if the cluster is running during the update.
     - Linux worker nodes are not repaired. After a `k2s system update`, Linux worker VMs created from a `Kubenode-Base.vhdx` of an earlier *K2s* version do not keep their image store across unclean shutdowns.
 

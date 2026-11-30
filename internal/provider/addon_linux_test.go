@@ -934,9 +934,9 @@ func TestImport_LoadsImagesIntoContainerdOnAWorkerOfAContainerdCluster(t *testin
 		t.Fatalf("copied = %q, commands = %q", copied, commands)
 	}
 	remote, _, _ := strings.Cut(copied[0], "=")
-	// one import for every archive format, into the image store of containerd that the kubelet reads; containerd
-	// does not write the unpacked files to the disk by itself, so the command ends with a sync
-	if want := "sudo ctr -n k8s.io images import " + remote + " && sync 2>&1"; commands[0] != want {
+	// one import for every archive format, into the image store of containerd that the kubelet reads; the options
+	// and the sync keep a power loss from damaging the image, see k2s_runtime_image_import_command
+	if want := "sudo ctr -n k8s.io images import --local --sync-fs " + remote + " && sync 2>&1"; commands[0] != want {
 		t.Fatalf("commands[0] = %q, want %q", commands[0], want)
 	}
 	if want := "sudo rm -f " + remote; commands[1] != want {

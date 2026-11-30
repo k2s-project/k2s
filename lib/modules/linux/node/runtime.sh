@@ -69,12 +69,13 @@ k2s_runtime_cri_socket() {
 }
 
 # Prints the command that loads an image archive into the image store of the cluster runtime.
-# containerd does not write the files of an image that it unpacks to the disk by itself: after a power
-# loss the image would be listed, but no container could start from it. So its command ends with a sync.
+# containerd registers a layer before the files of the layer are on the disk. A power loss in that moment
+# leaves a layer without files, which containerd keeps for a day and which every later import of the image
+# uses. '--sync-fs' writes the files first; it has an effect only together with '--local'.
 k2s_runtime_image_import_command() {
   local archive="$1"
   case "$(k2s_runtime_name)" in
-    containerd) printf 'ctr -n %s images import %s && sync\n' "$K2S_CONTAINERD_NAMESPACE" "$archive" ;;
+    containerd) printf 'ctr -n %s images import --local --sync-fs %s && sync\n' "$K2S_CONTAINERD_NAMESPACE" "$archive" ;;
     crio) printf 'buildah pull oci-archive:%s\n' "$archive" ;;
     *) return 1 ;;
   esac

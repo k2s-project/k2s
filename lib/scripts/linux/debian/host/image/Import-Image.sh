@@ -133,7 +133,8 @@ import_single_tar() {
     # containerd imports all images of a Docker or OCI archive in one operation. An unusable Docker
     # manifest is rejected first, because the import could skip images of the archive and still succeed.
     docker_archive_entry_count "$file" >/dev/null || return 1
-    k2s_run ctr -n "$K2S_CONTAINERD_NAMESPACE" images import "$file" || return 1
+    # the options keep a power loss during the import from leaving a layer without files, see k2s_runtime_image_import_command
+    k2s_run ctr -n "$K2S_CONTAINERD_NAMESPACE" images import --local --sync-fs "$file" || return 1
     # containerd does not write the files that it unpacked to the disk by itself
     k2s_runtime_sync_image_store
     k2s_log INFO "Successfully imported image archive: $file"

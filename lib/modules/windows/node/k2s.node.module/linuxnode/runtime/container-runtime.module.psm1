@@ -520,8 +520,10 @@ function Get-LinuxContainerRuntimeImageImportCommand {
         [string] $Runtime = $(Get-ConfigLinuxContainerRuntime)
     )
     if ($Runtime -eq 'containerd') {
-        # containerd leaves the files that it unpacked to the page cache: a power loss would damage the imported image
-        return "sudo ctr -n $containerdKubernetesNamespace images import $ArchivePath 2>&1 && $(Get-LinuxContainerRuntimeImageStoreSyncCommand -Runtime $Runtime)"
+        # containerd registers a layer before the files of the layer are on the disk. A power loss in that moment
+        # leaves a layer without files, which containerd keeps for a day and which every later import of the image
+        # uses. '--sync-fs' writes the files first; it has an effect only together with '--local'.
+        return "sudo ctr -n $containerdKubernetesNamespace images import --local --sync-fs $ArchivePath 2>&1 && $(Get-LinuxContainerRuntimeImageStoreSyncCommand -Runtime $Runtime)"
     }
     return "sudo buildah pull oci-archive:$ArchivePath 2>&1"
 }

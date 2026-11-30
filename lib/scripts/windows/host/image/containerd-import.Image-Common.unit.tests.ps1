@@ -36,7 +36,7 @@ BeforeAll {
     function Invoke-CmdOnVmViaSSHKey { param([Parameter(Position = 0)]$CmdToExecute, $IpAddress, $UserName, $Retries, $Timeout, [switch]$NoLog) }
 
     $archivePattern = '/tmp/k2s-image-import-[0-9a-f]{32}\.tar'
-    $importCommand = 'sudo ctr -n k8s.io images import <archive> 2>&1 && sudo sync'
+    $importCommand = 'sudo ctr -n k8s.io images import --local --sync-fs <archive> 2>&1 && sudo sync'
     $listCommand = 'sudo ctr -n k8s.io images ls -q'
     $cleanupCommand = 'sudo rm -f <archive>'
     $controlPlane = @{ Kind = 'ControlPlane'; Name = 'kubemaster' }

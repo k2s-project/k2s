@@ -6,6 +6,7 @@ package backup
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -334,13 +335,36 @@ func defaultZipPathIfEmpty(zipPath string, addonsCmdName string) (string, error)
 }
 
 func createZipFromDir(sourceDir, zipPath string) error {
-	_, zipWriter, cleanup, err := createZipFile(zipPath)
-	if err != nil {
-		return err
+	outputDir := filepath.Dir(zipPath)
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		return fmt.Errorf("failed to create output directory: %w", err)
 	}
-	defer cleanup()
+	output, err := os.OpenRoot(outputDir)
+	if err != nil {
+		return fmt.Errorf("failed to open output directory: %w", err)
+	}
+	defer output.Close()
 
-	return filepath.WalkDir(sourceDir, func(path string, d fs.DirEntry, walkErr error) error {
+	// Write to a new owner-only file and replace the destination directory entry
+	// only after the zip is complete. Never open the existing destination.
+	tempName := ".k2s-backup-" + rand.Text() + ".tmp"
+	zipFile, err := output.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("failed to create temporary zip file: %w", err)
+	}
+	closed := false
+	published := false
+	defer func() {
+		if !closed {
+			_ = zipFile.Close()
+		}
+		if !published {
+			_ = output.Remove(tempName)
+		}
+	}()
+
+	zipWriter := zip.NewWriter(zipFile)
+	if err := filepath.WalkDir(sourceDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -348,35 +372,22 @@ func createZipFromDir(sourceDir, zipPath string) error {
 			return nil
 		}
 		return addFileToZip(zipWriter, sourceDir, path, d)
-	})
-}
-
-func createZipFile(zipPath string) (zipFile *os.File, zipWriter *zip.Writer, cleanup func(), err error) {
-	if err := os.MkdirAll(filepath.Dir(zipPath), 0o755); err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create output directory: %w", err)
+	}); err != nil {
+		return err
 	}
-
-	// The archive can contain private data (e.g. registry images), so keep it owner-only,
-	// also when overwriting an existing file, and only truncate once that is ensured.
-	zipFile, err = os.OpenFile(zipPath, os.O_WRONLY|os.O_CREATE, 0o600)
+	if err := zipWriter.Close(); err != nil {
+		return fmt.Errorf("failed to finalize zip archive: %w", err)
+	}
+	err = zipFile.Close()
+	closed = true
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create zip file: %w", err)
+		return fmt.Errorf("failed to close zip file: %w", err)
 	}
-	if err := zipFile.Chmod(0o600); err != nil {
-		_ = zipFile.Close()
-		return nil, nil, nil, fmt.Errorf("failed to restrict permissions of zip file: %w", err)
+	if err := output.Rename(tempName, filepath.Base(zipPath)); err != nil {
+		return fmt.Errorf("failed to publish zip file: %w", err)
 	}
-	if err := zipFile.Truncate(0); err != nil {
-		_ = zipFile.Close()
-		return nil, nil, nil, fmt.Errorf("failed to truncate zip file: %w", err)
-	}
-
-	zipWriter = zip.NewWriter(zipFile)
-	cleanup = func() {
-		_ = zipWriter.Close()
-		_ = zipFile.Close()
-	}
-	return zipFile, zipWriter, cleanup, nil
+	published = true
+	return nil
 }
 
 func addFileToZip(zipWriter *zip.Writer, sourceDir string, filePath string, d fs.DirEntry) error {

@@ -137,6 +137,7 @@ sudo ./k2s addons restore registry
 ```
 
 When `-f` is omitted, backups are written to and looked up in `$TMPDIR/k2s/Addons` (`/tmp/k2s/Addons` by default).
+When running as root, use `-f` to save the backup under a directory you trust and that other users cannot modify.
 
 Other addons are rejected with a *not supported* error before anything is changed. Backups that record an infrastructure node selector cannot be restored on a Linux host, because selector placement is supported on *Windows*-hosted clusters only.
 

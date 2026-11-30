@@ -4,7 +4,9 @@
 package backup
 
 import (
+	"archive/zip"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -91,23 +93,55 @@ var _ = Describe("backup pkg", func() {
 		})
 	})
 
-	Describe("createZipFile", func() {
-		It("restricts permissions and truncates an existing file", func() {
-			zipPath := filepath.Join(GinkgoT().TempDir(), "backup.zip")
+	Describe("createZipFromDir", func() {
+		var sourceDir, outputDir, zipPath string
+
+		BeforeEach(func() {
+			sourceDir = GinkgoT().TempDir()
+			outputDir = GinkgoT().TempDir()
+			zipPath = filepath.Join(outputDir, "backup.zip")
+			Expect(os.WriteFile(filepath.Join(sourceDir, "backup.json"), []byte("{}"), 0o600)).To(Succeed())
+		})
+
+		It("replaces an existing file with an owner-only archive", func() {
 			Expect(os.WriteFile(zipPath, []byte("stale content"), 0o644)).To(Succeed())
-
-			_, _, cleanup, err := createZipFile(zipPath)
-			Expect(err).NotTo(HaveOccurred())
-			cleanup()
-
+			Expect(createZipFromDir(sourceDir, zipPath)).To(Succeed())
 			info, err := os.Stat(zipPath)
 			Expect(err).NotTo(HaveOccurred())
 			if runtime.GOOS != "windows" {
 				Expect(info.Mode().Perm()).To(Equal(os.FileMode(0o600)))
 			}
-			data, err := os.ReadFile(zipPath)
+			archive, err := zip.OpenReader(zipPath)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(data).NotTo(Equal([]byte("stale content")))
+			DeferCleanup(archive.Close)
+			Expect(fs.ReadFile(archive, "backup.json")).To(BeEquivalentTo("{}"))
+		})
+
+		It("replaces a destination symlink without modifying its target", func() {
+			if runtime.GOOS == "windows" {
+				Skip("creating a symlink can require additional privileges on Windows")
+			}
+			target := filepath.Join(GinkgoT().TempDir(), "existing.txt")
+			Expect(os.WriteFile(target, []byte("keep me"), 0o600)).To(Succeed())
+			Expect(os.Symlink(target, zipPath)).To(Succeed())
+
+			Expect(createZipFromDir(sourceDir, zipPath)).To(Succeed())
+
+			info, err := os.Lstat(zipPath)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(info.Mode().IsRegular()).To(BeTrue())
+			Expect(os.ReadFile(target)).To(BeEquivalentTo("keep me"))
+		})
+
+		It("preserves the existing archive and cleans up if packaging fails", func() {
+			Expect(os.WriteFile(zipPath, []byte("previous backup"), 0o600)).To(Succeed())
+
+			Expect(createZipFromDir(filepath.Join(sourceDir, "missing"), zipPath)).NotTo(Succeed())
+
+			Expect(os.ReadFile(zipPath)).To(BeEquivalentTo("previous backup"))
+			entries, err := os.ReadDir(outputDir)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(entries).To(HaveLen(1))
 		})
 	})
 })

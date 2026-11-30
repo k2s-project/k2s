@@ -168,7 +168,7 @@ The Go CLI uses a **provider pattern** to abstract all platform-specific operati
 | `image.go` | `ImageProvider` — List, Pull, Remove, Build, Import, Export, Tag, Push, Clean, Repair, RegistryAdd, RegistryRemove |
 | `node.go` | `NodeProvider` — Add, Remove, Rename, Start, Stop |
 | `system.go` | `SystemProvider` — Dump, Upgrade, Package, Reset, ResetNetwork, Compact, Backup, Restore, CertificateRenew, CertificateAutoRotation, Check |
-| `addon.go` | `AddonProvider` — Enable, Disable, List, Status, Export, Import, RunCommand |
+| `addon.go` | `AddonProvider` — Enable, Disable, List, Status, Export, Import, Backup, ValidateRestore, Restore, RunCommand |
 | `errors.go` | `ErrNotSupported` sentinel, `UnsupportedOperationError`, `NotSupportedError()` helper, `ProviderFailure` |
 | `registry_windows.go` | Build-tagged factory creating Windows providers |
 | `registry_linux.go` | Build-tagged factory creating Linux providers (prints the experimental warning) |

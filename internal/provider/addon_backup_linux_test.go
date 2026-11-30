@@ -9,6 +9,7 @@ package provider
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,6 +64,15 @@ var _ = Describe("Linux addon backup and restore", func() {
 	})
 	It("requires the registry repository archive", func() {
 		testRestoreRegistryRequiresRepositoryArchive(newAddonBackupTestT())
+	})
+	It("reports restore-specific guidance for Linux-incompatible selectors", func() {
+		testRestoreSelectorHasLinuxSpecificGuidance(newAddonBackupTestT())
+	})
+	It("binds kubectl arguments to the validated kubeconfig and context", func() {
+		testRegistryKubectlArgsUseValidatedKubeconfig(newAddonBackupTestT())
+	})
+	It("returns ConfigMap apply errors after bringing the registry back up", func() {
+		testRestoreRegistryReturnsConfigMapApplyErrors(newAddonBackupTestT())
 	})
 	It("replaces conflicting objects when applying backup files", func() {
 		testApplyBackupFilesReplacesObjectsOnConflict(newAddonBackupTestT())
@@ -131,7 +141,10 @@ func stubAddonCommands(t addonBackupTestT, kubectl func(args []string) ([]byte, 
 	t.Helper()
 	fake := &fakeAddonCommands{kubectl: kubectl}
 	original := linuxAddonCommandOutput
-	linuxAddonCommandOutput = func(name string, args ...string) ([]byte, error) {
+	originalWithContext := linuxAddonCommandOutputWithContext
+	originalKubectlArgs := registryKubectlArgs
+	registryKubectlArgs = func() ([]string, error) { return nil, nil }
+	run := func(name string, args ...string) ([]byte, error) {
 		fake.calls = append(fake.calls, strings.Join(append([]string{name}, args...), " "))
 		switch name {
 		case "kubectl":
@@ -150,7 +163,15 @@ func stubAddonCommands(t addonBackupTestT, kubectl func(args []string) ([]byte, 
 			return nil, nil
 		}
 	}
-	t.Cleanup(func() { linuxAddonCommandOutput = original })
+	linuxAddonCommandOutput = run
+	linuxAddonCommandOutputWithContext = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		return run(name, args...)
+	}
+	t.Cleanup(func() {
+		linuxAddonCommandOutput = original
+		linuxAddonCommandOutputWithContext = originalWithContext
+		registryKubectlArgs = originalKubectlArgs
+	})
 	return fake
 }
 
@@ -201,6 +222,9 @@ func useRegistryDataDir(t addonBackupTestT) string {
 
 func newBackupTestProvider(t addonBackupTestT, enabledAddons ...map[string]string) *linuxAddonProvider {
 	t.Helper()
+	originalLockPath := registryOperationLockPath
+	registryOperationLockPath = filepath.Join(t.TempDir(), "registry-addon.lock")
+	t.Cleanup(func() { registryOperationLockPath = originalLockPath })
 	configDir := t.TempDir()
 	data, err := json.Marshal(map[string]any{"EnabledAddons": enabledAddons})
 	if err != nil {
@@ -622,6 +646,72 @@ func testRestoreRegistryRequiresRepositoryArchive(t addonBackupTestT) {
 	}
 	if len(fake.calls) != 0 {
 		t.Fatalf("expected no commands, got: %v", fake.calls)
+	}
+}
+
+func testRestoreSelectorHasLinuxSpecificGuidance(t addonBackupTestT) {
+	err := validateLinuxAddonRestore(AddonRestoreConfig{
+		AddonName:         "registry",
+		Implementation:    "registry",
+		InfraNodeSelector: "pool=infra",
+		BackupDir:         t.TempDir(),
+	})
+
+	if !errors.Is(err, ErrNotSupported) || !strings.Contains(err.Error(), "Windows-hosted clusters") ||
+		strings.Contains(err.Error(), "--infra-node-selector") {
+		t.Fatalf("expected restore-specific Linux support guidance, got: %v", err)
+	}
+}
+
+func testRegistryKubectlArgsUseValidatedKubeconfig(t addonBackupTestT) {
+	path := filepath.Join(t.TempDir(), "config")
+	writeTestFile(t, path, "apiVersion: v1\ncurrent-context: k2s-context\ncontexts:\n- name: k2s-context\n  context:\n    cluster: k2s\n    user: admin\n")
+	previous := os.Getenv("KUBECONFIG")
+	if err := os.Setenv("KUBECONFIG", path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Setenv("KUBECONFIG", previous) })
+
+	args, err := registryKubectlArgs()
+	if err != nil {
+		t.Fatalf("registryKubectlArgs() failed: %v", err)
+	}
+	want := []string{"--kubeconfig", path, "--context", "k2s-context"}
+	if !slices.Equal(args, want) {
+		t.Fatalf("kubectl context args = %v, want %v", args, want)
+	}
+}
+
+func testRestoreRegistryReturnsConfigMapApplyErrors(t addonBackupTestT) {
+	dataDir := useRegistryDataDir(t)
+	writeTestFile(t, filepath.Join(dataDir, "repository", "old"), "old data")
+	backupDir := t.TempDir()
+	writeTestArchive(t, filepath.Join(backupDir, registryRepositoryArchive), []tar.Header{
+		{Name: "repository/", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "repository/new", Typeflag: tar.TypeReg, Mode: 0o644},
+	})
+	writeTestFile(t, filepath.Join(backupDir, registryConfigBackupFile), "{}")
+	fake := stubAddonCommands(t, func(args []string) ([]byte, error) {
+		if args[0] == "apply" {
+			return nil, errors.New("API unavailable")
+		}
+		return nil, nil
+	})
+
+	err := restoreRegistry(backupDir, []string{registryRepositoryArchive, registryConfigBackupFile})
+
+	if err == nil || !strings.Contains(err.Error(), "restoring ConfigMap 'registry-config' failed") ||
+		!strings.Contains(err.Error(), "API unavailable") {
+		t.Fatalf("expected ConfigMap restore failure, got: %v", err)
+	}
+	want := []string{
+		"scale statefulset registry -n registry --replicas=0",
+		"get pods -n registry -l app=registry -o name --request-timeout=<n>s",
+		"apply --server-side --force-conflicts --field-manager=k2s-addon-restore -f " + filepath.Join(backupDir, registryConfigBackupFile),
+		"scale statefulset registry -n registry --replicas=1",
+	}
+	if got := fake.kubectlCalls(); !slices.Equal(got, want) {
+		t.Fatalf("unexpected kubectl calls:\n got: %v\nwant: %v", got, want)
 	}
 }
 

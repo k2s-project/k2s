@@ -15,7 +15,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -92,6 +91,15 @@ func runBackup(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	zipPath, err := cmd.Flags().GetString(fileFlagName)
+	if err != nil {
+		return err
+	}
+	zipPath, err = defaultZipPathIfEmpty(zipPath, impl.AddonsCmdName)
+	if err != nil {
+		return err
+	}
+
 	stagingDir, cleanup, err := createStagingDir("k2s-addon-backup-*")
 	if err != nil {
 		return err
@@ -124,15 +132,6 @@ func runBackup(cmd *cobra.Command, args []string) error {
 	}
 	if len(manifest.Files) == 0 {
 		slog.Info("Addon backup contains no files; creating metadata-only backup zip", "addon", addon.Metadata.Name, "implementation", impl.Name)
-	}
-
-	zipPath, err := cmd.Flags().GetString(fileFlagName)
-	if err != nil {
-		return err
-	}
-	zipPath, err = defaultZipPathIfEmpty(zipPath, impl.AddonsCmdName)
-	if err != nil {
-		return err
 	}
 
 	if err := createZipFromDir(stagingDir, zipPath); err != nil {
@@ -279,7 +278,20 @@ func ensureK8sContext(cmd *cobra.Command) error {
 }
 
 func createStagingDir(pattern string) (dir string, cleanup func(), err error) {
-	dir, err = os.MkdirTemp("", pattern)
+	parent, err := ac.EnsureAddonStagingDir()
+	if err != nil {
+		return "", nil, err
+	}
+	return createStagingDirIn(parent, pattern)
+}
+
+func createStagingDirIn(parent, pattern string) (dir string, cleanup func(), err error) {
+	if parent != "" {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return "", nil, fmt.Errorf("failed to create staging directory parent: %w", err)
+		}
+	}
+	dir, err = os.MkdirTemp(parent, pattern)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create temp dir: %w", err)
 	}
@@ -318,12 +330,9 @@ func readAndValidateManifest(manifestPath string) (backupManifest, error) {
 func defaultZipPathIfEmpty(zipPath string, addonsCmdName string) (string, error) {
 	zipPath = strings.TrimSpace(zipPath)
 	if zipPath == "" {
-		wd := filepath.Join(os.TempDir(), "k2s", "Addons")
-		if runtime.GOOS == "windows" {
-			wd = `C:\Temp\k2s\Addons`
-		}
-		if err := os.MkdirAll(wd, 0o755); err != nil {
-			return "", fmt.Errorf("failed to create default addons backup directory: %w", err)
+		wd, err := ac.EnsureDefaultBackupDir()
+		if err != nil {
+			return "", err
 		}
 		safe := strings.NewReplacer(" ", "_", "\\", "_", "/", "_").Replace(addonsCmdName)
 		zipPath = filepath.Join(wd, fmt.Sprintf("%s_backup_%s.zip", safe, time.Now().Format("20060102_150405")))

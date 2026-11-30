@@ -220,6 +220,10 @@ func (p *windowsAddonProvider) Restore(cfg AddonRestoreConfig) error {
 	return p.runAddonScript(filepath.Join(cfg.AddonDirectory, "Restore.ps1"), cfg.ShowOutput, backupDirParam(cfg.BackupDir))
 }
 
+func (p *windowsAddonProvider) ValidateRestore(AddonRestoreConfig) error {
+	return nil
+}
+
 func (p *windowsAddonProvider) runAddonScript(scriptPath string, showOutput bool, params ...string) error {
 	allParams := make([]string, 0, len(params)+1)
 	allParams = append(allParams, params...)

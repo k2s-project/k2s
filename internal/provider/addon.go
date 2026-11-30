@@ -33,6 +33,9 @@ type AddonProvider interface {
 	// extracted from a backup archive into config.BackupDir.
 	Restore(config AddonRestoreConfig) error
 
+	// ValidateRestore checks whether a backup can be restored without changing cluster state.
+	ValidateRestore(config AddonRestoreConfig) error
+
 	// RunCommand executes an arbitrary addon command (e.g., enable, disable,
 	// update) as defined in the addon.manifest.yaml. The generic addon command
 	// handler uses this to dispatch manifest-defined operations through the

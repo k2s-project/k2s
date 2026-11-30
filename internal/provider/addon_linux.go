@@ -129,6 +129,14 @@ func (p *linuxAddonProvider) Enable(cfg AddonEnableConfig) error {
 }
 
 func (p *linuxAddonProvider) enableRegistry(cfg AddonEnableConfig) error {
+	return p.enableRegistryWithOptions(cfg, false)
+}
+
+func (p *linuxAddonProvider) enableRegistryForRestore(cfg AddonEnableConfig) error {
+	return p.enableRegistryWithOptions(cfg, true)
+}
+
+func (p *linuxAddonProvider) enableRegistryWithOptions(cfg AddonEnableConfig, deferRollout bool) error {
 	if p.isAddonEnabledInConfig("registry") {
 		return fmt.Errorf("addon 'registry' is already enabled, nothing to do")
 	}
@@ -177,6 +185,9 @@ func (p *linuxAddonProvider) enableRegistry(cfg AddonEnableConfig) error {
 		if entry.Name() == "persistent-volume.yaml" {
 			data = []byte(strings.Replace(string(data), "__STORAGE_NODE__", storageNode, 1))
 		}
+		if deferRollout && entry.Name() == "statefulset.yaml" {
+			data = []byte(strings.Replace(string(data), "replicas: 1", "replicas: 0", 1))
+		}
 		if err := os.WriteFile(dstPath, data, 0o644); err != nil {
 			return fmt.Errorf("writing rendered %s: %w", entry.Name(), err)
 		}
@@ -192,14 +203,16 @@ func (p *linuxAddonProvider) enableRegistry(cfg AddonEnableConfig) error {
 		return fmt.Errorf("kubectl apply -k registry failed: %w", err)
 	}
 
-	// 5. Wait for registry statefulset rollout
-	rolloutCmd := exec.Command("kubectl", "rollout", "status", "statefulset/registry", "-n", "registry", "--timeout=180s")
-	if cfg.ShowOutput {
-		rolloutCmd.Stdout = os.Stdout
-		rolloutCmd.Stderr = os.Stderr
-	}
-	if err := rolloutCmd.Run(); err != nil {
-		return fmt.Errorf("registry rollout failed: %w", err)
+	if !deferRollout {
+		// 5. Wait for registry statefulset rollout
+		rolloutCmd := exec.Command("kubectl", "rollout", "status", "statefulset/registry", "-n", "registry", "--timeout=180s")
+		if cfg.ShowOutput {
+			rolloutCmd.Stdout = os.Stdout
+			rolloutCmd.Stderr = os.Stderr
+		}
+		if err := rolloutCmd.Run(); err != nil {
+			return fmt.Errorf("registry rollout failed: %w", err)
+		}
 	}
 
 	// 6. Ensure /etc/hosts has k2s.registry.local pointing to node IP

@@ -10,6 +10,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,13 +18,16 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/k2s-project/k2s/internal/providers/kubeconfig"
 	"github.com/k2s-project/k2s/internal/version"
 )
 
@@ -48,10 +52,25 @@ const (
 var (
 	// linuxRegistryDataDir is the host directory backing the registry
 	// PersistentVolume (see enableRegistry).
-	linuxRegistryDataDir = "/registry"
+	linuxRegistryDataDir      = "/registry"
+	registryOperationLockPath = "/run/lock/k2s-registry-addon.lock"
 
 	registryPodsTerminationTimeout = 180 * time.Second
 	registryPodsPollInterval       = 2 * time.Second
+	registryKubectlArgs            = func() ([]string, error) {
+		path := os.Getenv("KUBECONFIG")
+		if path == "" {
+			return nil, errors.New("KUBECONFIG is not set to the validated K2s kubeconfig")
+		}
+		cfg, err := kubeconfig.FromFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("reading validated K2s kubeconfig failed: %w", err)
+		}
+		if cfg.CurrentContext == "" {
+			return nil, errors.New("validated K2s kubeconfig has no current context")
+		}
+		return []string{"--kubeconfig", path, "--context", cfg.CurrentContext}, nil
+	}
 
 	// kubectlConflictPattern matches an HTTP 409 from the API server, e.g.
 	// "Error from server (Conflict): ... the object has been modified".
@@ -62,7 +81,27 @@ var (
 // out of the output so that warnings cannot corrupt exported manifests; it is
 // part of the returned error instead.
 var linuxAddonCommandOutput = func(name string, args ...string) ([]byte, error) {
-	cmd := exec.Command(name, args...)
+	if name == "kubectl" {
+		contextArgs, err := registryKubectlArgs()
+		if err != nil {
+			return nil, err
+		}
+		args = append(contextArgs, args...)
+	}
+	return linuxAddonCommandOutputWithContext(context.Background(), name, args...)
+}
+
+var linuxAddonCommandOutputWithContext = runLinuxAddonCommandOutputWithContext
+
+func runLinuxAddonCommandOutputWithContext(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+			return err
+		}
+		return nil
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -120,6 +159,13 @@ func (p *linuxAddonProvider) Backup(cfg AddonBackupConfig) error {
 	if err != nil {
 		return err
 	}
+	if name == "registry" {
+		unlock, err := lockRegistryAddonOperation()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 
 	implementation := configImplementation(cfg.AddonName, cfg.Implementation)
 	if !p.isAddonEnabledInConfig(cfg.AddonName, implementation) {
@@ -159,7 +205,14 @@ func (p *linuxAddonProvider) Restore(cfg AddonRestoreConfig) error {
 	if err != nil {
 		return err
 	}
-	if err := rejectInfraNodeSelector(nil, map[string]string{"InfraNodeSelector": cfg.InfraNodeSelector}); err != nil {
+	if name == "registry" {
+		unlock, err := lockRegistryAddonOperation()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	if err := validateLinuxAddonRestore(cfg); err != nil {
 		return err
 	}
 
@@ -168,17 +221,18 @@ func (p *linuxAddonProvider) Restore(cfg AddonRestoreConfig) error {
 	if err != nil {
 		return err
 	}
-	if handler.validate != nil && len(files) > 0 {
-		if err := handler.validate(cfg.BackupDir, files); err != nil {
-			return err
-		}
-	}
 
-	if err := p.Enable(AddonEnableConfig{
+	enableConfig := AddonEnableConfig{
 		Name:           cfg.AddonName,
 		Implementation: configImplementation(cfg.AddonName, cfg.Implementation),
 		ShowOutput:     cfg.ShowOutput,
-	}); err != nil {
+	}
+	if name == "registry" && len(files) > 0 {
+		err = p.enableRegistryForRestore(enableConfig)
+	} else {
+		err = p.Enable(enableConfig)
+	}
+	if err != nil {
 		return fmt.Errorf("enabling addon '%s' for restore failed: %w", name, err)
 	}
 
@@ -193,6 +247,64 @@ func (p *linuxAddonProvider) Restore(cfg AddonRestoreConfig) error {
 	}
 	slog.Info("[AddonRestore] Restore completed", "name", name)
 	return nil
+}
+
+func (p *linuxAddonProvider) ValidateRestore(cfg AddonRestoreConfig) error {
+	return validateLinuxAddonRestore(cfg)
+}
+
+func (h linuxAddonDataHandler) validateBackup(backupDir string, files []string) error {
+	if h.validate != nil && len(files) > 0 {
+		return h.validate(backupDir, files)
+	}
+	return nil
+}
+
+func validateLinuxAddonRestore(cfg AddonRestoreConfig) error {
+	name := addonCmdName(cfg.AddonName, cfg.Implementation)
+	handler, err := linuxAddonDataHandlerFor("addons restore", name)
+	if err != nil {
+		return err
+	}
+	selector := strings.TrimSpace(cfg.InfraNodeSelector)
+	if selector != "" {
+		return NotSupportedError("addons restore", fmt.Sprintf(
+			"addon '%s' backup records infrastructure selector %q, which can only be restored on Windows-hosted clusters",
+			name, selector))
+	}
+	files, err := readAddonBackupFiles(cfg.BackupDir)
+	if err != nil {
+		return err
+	}
+	return handler.validateBackup(cfg.BackupDir, files)
+}
+
+func lockRegistryAddonOperation() (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(registryOperationLockPath), 0o755); err != nil {
+		return nil, fmt.Errorf("creating registry operation lock directory failed: %w", err)
+	}
+	lock, err := os.OpenFile(registryOperationLockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("opening registry operation lock failed: %w", err)
+	}
+	info, err := lock.Stat()
+	if err != nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("inspecting registry operation lock failed: %w", err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || stat.Uid != uint32(os.Geteuid()) || info.Mode().Perm()&0o077 != 0 {
+		_ = lock.Close()
+		return nil, fmt.Errorf("registry operation lock must be a root-owned regular file with mode 0600")
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		_ = lock.Close()
+		return nil, fmt.Errorf("locking registry operations failed: %w", err)
+	}
+	return func() {
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+		_ = lock.Close()
+	}, nil
 }
 
 func linuxAddonDataHandlerFor(operation, name string) (linuxAddonDataHandler, error) {
@@ -299,17 +411,24 @@ func applyBackupFiles(backupDir string, files []string) error {
 }
 
 func backupRegistry(backupDir string) (files []string, resultErr error) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	repositoryDir := filepath.Join(linuxRegistryDataDir, "repository")
 	if info, err := os.Stat(repositoryDir); err != nil || !info.IsDir() {
 		return nil, fmt.Errorf("registry repository directory '%s' not found", repositoryDir)
 	}
 
-	replicas, err := quiesceRegistryForBackup()
+	replicas, err := quiesceRegistryForBackup(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
-		if err := restoreRegistryReplicas(replicas); err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		if err := restoreRegistryReplicasContext(cleanupCtx, replicas); err != nil {
 			resultErr = errors.Join(resultErr,
 				fmt.Errorf("restoring registry replica count to %d failed: %w", replicas, err))
 		}
@@ -317,8 +436,11 @@ func backupRegistry(backupDir string) (files []string, resultErr error) {
 
 	// Same archive layout as the Windows backup ('repository/...' relative to the data directory).
 	archivePath := filepath.Join(backupDir, registryRepositoryArchive)
-	if _, err := linuxAddonCommandOutput("sudo", "tar", "-czf", archivePath, "-C", linuxRegistryDataDir, "repository"); err != nil {
+	if _, err := linuxAddonCommandOutputWithContext(ctx, "sudo", "tar", "-czf", archivePath, "-C", linuxRegistryDataDir, "repository"); err != nil {
 		return nil, fmt.Errorf("archiving '%s' failed: %w", repositoryDir, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	files = []string{registryRepositoryArchive}
 
@@ -341,9 +463,13 @@ func backupRegistry(backupDir string) (files []string, resultErr error) {
 	return append(files, registryConfigBackupFile), nil
 }
 
-func quiesceRegistryForBackup() (int, error) {
-	out, err := linuxAddonCommandOutput("kubectl", "get", "statefulset", registryStatefulSet,
-		"-n", registryNamespace, "-o", "jsonpath={.spec.replicas}")
+func quiesceRegistryForBackup(ctx context.Context) (int, error) {
+	args, err := registryKubectlArgs()
+	if err != nil {
+		return 0, err
+	}
+	out, err := linuxAddonCommandOutputWithContext(ctx, "kubectl", append(args, "get", "statefulset", registryStatefulSet,
+		"-n", registryNamespace, "-o", "jsonpath={.spec.replicas}")...)
 	if err != nil {
 		return 0, fmt.Errorf("reading StatefulSet '%s' replica count failed: %w", registryStatefulSet, err)
 	}
@@ -353,8 +479,8 @@ func quiesceRegistryForBackup() (int, error) {
 	}
 
 	slog.Info("[AddonBackup] Scaling registry StatefulSet to 0")
-	if _, err := linuxAddonCommandOutput("kubectl", "scale", "statefulset", registryStatefulSet,
-		"-n", registryNamespace, "--replicas=0"); err != nil {
+	if _, err := linuxAddonCommandOutputWithContext(ctx, "kubectl", append(args, "scale", "statefulset", registryStatefulSet,
+		"-n", registryNamespace, "--replicas=0")...); err != nil {
 		scaleErr := fmt.Errorf("scaling down StatefulSet '%s' failed: %w", registryStatefulSet, err)
 		if restoreErr := restoreRegistryReplicas(replicas); restoreErr != nil {
 			return 0, errors.Join(scaleErr,
@@ -362,7 +488,7 @@ func quiesceRegistryForBackup() (int, error) {
 		}
 		return 0, scaleErr
 	}
-	if !waitForNoRegistryPods() {
+	if !waitForNoRegistryPodsContext(ctx) {
 		waitErr := fmt.Errorf("registry pods did not terminate within %s; backup was not created", registryPodsTerminationTimeout)
 		if restoreErr := restoreRegistryReplicas(replicas); restoreErr != nil {
 			return 0, errors.Join(waitErr,
@@ -374,15 +500,23 @@ func quiesceRegistryForBackup() (int, error) {
 }
 
 func restoreRegistryReplicas(replicas int) error {
-	if _, err := linuxAddonCommandOutput("kubectl", "scale", "statefulset", registryStatefulSet,
-		"-n", registryNamespace, fmt.Sprintf("--replicas=%d", replicas)); err != nil {
+	return restoreRegistryReplicasContext(context.Background(), replicas)
+}
+
+func restoreRegistryReplicasContext(ctx context.Context, replicas int) error {
+	args, err := registryKubectlArgs()
+	if err != nil {
+		return err
+	}
+	if _, err := linuxAddonCommandOutputWithContext(ctx, "kubectl", append(args, "scale", "statefulset", registryStatefulSet,
+		"-n", registryNamespace, fmt.Sprintf("--replicas=%d", replicas))...); err != nil {
 		return fmt.Errorf("scaling StatefulSet '%s' to %d failed: %w", registryStatefulSet, replicas, err)
 	}
 	if replicas == 0 {
 		return nil
 	}
-	if _, err := linuxAddonCommandOutput("kubectl", "rollout", "status", "statefulset", registryStatefulSet,
-		"-n", registryNamespace, "--timeout=300s"); err != nil {
+	if _, err := linuxAddonCommandOutputWithContext(ctx, "kubectl", append(args, "rollout", "status", "statefulset", registryStatefulSet,
+		"-n", registryNamespace, "--timeout=300s")...); err != nil {
 		return fmt.Errorf("StatefulSet '%s' did not become ready in time: %w", registryStatefulSet, err)
 	}
 	return nil
@@ -533,7 +667,8 @@ func restoreRegistry(backupDir string, files []string) error {
 		slog.Info("[AddonRestore] Restoring ConfigMap 'registry-config'", "file", configFile)
 		if _, err := linuxAddonCommandOutput("kubectl", "apply", "--server-side", "--force-conflicts",
 			"--field-manager=k2s-addon-restore", "-f", filepath.Join(backupDir, configFile)); err != nil {
-			slog.Warn("[AddonRestore] Restoring ConfigMap 'registry-config' failed; keeping the current configuration", "error", err)
+			scaleErr := scaleUpRegistryAfterFailure()
+			return errors.Join(fmt.Errorf("restoring ConfigMap 'registry-config' failed: %w", err), scaleErr)
 		}
 		break
 	}
@@ -549,16 +684,21 @@ func restoreRegistry(backupDir string, files []string) error {
 
 // scaleUpRegistryAfterFailure brings the registry back after a failed restore
 // step, so that the addon stays usable and the restore can be retried.
-func scaleUpRegistryAfterFailure() {
+func scaleUpRegistryAfterFailure() error {
 	if _, err := linuxAddonCommandOutput("kubectl", "scale", "statefulset", registryStatefulSet, "-n", registryNamespace, "--replicas=1"); err != nil {
 		slog.Warn("[AddonRestore] Scaling registry StatefulSet back up failed", "error", err)
+		return fmt.Errorf("scaling registry back up failed: %w", err)
 	}
+	return nil
 }
 
 // replaceRegistryRepository extracts the archive next to the live repository
 // and swaps the two directories, so a failed extraction (for example when the
 // disk is full) leaves the existing repository untouched.
 func replaceRegistryRepository(archivePath, repositoryDir string) error {
+	if isMountPoint(repositoryDir) {
+		return replaceMountedRegistryRepository(archivePath, repositoryDir)
+	}
 	stagingDir := filepath.Join(linuxRegistryDataDir, registryRestoreStagingDir)
 	previousDir := filepath.Join(linuxRegistryDataDir, registryRestorePreviousDir)
 	cleanup := func() {
@@ -601,23 +741,107 @@ func replaceRegistryRepository(archivePath, repositoryDir string) error {
 	return nil
 }
 
+func replaceMountedRegistryRepository(archivePath, repositoryDir string) error {
+	stagingDir := filepath.Join(repositoryDir, registryRestoreStagingDir)
+	previousDir := filepath.Join(repositoryDir, registryRestorePreviousDir)
+	if _, err := linuxAddonCommandOutput("sudo", "test", "-e", previousDir); err == nil {
+		return fmt.Errorf("a previous repository from an earlier restore exists in '%s'; recover it before restoring again", previousDir)
+	}
+	if _, err := linuxAddonCommandOutput("sudo", "rm", "-rf", stagingDir); err != nil {
+		return fmt.Errorf("removing stale restore directory failed: %w", err)
+	}
+	if _, err := linuxAddonCommandOutput("sudo", "mkdir", "-p", stagingDir); err != nil {
+		return fmt.Errorf("creating '%s' failed: %w", stagingDir, err)
+	}
+	if _, err := linuxAddonCommandOutput("sudo", "tar", "-xzf", archivePath, "-C", stagingDir); err != nil {
+		_, _ = linuxAddonCommandOutput("sudo", "rm", "-rf", stagingDir)
+		return fmt.Errorf("extracting '%s' failed: %w", registryRepositoryArchive, err)
+	}
+	if _, err := linuxAddonCommandOutput("sudo", "mkdir", "-p", previousDir); err != nil {
+		_, _ = linuxAddonCommandOutput("sudo", "rm", "-rf", stagingDir)
+		return fmt.Errorf("creating '%s' failed: %w", previousDir, err)
+	}
+	stageName := filepath.Base(stagingDir)
+	previousName := filepath.Base(previousDir)
+	if _, err := linuxAddonCommandOutput("sudo", "find", repositoryDir, "-mindepth", "1", "-maxdepth", "1",
+		"!", "-name", stageName, "!", "-name", previousName, "-exec", "mv", "-t", previousDir, "--", "{}", "+"); err != nil {
+		if _, rollbackErr := linuxAddonCommandOutput("sudo", "find", previousDir, "-mindepth", "1", "-maxdepth", "1",
+			"-exec", "mv", "-t", repositoryDir, "--", "{}", "+"); rollbackErr != nil {
+			return fmt.Errorf("moving the existing mounted repository aside failed: %w (rolling back failed; previous data remains in '%s': %v)", err, previousDir, rollbackErr)
+		}
+		_, _ = linuxAddonCommandOutput("sudo", "rm", "-rf", stagingDir, previousDir)
+		return fmt.Errorf("moving the existing mounted repository aside failed: %w", err)
+	}
+	newRepository := filepath.Join(stagingDir, "repository")
+	if _, err := linuxAddonCommandOutput("sudo", "find", newRepository, "-mindepth", "1", "-maxdepth", "1",
+		"-exec", "mv", "-t", repositoryDir, "--", "{}", "+"); err != nil {
+		_, _ = linuxAddonCommandOutput("sudo", "find", repositoryDir, "-mindepth", "1", "-maxdepth", "1",
+			"!", "-name", stageName, "!", "-name", previousName, "-exec", "rm", "-rf", "--", "{}", "+")
+		if _, rollbackErr := linuxAddonCommandOutput("sudo", "find", previousDir, "-mindepth", "1", "-maxdepth", "1",
+			"-exec", "mv", "-t", repositoryDir, "--", "{}", "+"); rollbackErr != nil {
+			return fmt.Errorf("replacing mounted repository failed: %w (rolling back failed; previous data remains in '%s': %v)", err, previousDir, rollbackErr)
+		}
+		_, _ = linuxAddonCommandOutput("sudo", "rm", "-rf", stagingDir, previousDir)
+		return fmt.Errorf("replacing mounted repository failed: %w", err)
+	}
+	if _, err := linuxAddonCommandOutput("sudo", "rm", "-rf", stagingDir, previousDir); err != nil {
+		return fmt.Errorf("removing temporary mounted restore directories failed: %w", err)
+	}
+	return nil
+}
+
+func isMountPoint(path string) bool {
+	data, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 6 {
+			continue
+		}
+		mountPath := strings.NewReplacer(`\040`, " ", `\011`, "\t", `\134`, `\`).Replace(fields[4])
+		if filepath.Clean(mountPath) == filepath.Clean(path) {
+			return true
+		}
+	}
+	return false
+}
+
 func waitForNoRegistryPods() bool {
+	return waitForNoRegistryPodsContext(context.Background())
+}
+
+func waitForNoRegistryPodsContext(ctx context.Context) bool {
 	deadline := time.Now().Add(registryPodsTerminationTimeout)
 	for {
+		if ctx.Err() != nil {
+			return false
+		}
 		// Bound every request by the remaining time, so an unresponsive API server cannot outlast the deadline.
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			return false
 		}
 		requestTimeout := fmt.Sprintf("--request-timeout=%ds", int((remaining+time.Second-1)/time.Second))
-		out, err := linuxAddonCommandOutput("kubectl", "get", "pods", "-n", registryNamespace, "-l", "app=registry", "-o", "name", requestTimeout)
+		args, argsErr := registryKubectlArgs()
+		if argsErr != nil {
+			return false
+		}
+		out, err := linuxAddonCommandOutputWithContext(ctx, "kubectl", append(args, "get", "pods", "-n", registryNamespace, "-l", "app=registry", "-o", "name", requestTimeout)...)
 		if err == nil && strings.TrimSpace(string(out)) == "" {
 			return true
 		}
 		if !time.Now().Before(deadline) {
 			return false
 		}
-		time.Sleep(min(registryPodsPollInterval, time.Until(deadline)))
+		timer := time.NewTimer(min(registryPodsPollInterval, time.Until(deadline)))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C:
+		}
 	}
 }
 

@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -68,7 +67,7 @@ func NewCommand() *cobra.Command {
 		RunE:    runRestore,
 	}
 
-	cmd.Flags().StringP(fileFlagName, fileFlagShorthand, "", "Input zip file path (default: newest matching zip in C:\\Temp\\k2s\\Addons)")
+	cmd.Flags().StringP(fileFlagName, fileFlagShorthand, "", "Input zip file path (default: newest matching zip in the addons backup directory)")
 	cmd.Flags().SortFlags = false
 	cmd.Flags().PrintDefaults()
 
@@ -84,7 +83,7 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	}
 	ac.LogAddons(allAddons)
 
-	zipPath, err := getAndValidateZipPath(cmd, impl.AddonsCmdName)
+	zipPath, defaultArchive, err := getAndValidateZipPath(cmd, impl.AddonsCmdName)
 	if err != nil {
 		return err
 	}
@@ -102,7 +101,7 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	}
 	defer cleanup()
 
-	if err := extractZipToDir(zipPath, stagingDir); err != nil {
+	if err := extractZipToDirWithTrust(zipPath, stagingDir, defaultArchive); err != nil {
 		return err
 	}
 
@@ -111,6 +110,18 @@ func runRestore(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if err := validateManifestTargets(manifest, addon.Metadata.Name, impl.Name); err != nil {
+		return err
+	}
+	context := cmd.Context().Value(common.ContextKeyCmdContext).(*common.CmdContext)
+	restoreConfig := provider.AddonRestoreConfig{
+		AddonName:         addon.Metadata.Name,
+		Implementation:    impl.Name,
+		AddonDirectory:    impl.Directory,
+		BackupDir:         stagingDir,
+		EnableParams:      selectorEnableParams(addon.Metadata.Name, manifest),
+		InfraNodeSelector: strings.TrimSpace(manifest.InfraNodeSelector),
+	}
+	if err := context.Providers().Addon.ValidateRestore(restoreConfig); err != nil {
 		return err
 	}
 	if len(manifest.Files) == 0 {
@@ -130,16 +141,8 @@ func runRestore(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	context := cmd.Context().Value(common.ContextKeyCmdContext).(*common.CmdContext)
-	if err := context.Providers().Addon.Restore(provider.AddonRestoreConfig{
-		AddonName:         addon.Metadata.Name,
-		Implementation:    impl.Name,
-		AddonDirectory:    impl.Directory,
-		BackupDir:         stagingDir,
-		EnableParams:      selectorEnableParams(addon.Metadata.Name, manifest),
-		InfraNodeSelector: strings.TrimSpace(manifest.InfraNodeSelector),
-		ShowOutput:        outputFlag,
-	}); err != nil {
+	restoreConfig.ShowOutput = outputFlag
+	if err := context.Providers().Addon.Restore(restoreConfig); err != nil {
 		return err
 	}
 
@@ -178,27 +181,31 @@ func powershellBool(value bool) string {
 	return "$false"
 }
 
-func getAndValidateZipPath(cmd *cobra.Command, addonsCmdName string) (string, error) {
+func getAndValidateZipPath(cmd *cobra.Command, addonsCmdName string) (string, bool, error) {
 	zipPath, err := cmd.Flags().GetString(fileFlagName)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	zipPath = strings.TrimSpace(zipPath)
+	defaultArchive := zipPath == ""
 	if zipPath == "" {
 		latest, err := findLatestBackupZip(addonsCmdName)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		zipPath = latest
 	}
 	if !k2sos.PathExists(zipPath) {
-		return "", fmt.Errorf("backup file not found: %s", zipPath)
+		return "", false, fmt.Errorf("backup file not found: %s", zipPath)
 	}
-	return zipPath, nil
+	return zipPath, defaultArchive, nil
 }
 
 func findLatestBackupZip(addonsCmdName string) (string, error) {
-	backupDir := defaultAddonsBackupDir()
+	backupDir, err := ac.EnsureDefaultBackupDir()
+	if err != nil {
+		return "", err
+	}
 	safe := strings.NewReplacer(" ", "_", "\\\\", "_", "/", "_").Replace(addonsCmdName)
 	pattern := filepath.Join(backupDir, fmt.Sprintf("%s_backup_*.zip", safe))
 
@@ -233,10 +240,7 @@ func findLatestBackupZip(addonsCmdName string) (string, error) {
 }
 
 func defaultAddonsBackupDir() string {
-	if runtime.GOOS == "windows" {
-		return `C:\Temp\k2s\Addons`
-	}
-	return filepath.Join(os.TempDir(), "k2s", "Addons")
+	return ac.DefaultBackupDir()
 }
 
 func loadAddonAndImpl(args []string) (allAddons addons.Addons, addon addons.Addon, impl addons.Implementation, err error) {
@@ -254,7 +258,20 @@ func loadAddonAndImpl(args []string) (allAddons addons.Addons, addon addons.Addo
 }
 
 func createStagingDir(pattern string) (dir string, cleanup func(), err error) {
-	dir, err = os.MkdirTemp("", pattern)
+	parent, err := ac.EnsureAddonStagingDir()
+	if err != nil {
+		return "", nil, err
+	}
+	return createStagingDirIn(parent, pattern)
+}
+
+func createStagingDirIn(parent, pattern string) (dir string, cleanup func(), err error) {
+	if parent != "" {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return "", nil, fmt.Errorf("failed to create staging directory parent: %w", err)
+		}
+	}
+	dir, err = os.MkdirTemp(parent, pattern)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create temp dir: %w", err)
 	}
@@ -347,11 +364,15 @@ func readAndValidateManifest(manifestPath string) (backupManifest, error) {
 }
 
 func extractZipToDir(zipPath, destinationDir string) error {
-	r, err := zip.OpenReader(zipPath)
+	return extractZipToDirWithTrust(zipPath, destinationDir, false)
+}
+
+func extractZipToDirWithTrust(zipPath, destinationDir string, trustedDefault bool) error {
+	r, closeReader, err := openZipReader(zipPath, trustedDefault)
 	if err != nil {
 		return fmt.Errorf("failed to open zip: %w", err)
 	}
-	defer r.Close()
+	defer closeReader()
 
 	base, err := filepath.Abs(destinationDir)
 	if err != nil {

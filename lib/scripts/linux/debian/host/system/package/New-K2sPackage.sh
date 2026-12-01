@@ -210,10 +210,16 @@ for f in LICENSE README.md VERSION; do
 done
 
 # Debian packages
-k8s_version="$(sed -n '/function Get-DefaultK8sVersion/,/^}/p' \
-  "$K2S_INSTALL_DIR/lib/modules/windows/infra/k2s.infra.module/config/config.module.psm1" 2>/dev/null \
-  | grep -Eo "v[0-9]+\.[0-9]+\.[0-9]+" | head -n1 || true)"
-[[ -n "$k8s_version" ]] || { k2s_log ERROR "[Package] cannot resolve default Kubernetes version"; exit 1; }
+config_rel="lib/modules/windows/infra/k2s.infra.module/config/config.module.psm1"
+repo_root="$(cd "$script_dir/../../../../../../.." && pwd)"
+k8s_version=""
+for root in "$K2S_INSTALL_DIR" "$repo_root"; do
+  [[ -f "$root/$config_rel" ]] || continue
+  k8s_version="$(sed -n '/function Get-DefaultK8sVersion/,/^}/p' "$root/$config_rel" \
+    | grep -Eo "v[0-9]+\.[0-9]+\.[0-9]+" | head -n1 || true)"
+  [[ -z "$k8s_version" ]] || break
+done
+[[ -n "$k8s_version" ]] || { k2s_log ERROR "[Package] cannot resolve default Kubernetes version from '$K2S_INSTALL_DIR/$config_rel' or '$repo_root/$config_rel'"; exit 1; }
 
 pkg_dir="$stage/packages/$os_name"
 mkdir -p "$pkg_dir/kubernetes" "$pkg_dir/buildah" "$stage/images"

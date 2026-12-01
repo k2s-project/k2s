@@ -54,16 +54,44 @@ esac
 [[ "$package_name" == *.zip ]] || { k2s_log ERROR "[Package] package name must end with .zip"; exit 1; }
 [[ "$package_name" != */* ]] || { k2s_log ERROR "[Package] package name must not contain path separators"; exit 1; }
 
-missing_cmds=()
-for cmd in zip sha256sum apt-get dpkg-query dpkg-deb skopeo; do
-  command -v "$cmd" >/dev/null 2>&1 || missing_cmds+=("$cmd")
-done
-if (( ${#missing_cmds[@]} > 0 )); then
-  k2s_log ERROR "[Package] Required command(s) not available: ${missing_cmds[*]}"
-  k2s_log ERROR "[Package] On Debian install them with: sudo apt-get install -y zip skopeo (sha256sum, dpkg and apt come with the base system)"
-  exit 1
-fi
+# Required tools and the Debian package providing each of them
+declare -A tool_packages=([zip]=zip [skopeo]=skopeo [sha256sum]=coreutils [apt-get]=apt [dpkg-query]=dpkg [dpkg-deb]=dpkg)
+find_missing_tools() {
+  missing_cmds=()
+  local cmd
+  for cmd in zip sha256sum apt-get dpkg-query dpkg-deb skopeo; do
+    command -v "$cmd" >/dev/null 2>&1 || missing_cmds+=("$cmd")
+  done
+}
 
+find_missing_tools
+if (( ${#missing_cmds[@]} > 0 )); then
+  missing_pkgs=()
+  for cmd in "${missing_cmds[@]}"; do
+    k2s_log WARN "[Package] Required tool '$cmd' is missing (Debian package '${tool_packages[$cmd]}')"
+    missing_pkgs+=("${tool_packages[$cmd]}")
+  done
+  if command -v apt-get >/dev/null 2>&1 && [[ "$(id -u)" -eq 0 ]]; then
+    mapfile -t missing_pkgs < <(printf '%s\n' "${missing_pkgs[@]}" | sort -u)
+    k2s_log INFO "[Package] Trying to install the missing package(s) online: ${missing_pkgs[*]}"
+    apt_opts=(-o Acquire::Retries=2)
+    [[ -n "$proxy" ]] && apt_opts+=(-o "Acquire::http::Proxy=$proxy" -o "Acquire::https::Proxy=$proxy")
+    if DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update -qq \
+      && DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y "${missing_pkgs[@]}"; then
+      k2s_log INFO "[Package] Installation finished, re-checking required tools"
+    else
+      k2s_log ERROR "[Package] Online installation of the missing package(s) failed"
+    fi
+    find_missing_tools
+  else
+    k2s_log WARN "[Package] Cannot install automatically (apt-get unavailable or not running as root)"
+  fi
+  if (( ${#missing_cmds[@]} > 0 )); then
+    k2s_log ERROR "[Package] Required command(s) still not available: ${missing_cmds[*]}"
+    k2s_log ERROR "[Package] Install them manually, e.g.: sudo apt-get install -y zip skopeo"
+    exit 1
+  fi
+fi
 nodeext_scripts="$K2S_INSTALL_DIR/cfg/nodeextension/$os_name/scripts"
 [[ -d "$nodeext_scripts" ]] || { k2s_log ERROR "[Package] unsupported OS '$os_name' (no $nodeext_scripts)"; exit 1; }
 [[ -x "$K2S_INSTALL_DIR/k2s" ]] || { k2s_log ERROR "[Package] k2s binary not found in $K2S_INSTALL_DIR; build it first"; exit 1; }

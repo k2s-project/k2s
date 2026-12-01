@@ -975,11 +975,7 @@ foreach ($planEntry in $importPlan) {
                 # instead of kubemaster so enable can install them offline on the correct host.
                 $debianPkgDir = Join-Path $packagesExtractDir 'debianpackages'
                 if (Test-Path $debianPkgDir) {
-                    # Must match the folder naming of Install-DebianPackages (.<addon>_<implementation>)
-                    $debDirName = $addon.name
-                    if (-not [string]::IsNullOrWhiteSpace($addon.implementation) -and $addon.implementation -ne $addon.name) {
-                        $debDirName += "_$($addon.implementation)"
-                    }
+                    $debDirName = Get-AddonDebianPackageCacheName -Addon $addon.name -Implementation $addon.implementation
                     if ($null -ne $targetNode -and $targetNode.Kind -eq 'LinuxWorker') {
                         $nodeIp = $targetNode.IpAddress
                         $nodeUser = $targetNode.Username

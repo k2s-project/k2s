@@ -54,9 +54,15 @@ esac
 [[ "$package_name" == *.zip ]] || { k2s_log ERROR "[Package] package name must end with .zip"; exit 1; }
 [[ "$package_name" != */* ]] || { k2s_log ERROR "[Package] package name must not contain path separators"; exit 1; }
 
-for cmd in zip sha256sum apt-get dpkg-query; do
-  k2s_require_command "$cmd"
+missing_cmds=()
+for cmd in zip sha256sum apt-get dpkg-query dpkg-deb skopeo; do
+  command -v "$cmd" >/dev/null 2>&1 || missing_cmds+=("$cmd")
 done
+if (( ${#missing_cmds[@]} > 0 )); then
+  k2s_log ERROR "[Package] Required command(s) not available: ${missing_cmds[*]}"
+  k2s_log ERROR "[Package] On Debian install them with: sudo apt-get install -y zip skopeo (sha256sum, dpkg and apt come with the base system)"
+  exit 1
+fi
 
 nodeext_scripts="$K2S_INSTALL_DIR/cfg/nodeextension/$os_name/scripts"
 [[ -d "$nodeext_scripts" ]] || { k2s_log ERROR "[Package] unsupported OS '$os_name' (no $nodeext_scripts)"; exit 1; }

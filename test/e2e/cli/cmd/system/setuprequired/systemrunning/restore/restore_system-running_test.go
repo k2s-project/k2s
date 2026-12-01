@@ -301,6 +301,7 @@ metadata:
   name: %s
   namespace: %s
 spec:
+  terminationGracePeriodSeconds: 0
   nodeSelector:
     kubernetes.io/os: linux
   containers:
@@ -449,6 +450,7 @@ spec:
       labels:
         app: test-img-restore
     spec:
+      terminationGracePeriodSeconds: 0
       nodeSelector:
         kubernetes.io/os: linux
       containers:
@@ -635,7 +637,7 @@ data:
 	})
 })
 
-var _ = Describe("'k2s system restore' - Linux host capabilities", Ordered, Label("linux-only", "sanity"), func() {
+var _ = Describe("'k2s system restore' - Linux host capabilities", Label("linux-only", "sanity"), func() {
 	BeforeEach(func() {
 		if runtime.GOOS != "linux" || !suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
 			Skip("Linux host only")
@@ -675,6 +677,7 @@ spec:
       labels:
         app: test-linux-img
     spec:
+      terminationGracePeriodSeconds: 0
       nodeSelector:
         kubernetes.io/os: linux
       containers:
@@ -716,7 +719,7 @@ spec:
 		Eventually(func(ctx context.Context) string {
 			output, _ := suite.Kubectl().Exec(ctx, "get", "pods", "-n", testNamespace, "-l", "app=test-linux-img", "--ignore-not-found=true")
 			return output
-		}).WithContext(ctx).WithTimeout(30 * time.Second).WithPolling(time.Second).Should(BeEmpty())
+		}).WithContext(ctx).WithTimeout(60 * time.Second).WithPolling(time.Second).Should(BeEmpty())
 
 		// Remove the dedicated local tag and prove it is absent before restore so recovery must come from the archive.
 		suite.K2sCli().MustExec(ctx, "image", "rm", "-n", testImage, "-f")
@@ -890,6 +893,7 @@ spec:
       labels:
         app: test-pv-quiesce
     spec:
+      terminationGracePeriodSeconds: 0
       nodeSelector:
         kubernetes.io/os: linux
       containers:

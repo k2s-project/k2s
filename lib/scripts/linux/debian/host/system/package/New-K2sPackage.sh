@@ -210,9 +210,9 @@ for f in LICENSE README.md VERSION; do
 done
 
 # Debian packages
-k8s_version="$(grep -Eo "function Get-DefaultK8sVersion[^}]*return +['\"]v[0-9.]+['\"]" \
+k8s_version="$(sed -n '/function Get-DefaultK8sVersion/,/^}/p' \
   "$K2S_INSTALL_DIR/lib/modules/windows/infra/k2s.infra.module/config/config.module.psm1" 2>/dev/null \
-  | grep -Eo "v[0-9.]+" | head -n1 || true)"
+  | grep -Eo "v[0-9]+\.[0-9]+\.[0-9]+" | head -n1 || true)"
 [[ -n "$k8s_version" ]] || { k2s_log ERROR "[Package] cannot resolve default Kubernetes version"; exit 1; }
 
 pkg_dir="$stage/packages/$os_name"

@@ -49,6 +49,9 @@ func fullPackageArgs(cfg SystemPackageConfig) ([]string, error) {
 	if cfg.K8sBinsPath != "" {
 		args = append(args, "--k8s-bins", cfg.K8sBinsPath)
 	}
+	if cfg.ForOfflineInstallation {
+		args = append(args, "--for-offline-installation")
+	}
 	return args, nil
 }
 

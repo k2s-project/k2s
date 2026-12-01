@@ -5,6 +5,7 @@
 # Creates an offline installation package (zip) of K2s on a Linux host.
 # Options: --profile Dev|Lite (Lite omits build metadata and the rootfs tarball), --addons-list (comma-separated
 # addon names, e.g. "ingress nginx,monitoring"; "none" excludes all addons; default: all addons),
+# --for-offline-installation (bundle Debian packages and container images for an install without internet; like Windows, off by default),
 # --k8s-bins (directory with locally built Linux kubeadm, kubelet and kubectl that replace the packaged binaries).
 # Contents: the repository tree (except .git, .vscode, .gitignore and large cloud images), Debian packages (packages/debian/)
 # and container images as OCI archives (images/), plus package-manifest.json and checksums.
@@ -26,6 +27,7 @@ os_name="debian13"
 profile="Dev"
 addons_list=""
 k8s_bins=""
+offline=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -37,8 +39,9 @@ while [[ $# -gt 0 ]]; do
     --profile) profile="$2"; shift 2 ;;
     --addons-list) addons_list="$2"; shift 2 ;;
     --k8s-bins) k8s_bins="$2"; shift 2 ;;
+    --for-offline-installation) offline=true; shift ;;
     -h|--help)
-      echo "Usage: New-K2sPackage.sh -d <target-dir> -n <name.zip> [-p <proxy>] [--os <debian13>] [--include-gpu] [--profile Dev|Lite] [--addons-list <list|none>] [--k8s-bins <dir>]"
+      echo "Usage: New-K2sPackage.sh -d <target-dir> -n <name.zip> [-p <proxy>] [--os <debian13>] [--include-gpu] [--profile Dev|Lite] [--addons-list <list|none>] [--k8s-bins <dir>] [--for-offline-installation]"
       exit 0 ;;
     *) k2s_log ERROR "[Package] Unknown option: $1"; exit 1 ;;
   esac
@@ -97,6 +100,7 @@ nodeext_scripts="$K2S_INSTALL_DIR/cfg/nodeextension/$os_name/scripts"
 [[ -x "$K2S_INSTALL_DIR/k2s" ]] || { k2s_log ERROR "[Package] k2s binary not found in $K2S_INSTALL_DIR; build it first"; exit 1; }
 
 if [[ -n "$k8s_bins" ]]; then
+  [[ "$offline" == true ]] || { k2s_log ERROR "[Package] --k8s-bins requires --for-offline-installation (the binaries are placed into the packaged .deb files)"; exit 1; }
   [[ -d "$k8s_bins" ]] || { k2s_log ERROR "[Package] --k8s-bins directory not found: $k8s_bins"; exit 1; }
   k8s_bins="$(cd "$k8s_bins" && pwd)"
   for tool in kubeadm kubelet kubectl; do
@@ -210,6 +214,7 @@ done
 [[ -n "$k8s_version" ]] || { k2s_log ERROR "[Package] cannot resolve default Kubernetes version from '$K2S_INSTALL_DIR/$config_rel' or '$repo_root/$config_rel'"; exit 1; }
 
 pkg_dir="$stage/packages/$os_name"
+download_offline_artifacts() {
 mkdir -p "$pkg_dir/kubernetes" "$pkg_dir/buildah" "$stage/images"
 export K2S_PACKAGE_DOWNLOAD_ONLY=true
 k2s_log INFO "[Package] Downloading Kubernetes packages ($k8s_version)"
@@ -263,6 +268,13 @@ if [[ "$include_gpu" == true && -f "$K2S_INSTALL_DIR/addons/gpu-node/addon.manif
   images+=$'\n'"$(grep -Eo 'nvcr\.io/nvidia/[A-Za-z0-9_./-]+:[A-Za-z0-9_.-]+' "$K2S_INSTALL_DIR/addons/gpu-node/addon.manifest.yaml" | sort -u)"
 fi
 printf '%s\n' "$images" | sort -u | export_images
+}
+
+if [[ "$offline" == true ]]; then
+  download_offline_artifacts
+else
+  k2s_log INFO "[Package] Skipping Debian packages and container images (use --for-offline-installation to bundle them)"
+fi
 
 # Manifest and checksums
 addons_json() {
@@ -276,7 +288,8 @@ addons_json() {
 }
 cat > "$stage/package-manifest.json" <<EOF
 {
-  "kind": "k2s-linux-offline-package",
+  "kind": "$([[ "$offline" == true ]] && echo k2s-linux-offline-package || echo k2s-linux-package)",
+  "forOfflineInstallation": $offline,
   "os": "$os_name",
   "architecture": "$(dpkg --print-architecture)",
   "kubernetesVersion": "$k8s_version",

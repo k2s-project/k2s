@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"runtime"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -337,20 +337,22 @@ func buildSystemPackageConfig(flags *pflag.FlagSet) (provider.SystemPackageConfi
 	addonsList, _ := flags.GetString(AddonsListFlagName)
 	certPath, _ := flags.GetString(CertificateFlagName)
 	k8sBins, _ := flags.GetString(K8sBinsFlagName)
+	forOffline, _ := flags.GetBool(ForOfflineInstallationFlagName)
 
 	return provider.SystemPackageConfig{
-		OutputDir:         targetDir,
-		PackageName:       zipName,
-		ForDeltaPackage:   delta,
-		BasePackagePath:   from,
-		TargetPackagePath: to,
-		Proxy:             proxy,
-		IncludeGPU:        includeGPU,
-		Profile:           profile,
-		AddonsList:        addonsList,
-		CertificatePath:   certPath,
-		K8sBinsPath:       k8sBins,
-		ShowOutput:        showOutput,
+		OutputDir:              targetDir,
+		PackageName:            zipName,
+		ForDeltaPackage:        delta,
+		BasePackagePath:        from,
+		TargetPackagePath:      to,
+		Proxy:                  proxy,
+		IncludeGPU:             includeGPU,
+		Profile:                profile,
+		AddonsList:             addonsList,
+		CertificatePath:        certPath,
+		K8sBinsPath:            k8sBins,
+		ForOfflineInstallation: forOffline,
+		ShowOutput:             showOutput,
 	}, nil
 }
 

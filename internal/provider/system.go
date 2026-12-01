@@ -72,21 +72,22 @@ type SystemUpgradeConfig struct {
 
 // SystemPackageConfig holds parameters for the package operation.
 type SystemPackageConfig struct {
-	OutputDir         string
-	PackageName       string
-	ForDeltaPackage   bool
-	BasePackagePath   string
-	TargetPackagePath string
-	NodePackage       bool
-	OS                string
-	Architecture      string
-	Proxy             string
-	IncludeGPU        bool
-	Profile           string
-	AddonsList        string
-	CertificatePath   string
-	K8sBinsPath       string
-	ShowOutput        bool
+	OutputDir              string
+	PackageName            string
+	ForDeltaPackage        bool
+	BasePackagePath        string
+	TargetPackagePath      string
+	NodePackage            bool
+	OS                     string
+	Architecture           string
+	Proxy                  string
+	IncludeGPU             bool
+	Profile                string
+	AddonsList             string
+	CertificatePath        string
+	K8sBinsPath            string
+	ForOfflineInstallation bool
+	ShowOutput             bool
 }
 
 // SystemResetConfig holds parameters for the reset operation.

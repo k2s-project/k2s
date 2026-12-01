@@ -52,3 +52,10 @@ func TestFullPackageArgsK8sBins(t *testing.T) {
 		t.Fatalf("unexpected: %v %v", args, err)
 	}
 }
+
+func TestFullPackageArgsOfflineInstallation(t *testing.T) {
+	args, err := fullPackageArgs(SystemPackageConfig{OutputDir: "/o", PackageName: "k.zip", ForOfflineInstallation: true})
+	if err != nil || len(args) != 5 || args[4] != "--for-offline-installation" {
+		t.Fatalf("unexpected: %v %v", args, err)
+	}
+}

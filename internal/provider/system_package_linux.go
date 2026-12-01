@@ -14,7 +14,22 @@ import (
 const fullPackageScript = "lib/scripts/linux/debian/host/system/package/New-K2sPackage.sh"
 const deltaPackageScript = "lib/scripts/linux/debian/host/system/package/New-K2sDeltaPackage.sh"
 
+func unsupportedPackageOptions(cfg SystemPackageConfig) error {
+	if cfg.CertificatePath != "" {
+		return NotSupportedError("system package --certificate",
+			"Authenticode code signing is Windows-only; the Linux package ships SHA256SUMS instead")
+	}
+	if cfg.K8sBinsPath != "" && cfg.ForDeltaPackage {
+		return NotSupportedError("system package --k8s-bins",
+			"local Kubernetes binaries are only supported for full packages")
+	}
+	return nil
+}
+
 func fullPackageArgs(cfg SystemPackageConfig) ([]string, error) {
+	if err := unsupportedPackageOptions(cfg); err != nil {
+		return nil, err
+	}
 	if cfg.OutputDir == "" {
 		return nil, errors.New("output directory must be set")
 	}
@@ -24,6 +39,15 @@ func fullPackageArgs(cfg SystemPackageConfig) ([]string, error) {
 	args := []string{"--target-dir", cfg.OutputDir, "--name", cfg.PackageName}
 	if cfg.IncludeGPU {
 		args = append(args, "--include-gpu")
+	}
+	if cfg.Profile != "" {
+		args = append(args, "--profile", cfg.Profile)
+	}
+	if cfg.AddonsList != "" {
+		args = append(args, "--addons-list", cfg.AddonsList)
+	}
+	if cfg.K8sBinsPath != "" {
+		args = append(args, "--k8s-bins", cfg.K8sBinsPath)
 	}
 	return args, nil
 }
@@ -41,6 +65,9 @@ func (p *linuxSystemProvider) buildFullPackage(cfg SystemPackageConfig) error {
 	return runLoggedWithEnv(context.Background(), env, "bash", append([]string{script}, args...)...)
 }
 func deltaPackageArgs(cfg SystemPackageConfig) ([]string, error) {
+	if err := unsupportedPackageOptions(cfg); err != nil {
+		return nil, err
+	}
 	if cfg.OutputDir == "" {
 		return nil, errors.New("output directory must be set")
 	}

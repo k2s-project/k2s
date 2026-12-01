@@ -27,6 +27,24 @@ operation="$1"
 shift
 node_extension_dir="$K2S_INSTALL_DIR/cfg/nodeextension/debian13/scripts"
 
+# Prints the packaged Kubernetes .deb directory (offline package) when it holds the requested version.
+find_packaged_k8s_debs() {
+  local version="${1#v}" candidate tool
+  for candidate in \
+    "$K2S_INSTALL_DIR/packages/debian13/kubernetes" \
+    "$K2S_INSTALL_DIR/bin/linuxnode/packages/debian13/kubernetes"; do
+    [[ -d "$candidate" ]] || continue
+    for tool in kubeadm kubelet kubectl; do
+      compgen -G "$candidate/${tool}_${version}-*.deb" >/dev/null || continue 2
+    done
+    compgen -G "$candidate/cri-tools*.deb" >/dev/null || continue
+    compgen -G "$candidate/cri-o*.deb" >/dev/null || continue
+    printf '%s' "$candidate"
+    return 0
+  done
+  return 1
+}
+
 case "$operation" in
   download)
     [[ $# -ge 2 ]] || { usage; exit 2; }
@@ -37,8 +55,14 @@ case "$operation" in
     k2s_require_file "$node_extension_dir/download-k8s-packages.sh" || exit 1
     k2s_require_file "$node_extension_dir/download-buildah-packages.sh" || exit 1
 
-    k2s_log INFO "Dispatching native Debian 13 package download through node-extension assets."
-    bash "$node_extension_dir/download-k8s-packages.sh" "$target_dir" "$k8s_version" "$proxy"
+    if packaged_k8s_dir="$(find_packaged_k8s_debs "$k8s_version")"; then
+      k2s_log INFO "Using packaged Kubernetes packages from '$packaged_k8s_dir' (no download)."
+      mkdir -p "$target_dir"
+      cp "$packaged_k8s_dir"/*.deb "$target_dir/"
+    else
+      k2s_log INFO "No matching packaged Kubernetes packages found; dispatching native Debian 13 package download."
+      bash "$node_extension_dir/download-k8s-packages.sh" "$target_dir" "$k8s_version" "$proxy"
+    fi
 
     buildah_dir="$target_dir/buildah"
     offline_buildah_source=""

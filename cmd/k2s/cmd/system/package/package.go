@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -215,6 +216,19 @@ func systemPackage(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	if runtime.GOOS == "linux" {
+		packageConfig, err := buildSystemPackageConfig(cmd.Flags())
+		if err != nil {
+			return err
+		}
+		context := cmd.Context().Value(common.ContextKeyCmdContext).(*common.CmdContext)
+		if err := context.Providers().System.Package(packageConfig); err != nil {
+			return err
+		}
+		cmdSession.Finish()
+		return nil
+	}
+
 	systemPackageCommand, params, err := buildSystemPackageCmd(cmd.Flags())
 	if err != nil {
 		return err
@@ -299,6 +313,43 @@ func buildNodePackageConfig(flags *pflag.FlagSet) (provider.SystemPackageConfig,
 		Architecture:      architecture,
 		Proxy:             proxy,
 		IncludeGPU:        includeGPU,
+		ShowOutput:        showOutput,
+	}, nil
+}
+
+func buildSystemPackageConfig(flags *pflag.FlagSet) (provider.SystemPackageConfig, error) {
+	targetDir, _ := flags.GetString(TargetDirectoryFlagName)
+	if targetDir == "" {
+		return provider.SystemPackageConfig{}, fmt.Errorf("required flag(s) \"%s\" not set", TargetDirectoryFlagName)
+	}
+	zipName, _ := flags.GetString(ZipPackageFileNameFlagName)
+	if zipName == "" {
+		return provider.SystemPackageConfig{}, fmt.Errorf("required flag(s) \"%s\" not set", ZipPackageFileNameFlagName)
+	}
+
+	delta, _ := flags.GetBool(DeltaPackageFlagName)
+	from, _ := flags.GetString(PackageVersionFromFlagName)
+	to, _ := flags.GetString(PackageVersionToFlagName)
+	showOutput, _ := flags.GetBool(common.OutputFlagName)
+	includeGPU, _ := flags.GetBool(nodepackage.IncludeGpuFlagName)
+	proxy, _ := flags.GetString(ProxyFlagName)
+	profile, _ := flags.GetString(ProfileFlagName)
+	addonsList, _ := flags.GetString(AddonsListFlagName)
+	certPath, _ := flags.GetString(CertificateFlagName)
+	k8sBins, _ := flags.GetString(K8sBinsFlagName)
+
+	return provider.SystemPackageConfig{
+		OutputDir:         targetDir,
+		PackageName:       zipName,
+		ForDeltaPackage:   delta,
+		BasePackagePath:   from,
+		TargetPackagePath: to,
+		Proxy:             proxy,
+		IncludeGPU:        includeGPU,
+		Profile:           profile,
+		AddonsList:        addonsList,
+		CertificatePath:   certPath,
+		K8sBinsPath:       k8sBins,
 		ShowOutput:        showOutput,
 	}, nil
 }

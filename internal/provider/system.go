@@ -82,6 +82,10 @@ type SystemPackageConfig struct {
 	Architecture      string
 	Proxy             string
 	IncludeGPU        bool
+	Profile           string
+	AddonsList        string
+	CertificatePath   string
+	K8sBinsPath       string
 	ShowOutput        bool
 }
 

@@ -40,6 +40,15 @@ The `--addons-list` flag works with both *Dev* (default) and *Lite* profiles.
 
 The *Lite* profile reduces package size by excluding optional build artifacts and large intermediate artifacts. Documentation and test code for delivered components remain included: when all addons are packaged, addon tests are included as well; when `--addons-list` limits the delivery, only tests for the selected addons are kept.
 
+### Full Package on a Linux Host
+
+On a Linux host *(experimental)*, `k2s system package` builds the full package natively and supports `--profile` and `--addons-list` with the same semantics as on Windows:
+
+- `--addons-list` keeps only the listed addons (multi-implementation addons as `ingress nginx`); `none` removes all addons. Shared addon modules and `addons/common` are always kept, unknown names are skipped with a warning, and the selection is recorded under `addons` in `package-manifest.json`.
+- `--profile Lite` omits the `build/` metadata folder and the `Kubemaster-Base.rootfs.tar.gz` tarball. *Dev* (default) keeps both. Large `*genericcloud*.qcow2` guest images are excluded in both profiles.
+- `--k8s-bins <dir>` expects locally built Linux `kubeadm`, `kubelet` and `kubectl` (ELF binaries). Applied only while the package is created: the binaries inside the packaged Kubernetes `.deb` files are replaced, so installation is unchanged. The local builds should report the packaged Kubernetes version. On the target host, installation uses the Kubernetes `.deb` files from the package (`packages/debian13/kubernetes/`) when they match the requested version, and downloads them only when they are missing, so an offline install works without internet access. The flag is recorded as `localK8sBins` in `package-manifest.json` and is supported for full packages only.
+- `--certificate` is rejected as not supported (Authenticode signing is Windows-only); the package ships `SHA256SUMS` instead.
+
 When running the aforementioned command and no *K2s* variant has been installed on the current system yet, the [Development-Only Variant](../user-guide/hosting-variants.md#development-only) will be installed in order to create an offline package (which requires an internet connection). If all dependencies are already available locally due to prior installation of *K2s*, the offline package creation does not require internet connection.
 
 ??? info "Offline Package Creation Diagram"

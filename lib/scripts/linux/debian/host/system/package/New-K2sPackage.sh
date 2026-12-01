@@ -3,6 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Creates an offline installation package (zip) of K2s on a Linux host.
+# Options: --profile Dev|Lite (Lite omits build metadata and the rootfs tarball), --addons-list (comma-separated
+# addon names, e.g. "ingress nginx,monitoring"; "none" excludes all addons; default: all addons),
+# --k8s-bins (directory with locally built Linux kubeadm, kubelet and kubectl that replace the packaged binaries).
 # Contents: k2s binary and tools, lib/, cfg/, addons/, Debian packages (packages/debian/)
 # and container images as OCI archives (images/), plus package-manifest.json and checksums.
 
@@ -20,6 +23,9 @@ package_name=""
 proxy="${K2S_PACKAGE_PROXY:-}"
 include_gpu=false
 os_name="debian13"
+profile="Dev"
+addons_list=""
+k8s_bins=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -28,8 +34,11 @@ while [[ $# -gt 0 ]]; do
     -p|--proxy) proxy="$2"; shift 2 ;;
     --os) os_name="$2"; shift 2 ;;
     --include-gpu) include_gpu=true; shift ;;
+    --profile) profile="$2"; shift 2 ;;
+    --addons-list) addons_list="$2"; shift 2 ;;
+    --k8s-bins) k8s_bins="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: New-K2sPackage.sh -d <target-dir> -n <name.zip> [-p <proxy>] [--os <debian13>] [--include-gpu]"
+      echo "Usage: New-K2sPackage.sh -d <target-dir> -n <name.zip> [-p <proxy>] [--os <debian13>] [--include-gpu] [--profile Dev|Lite] [--addons-list <list|none>] [--k8s-bins <dir>]"
       exit 0 ;;
     *) k2s_log ERROR "[Package] Unknown option: $1"; exit 1 ;;
   esac
@@ -37,6 +46,11 @@ done
 
 [[ -n "$target_dir" ]] || { k2s_log ERROR "[Package] --target-dir is required"; exit 1; }
 [[ -n "$package_name" ]] || { k2s_log ERROR "[Package] --name is required"; exit 1; }
+case "${profile,,}" in
+  dev) profile="Dev" ;;
+  lite) profile="Lite" ;;
+  *) k2s_log ERROR "[Package] --profile must be Dev or Lite (got '$profile')"; exit 1 ;;
+esac
 [[ "$package_name" == *.zip ]] || { k2s_log ERROR "[Package] package name must end with .zip"; exit 1; }
 [[ "$package_name" != */* ]] || { k2s_log ERROR "[Package] package name must not contain path separators"; exit 1; }
 
@@ -47,6 +61,16 @@ done
 nodeext_scripts="$K2S_INSTALL_DIR/cfg/nodeextension/$os_name/scripts"
 [[ -d "$nodeext_scripts" ]] || { k2s_log ERROR "[Package] unsupported OS '$os_name' (no $nodeext_scripts)"; exit 1; }
 [[ -x "$K2S_INSTALL_DIR/k2s" ]] || { k2s_log ERROR "[Package] k2s binary not found in $K2S_INSTALL_DIR; build it first"; exit 1; }
+
+if [[ -n "$k8s_bins" ]]; then
+  [[ -d "$k8s_bins" ]] || { k2s_log ERROR "[Package] --k8s-bins directory not found: $k8s_bins"; exit 1; }
+  k8s_bins="$(cd "$k8s_bins" && pwd)"
+  for tool in kubeadm kubelet kubectl; do
+    [[ -f "$k8s_bins/$tool" ]] || { k2s_log ERROR "[Package] --k8s-bins is missing $tool in $k8s_bins"; exit 1; }
+    [[ "$(head -c 4 "$k8s_bins/$tool" | od -An -c | tr -d " ")" == "177ELF" ]] \
+      || { k2s_log ERROR "[Package] $k8s_bins/$tool is not a Linux (ELF) binary"; exit 1; }
+  done
+fi
 
 mkdir -p "$target_dir"
 target_dir="$(cd "$target_dir" && pwd)"
@@ -67,6 +91,86 @@ cp -a "$K2S_INSTALL_DIR/k2s" "$stage/k2s"
 for rel in bin lib cfg addons; do
   copy_dir "$rel"
 done
+
+# Large guest cloud images are not needed in the package (both profiles)
+rm -f "$stage"/bin/*genericcloud*.qcow2
+
+if [[ "$profile" == "Lite" ]]; then
+  k2s_log INFO "[Profile] Lite: omitting build metadata and the rootfs tarball"
+  rm -f "$stage/bin/Kubemaster-Base.rootfs.tar.gz"
+else
+  copy_dir build
+fi
+
+# Addon selection (same semantics as the Windows package):
+# - no list: all addons; "none": no addon, shared modules and addons/common stay
+# - list: addon names, multi-implementation addons as "<addon> <implementation>" (e.g. "ingress nginx")
+included_addons=()
+select_addons() {
+  local root="$stage/addons" dir name impl key item found_impl
+  [[ -d "$root" ]] || return 0
+  declare -A all_paths=() selected=()
+  for dir in "$root"/*/; do
+    name="$(basename "$dir")"
+    [[ "$name" != "common" && -f "${dir}addon.manifest.yaml" ]] || continue
+    found_impl=false
+    for impl in "$dir"*/; do
+      [[ -f "${impl}Enable.ps1" ]] || continue
+      found_impl=true
+      all_paths["$name $(basename "$impl")"]="addons/$name/$(basename "$impl")"
+    done
+    if [[ "$found_impl" == false && -f "${dir}Enable.ps1" ]]; then
+      all_paths["$name"]="addons/$name"
+    fi
+  done
+
+  if [[ "${addons_list,,}" == "none" ]]; then
+    k2s_log INFO "[Addons] Excluding all addons (shared modules and addons/common are kept)"
+    for dir in "$root"/*/; do
+      [[ "$(basename "$dir")" == "common" ]] || rm -rf "$dir"
+    done
+    return 0
+  fi
+
+  if [[ -z "$addons_list" ]]; then
+    for key in "${!all_paths[@]}"; do included_addons+=("$key"); done
+    k2s_log INFO "[Addons] Including all ${#all_paths[@]} addon implementations"
+    return 0
+  fi
+
+  IFS="," read -ra items <<< "$addons_list"
+  for item in "${items[@]}"; do
+    item="$(echo "$item" | xargs)"
+    [[ -n "$item" ]] || continue
+    if [[ -n "${all_paths[$item]+x}" ]]; then
+      selected["$item"]=1
+    else
+      k2s_log WARN "[Addons] Unknown addon '$item' ignored"
+    fi
+  done
+
+  # Remove unselected implementations; drop addon folders without any selected implementation
+  for dir in "$root"/*/; do
+    name="$(basename "$dir")"
+    [[ "$name" != "common" && -f "${dir}addon.manifest.yaml" ]] || continue
+    found_impl=false
+    for impl in "$dir"*/; do
+      [[ -f "${impl}Enable.ps1" ]] || continue
+      found_impl=true
+      [[ -n "${selected["$name $(basename "$impl")"]+x}" ]] || rm -rf "$impl"
+    done
+    if [[ "$found_impl" == false ]]; then
+      [[ -n "${selected[$name]+x}" ]] || rm -rf "$dir"
+    else
+      compgen -G "$dir*/Enable.ps1" >/dev/null || rm -rf "$dir"
+    fi
+  done
+
+  for key in "${!selected[@]}"; do included_addons+=("$key"); done
+  k2s_log INFO "[Addons] Included: ${included_addons[*]:-<none>}"
+}
+select_addons
+
 for f in LICENSE README.md VERSION; do
   [[ -f "$K2S_INSTALL_DIR/$f" ]] && cp -a "$K2S_INSTALL_DIR/$f" "$stage/$f"
 done
@@ -84,6 +188,32 @@ k2s_log INFO "[Package] Downloading Kubernetes packages ($k8s_version)"
 bash "$nodeext_scripts/download-k8s-packages.sh" "$pkg_dir/kubernetes" "$k8s_version" "$proxy"
 k2s_log INFO "[Package] Downloading buildah packages"
 bash "$nodeext_scripts/download-buildah-packages.sh" "$pkg_dir/buildah" "$proxy"
+
+# Local Kubernetes binaries replace the ones inside the downloaded .deb files (same effect as --k8s-bins on Windows,
+# which swaps the exes inside the node artifacts). Must run after the download, which recreates its target folder.
+replace_deb_binary() {
+  local deb="$1" tool="$2" work
+  work="$(mktemp -d "${TMPDIR:-/tmp}/k2s-deb.XXXXXX")"
+  dpkg-deb -R "$deb" "$work"
+  [[ -f "$work/usr/bin/$tool" ]] || { rm -rf "$work"; k2s_log ERROR "[Package] $(basename "$deb") has no /usr/bin/$tool"; return 1; }
+  install -m 755 "$k8s_bins/$tool" "$work/usr/bin/$tool"
+  rm -f "$work/DEBIAN/md5sums"
+  dpkg-deb --root-owner-group -b "$work" "$deb.new" >/dev/null
+  mv -f "$deb.new" "$deb"
+  rm -rf "$work"
+}
+if [[ -n "$k8s_bins" ]]; then
+  k2s_require_command dpkg-deb
+  for tool in kubeadm kubelet kubectl; do
+    deb="$(find "$pkg_dir/kubernetes" -maxdepth 1 -name "${tool}_*.deb" | head -n 1)"
+    [[ -n "$deb" ]] || { k2s_log ERROR "[Package] no $tool .deb found to replace"; exit 1; }
+    k2s_log INFO "[Package] Replacing $tool in $(basename "$deb") with local build from $k8s_bins"
+    replace_deb_binary "$deb" "$tool"
+  done
+  if ! "$k8s_bins/kubeadm" version -o short 2>/dev/null | grep -qx "$k8s_version"; then
+    k2s_log WARN "[Package] Local kubeadm does not report version $k8s_version; install checks the packaged version"
+  fi
+fi
 
 # Container images as OCI archives
 export_images() {
@@ -107,6 +237,15 @@ fi
 printf '%s\n' "$images" | sort -u | export_images
 
 # Manifest and checksums
+addons_json() {
+  local first=true a
+  for a in "${included_addons[@]:-}"; do
+    [[ -n "$a" ]] || continue
+    $first || printf ","
+    first=false
+    printf "\"%s\"" "$a"
+  done
+}
 cat > "$stage/package-manifest.json" <<EOF
 {
   "kind": "k2s-linux-offline-package",
@@ -114,6 +253,9 @@ cat > "$stage/package-manifest.json" <<EOF
   "architecture": "$(dpkg --print-architecture)",
   "kubernetesVersion": "$k8s_version",
   "includesGpu": $include_gpu,
+  "profile": "$profile",
+  "localK8sBins": $([[ -n "$k8s_bins" ]] && echo true || echo false),
+  "addons": [$(addons_json)],
   "createdAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 EOF

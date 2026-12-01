@@ -6,7 +6,7 @@
 # Options: --profile Dev|Lite (Lite omits build metadata and the rootfs tarball), --addons-list (comma-separated
 # addon names, e.g. "ingress nginx,monitoring"; "none" excludes all addons; default: all addons),
 # --k8s-bins (directory with locally built Linux kubeadm, kubelet and kubectl that replace the packaged binaries).
-# Contents: k2s binary and tools, lib/, cfg/, addons/, Debian packages (packages/debian/)
+# Contents: the repository tree (except .git, .vscode, .gitignore and large cloud images), Debian packages (packages/debian/)
 # and container images as OCI archives (images/), plus package-manifest.json and checksums.
 
 set -euo pipefail
@@ -114,26 +114,18 @@ trap 'rm -rf "$stage"' EXIT
 
 k2s_log INFO "[Package] Staging in $stage"
 
-copy_dir() {
-  local rel="$1"
-  [[ -d "$K2S_INSTALL_DIR/$rel" ]] || return 0
-  mkdir -p "$stage/$(dirname "$rel")"
-  cp -a "$K2S_INSTALL_DIR/$rel" "$stage/$rel"
-}
-
-cp -a "$K2S_INSTALL_DIR/k2s" "$stage/k2s"
-for rel in bin lib cfg addons; do
-  copy_dir "$rel"
-done
-
-# Large guest cloud images are not needed in the package (both profiles)
-rm -f "$stage"/bin/*genericcloud*.qcow2
+# Like the Windows package, the whole repository is packaged except for an exclusion list
+tar_excludes=(--exclude=./.git --exclude=./.vscode --exclude=./.gitignore
+  --exclude='./bin/*genericcloud*.qcow2')  # Large guest cloud images are not needed in the package (both profiles)
+if [[ "$target_dir" == "$K2S_INSTALL_DIR"/* ]]; then
+  tar_excludes+=("--exclude=./${target_dir#"$K2S_INSTALL_DIR"/}")  # never package the output directory
+fi
+(cd "$K2S_INSTALL_DIR" && tar -cf - "${tar_excludes[@]}" .) | tar -xf - -C "$stage"
 
 if [[ "$profile" == "Lite" ]]; then
   k2s_log INFO "[Profile] Lite: omitting build metadata and the rootfs tarball"
+  rm -rf "$stage/build"
   rm -f "$stage/bin/Kubemaster-Base.rootfs.tar.gz"
-else
-  copy_dir build
 fi
 
 # Addon selection (same semantics as the Windows package):
@@ -204,10 +196,6 @@ select_addons() {
   k2s_log INFO "[Addons] Included: ${included_addons[*]:-<none>}"
 }
 select_addons
-
-for f in LICENSE README.md VERSION; do
-  [[ -f "$K2S_INSTALL_DIR/$f" ]] && cp -a "$K2S_INSTALL_DIR/$f" "$stage/$f"
-done
 
 # Debian packages
 config_rel="lib/modules/windows/infra/k2s.infra.module/config/config.module.psm1"

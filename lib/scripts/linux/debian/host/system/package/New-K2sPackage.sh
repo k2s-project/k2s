@@ -58,11 +58,11 @@ esac
 [[ "$package_name" != */* ]] || { k2s_log ERROR "[Package] package name must not contain path separators"; exit 1; }
 
 # Required tools and the Debian package providing each of them
-declare -A tool_packages=([zip]=zip [skopeo]=skopeo [sha256sum]=coreutils [apt-get]=apt [dpkg-query]=dpkg [dpkg-deb]=dpkg)
+declare -A tool_packages=([zip]=zip [ctr]=containerd [sha256sum]=coreutils [apt-get]=apt [dpkg-query]=dpkg [dpkg-deb]=dpkg)
 find_missing_tools() {
   missing_cmds=()
   local cmd
-  for cmd in zip sha256sum apt-get dpkg-query dpkg-deb skopeo; do
+  for cmd in zip sha256sum apt-get dpkg-query dpkg-deb ctr; do
     command -v "$cmd" >/dev/null 2>&1 || missing_cmds+=("$cmd")
   done
 }
@@ -91,7 +91,7 @@ if (( ${#missing_cmds[@]} > 0 )); then
   fi
   if (( ${#missing_cmds[@]} > 0 )); then
     k2s_log ERROR "[Package] Required command(s) still not available: ${missing_cmds[*]}"
-    k2s_log ERROR "[Package] Install them manually, e.g.: sudo apt-get install -y zip skopeo"
+    k2s_log ERROR "[Package] Install them manually, e.g.: sudo apt-get install -y zip containerd"
     exit 1
   fi
 fi
@@ -250,14 +250,17 @@ fi
 
 # Container images as OCI archives
 export_images() {
-  local ref archive
-  k2s_require_command skopeo
+  local ref archive platform
+  k2s_require_command ctr
   [[ -n "$proxy" ]] && export HTTPS_PROXY="$proxy" HTTP_PROXY="$proxy"
+  platform="linux/$(dpkg --print-architecture)"
   while IFS= read -r ref; do
     [[ -n "$ref" ]] || continue
     archive="$stage/images/$(echo "$ref" | sed -e 's#/#_#g' -e 's#:#__#g').tar"
     k2s_log INFO "[Package] Exporting image $ref"
-    skopeo copy --retry-times 3 "docker://$ref" "oci-archive:$archive:$ref"
+    ctr -n k2s-package images pull --platform "$platform" "$ref"
+    ctr -n k2s-package images export --platform "$platform" "$archive" "$ref"
+    ctr -n k2s-package images rm "$ref" >/dev/null || k2s_log WARN "[Package] could not remove temporary image $ref"
   done
 }
 

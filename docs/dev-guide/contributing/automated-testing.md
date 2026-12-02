@@ -156,7 +156,7 @@ go test ./test/e2e/cluster/noderename -run 'TestWorkerDiscovery|TestReplacementN
 
 ### Linux Worker Node Upgrade Acceptance Tests
 
-The shared [node-upgrade suite](../../../test/e2e/cluster/nodeupgrade/node_upgrade_test.go)
+The shared [node-upgrade suite](https://github.com/k2s-project/k2s/blob/main/test/e2e/cluster/nodeupgrade/node_upgrade_test.go){target="_blank"}
 covers end-to-end creation and verification of full node system packages
 (`k2s system package --node-package`), node delta packages
 (`k2s system package --node-package --delta-package`), and in-place Linux worker
@@ -166,8 +166,17 @@ The suite reads `cluster.json` via `clusterconfig.Read` and selects a managed
 Linux worker (`HOST` or `VM-EXISTING` with stored IP and SSH username),
 preferring `node-deb13` or `k2s-nodepkg-debian13` when present and falling back
 to the first managed Linux worker. Set `K2S_NODE_UPGRADE_NODE` to target a
-specific managed Linux worker. The suite skips when executed outside Windows, on
+specific managed Linux worker. Worker names are matched case-insensitively and
+lowercased for Kubernetes API calls and `--node`, matching how
+`k2s node add` joins the worker. The suite skips when executed outside Windows, on
 Linux-only setups, or when `cluster.json` has no managed Linux worker.
+
+Live node package generation builds `amd64` artifacts only. For workers with a
+different architecture (for example `arm64`), set
+`K2S_NODE_UPGRADE_FULL_PACKAGE` to a matching prebuilt package; otherwise the
+suite fails before draining the worker. The full package's `.deb` and image
+architectures are validated against the worker before any upgrade; the node
+delta package is generated from that validated package.
 
 Run from an elevated PowerShell on a **disposable Windows K2s installation**
 with a running cluster, a Ready schedulable Linux worker, and SSH access
@@ -219,17 +228,29 @@ Coverage includes:
   helper scripts, explicit multi-OS `--os` selection, and zero-diff packages).
 - Live full node package upgrade and live node delta package upgrade: Node API
   watch verification (`cordon -> uncordon -> Ready` without Node deletion or UID
-  change), Phase 1–8 log ordering and `FULL`/`DELTA` auto-detection, `kubelet`
-  restart verification, `dpkg-query` and `crictl images` checks, remote temp
-  directory cleanup, custom label/annotation/taint and `PodCIDR` preservation,
-  drain eviction and rescheduling of a worker-pinned workload, and uninterrupted
-  continuity of a control-plane canary workload.
+  change, resumed from the last observed resource version across watch restarts
+  and synchronized with the final Node state), Phase 1–8 log ordering and
+  `FULL`/`DELTA` auto-detection, `kubelet` restart verification, per-package
+  `dpkg-query` version checks plus `dpkg.log` install records written during the
+  upgrade, `crictl` image ID checks against the package's OCI archives, remote
+  temp directory cleanup, custom label/annotation/taint and `PodCIDR`
+  preservation, drain eviction and rescheduling of a worker-pinned workload, and
+  continuous readiness, restart-count, and UID monitoring of a control-plane
+  canary workload.
 
-The fixture and archive helpers can be unit-tested without a cluster:
+The fixture, archive, and observer helpers are covered by offline Ginkgo specs
+labeled `unit` and `ci`, so the shared unit test job (`-Tags unit`) runs them
+without a cluster. All cluster specs carry the `acceptance` label and are
+skipped by unit filters:
 
 ```console
-go test ./test/e2e/cluster/nodeupgrade -run 'TestWorkerSelection|TestParseDistroKey|TestDebFilenameToPackageName|TestNodeDeltaManifestParsing|TestFullAndDeltaZipValidation|TestDeriveBaseNodePackage|TestUpgradeLogOrdering|TestUpgradeObserverLifecycle|TestWorkloadDefinitionsAndPlacement|TestKubeletRestartVerification|TestSyntheticNodeHeartbeat'
+go run github.com/onsi/ginkgo/v2/ginkgo --label-filter=unit -v ./test/e2e/cluster/nodeupgrade
 ```
+
+!!! note
+    Because the package carries both `unit` and `acceptance` labels,
+    `execute_all_tests.ps1 -ExcludeTags unit` skips the whole package. Select the
+    acceptance specs with a Ginkgo label filter such as `node-upgrade` instead.
 
 ### Windows Workload Readiness Diagnostics
 

@@ -5,8 +5,10 @@ package nodeupgrade
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,7 +18,10 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
@@ -31,6 +36,8 @@ const (
 	nodeLeaseNamespace            = "kube-node-lease"
 	syntheticNodeHeartbeatPeriod  = 5 * time.Second
 	syntheticNodeLeaseDurationSec = int32(40)
+	maxConsecutiveWatchFailures   = 5
+	maxRecordedCanaryViolations   = 20
 )
 
 // Preferred CI worker names checked first when K2S_NODE_UPGRADE_NODE is unset.
@@ -54,6 +61,13 @@ func isManagedLinuxWorker(node clusterconfig.Node) bool {
 		strings.TrimSpace(node.Username) != ""
 }
 
+// kubernetesNodeName returns the Kubernetes Node name for a cluster.json worker.
+// Add-LinuxWorkerNode keeps the supplied casing in cluster.json but joins the
+// node with a lowercased hostname, so all API lookups must use the lowercase form.
+func kubernetesNodeName(node clusterconfig.Node) string {
+	return strings.ToLower(strings.TrimSpace(node.Name))
+}
+
 func selectTargetLinuxWorker(config *clusterconfig.Cluster, overrideName string) (clusterconfig.Node, error) {
 	if config == nil {
 		return clusterconfig.Node{}, fmt.Errorf("cluster.json is missing")
@@ -63,7 +77,7 @@ func selectTargetLinuxWorker(config *clusterconfig.Cluster, overrideName string)
 	if targetName != "" {
 		var matches []clusterconfig.Node
 		for _, node := range config.Nodes {
-			if strings.EqualFold(node.Name, targetName) {
+			if strings.EqualFold(strings.TrimSpace(node.Name), targetName) {
 				matches = append(matches, node)
 			}
 		}
@@ -82,7 +96,7 @@ func selectTargetLinuxWorker(config *clusterconfig.Cluster, overrideName string)
 
 	for _, preferred := range preferredWorkerNames {
 		for _, node := range config.Nodes {
-			if strings.EqualFold(node.Name, preferred) && isManagedLinuxWorker(node) {
+			if strings.EqualFold(strings.TrimSpace(node.Name), preferred) && isManagedLinuxWorker(node) {
 				return node, nil
 			}
 		}
@@ -118,25 +132,29 @@ func isNodeReady(node *corev1.Node) bool {
 	})
 }
 
+// daemonPodTargetsNode reports whether a DaemonSet-controlled Pod belongs
+// exclusively to nodeName: either it is bound to that node, or it is still
+// pending with a single required node-affinity term pinning only that node.
 func daemonPodTargetsNode(pod *corev1.Pod, nodeName string) bool {
-	if !slices.ContainsFunc(pod.OwnerReferences, func(owner metav1.OwnerReference) bool { return owner.Kind == "DaemonSet" }) {
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil || owner.Kind != "DaemonSet" || owner.APIVersion != "apps/v1" {
 		return false
 	}
-	if pod.Spec.NodeName == nodeName {
-		return true
+	if pod.Spec.NodeName != "" {
+		return pod.Spec.NodeName == nodeName
 	}
-	if pod.Spec.Affinity == nil || pod.Spec.Affinity.NodeAffinity == nil ||
-		pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+	affinity := pod.Spec.Affinity
+	if affinity == nil || affinity.NodeAffinity == nil || affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
 		return false
 	}
-	for _, term := range pod.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms {
-		for _, field := range term.MatchFields {
-			if field.Key == "metadata.name" && field.Operator == corev1.NodeSelectorOpIn && slices.Contains(field.Values, nodeName) {
-				return true
-			}
-		}
+	terms := affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	if len(terms) != 1 {
+		return false
 	}
-	return false
+	return slices.ContainsFunc(terms[0].MatchFields, func(field corev1.NodeSelectorRequirement) bool {
+		return field.Key == "metadata.name" && field.Operator == corev1.NodeSelectorOpIn &&
+			len(field.Values) == 1 && field.Values[0] == nodeName
+	})
 }
 
 func workerWorkloadDeployment(namespace, workerName, image string) *appsv1.Deployment {
@@ -251,13 +269,16 @@ func validateSinglePodOnNode(pods []corev1.Pod, expectedNode string, forbiddenUI
 	return pod, nil
 }
 
-func validateCanaryPodUnchanged(pods []corev1.Pod, controlPlane string, expectedUID types.UID) error {
+func validateCanaryPodUnchanged(pods []corev1.Pod, controlPlane string, expectedUID types.UID, baselineRestarts map[string]int32) error {
 	pod, err := validateSinglePodOnNode(pods, controlPlane, "")
 	if err != nil {
 		return fmt.Errorf("control-plane canary check failed: %w", err)
 	}
 	if pod.UID != expectedUID {
 		return fmt.Errorf("control-plane canary pod UID changed from %s to %s during worker upgrade", expectedUID, pod.UID)
+	}
+	if violations := restartViolations(pod, baselineRestarts); len(violations) > 0 {
+		return fmt.Errorf("control-plane canary check failed: %s", strings.Join(violations, "; "))
 	}
 	return nil
 }
@@ -300,14 +321,266 @@ func validateKubeletRestarted(before, after kubeletState) error {
 	return nil
 }
 
+// resumableWatch consumes a Kubernetes watch and reopens it from the last
+// consumed resourceVersion whenever the server closes the stream, so events
+// between two watch sessions are never skipped by a fresh re-list. When the
+// server can no longer serve history from that version (410 Gone/Expired), an
+// explicit observation gap is recorded instead of silently losing events.
+type resumableWatch struct {
+	description string
+	open        func(ctx context.Context, resourceVersion string) (watch.Interface, error)
+	handle      func(watch.EventType, k8sruntime.Object)
+	retryDelay  time.Duration
+	cancel      context.CancelFunc
+	done        chan struct{}
+
+	mu     sync.Mutex
+	lastRV string
+	err    error
+}
+
+func startResumableWatch(
+	ctx context.Context,
+	description string,
+	initialResourceVersion string,
+	open func(ctx context.Context, resourceVersion string) (watch.Interface, error),
+	handle func(watch.EventType, k8sruntime.Object),
+) (*resumableWatch, error) {
+	watchCtx, cancel := context.WithCancel(ctx)
+	watcher, err := open(watchCtx, initialResourceVersion)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("start %s at resourceVersion %q: %w", description, initialResourceVersion, err)
+	}
+	w := &resumableWatch{
+		description: description,
+		open:        open,
+		handle:      handle,
+		retryDelay:  time.Second,
+		cancel:      cancel,
+		done:        make(chan struct{}),
+		lastRV:      initialResourceVersion,
+	}
+	go w.run(watchCtx, watcher)
+	return w, nil
+}
+
+func isWatchHistoryExpired(err error) bool {
+	return apierrors.IsResourceExpired(err) || apierrors.IsGone(err)
+}
+
+func (w *resumableWatch) run(ctx context.Context, watcher watch.Interface) {
+	defer close(w.done)
+	failures := 0
+	for {
+		if watcher == nil {
+			rv := w.resourceVersion()
+			var err error
+			watcher, err = w.open(ctx, rv)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				if isWatchHistoryExpired(err) {
+					w.fail(fmt.Errorf("%s: observation gap, history after resourceVersion %q is no longer available: %w", w.description, rv, err))
+					return
+				}
+				failures++
+				if failures >= maxConsecutiveWatchFailures {
+					w.fail(fmt.Errorf("%s: reopening from resourceVersion %q failed %d consecutive times: %w", w.description, rv, failures, err))
+					return
+				}
+				if !w.sleep(ctx, time.Duration(failures)*w.retryDelay) {
+					return
+				}
+				continue
+			}
+		}
+
+		received, streamErr := w.consume(ctx, watcher)
+		watcher.Stop()
+		watcher = nil
+		if ctx.Err() != nil {
+			return
+		}
+		if streamErr != nil {
+			if isWatchHistoryExpired(streamErr) {
+				w.fail(fmt.Errorf("%s: observation gap, history after resourceVersion %q is no longer available: %w", w.description, w.resourceVersion(), streamErr))
+				return
+			}
+			failures++
+			if failures >= maxConsecutiveWatchFailures {
+				w.fail(fmt.Errorf("%s: watch stream failed %d consecutive times: %w", w.description, failures, streamErr))
+				return
+			}
+			if !w.sleep(ctx, time.Duration(failures)*w.retryDelay) {
+				return
+			}
+			continue
+		}
+		if received {
+			failures = 0
+		} else if !w.sleep(ctx, w.retryDelay) {
+			// Avoid a hot reopen loop when the server keeps closing idle streams.
+			return
+		}
+	}
+}
+
+// consume forwards events until the stream closes, the context ends, or the
+// server reports an error event. It returns whether any event was consumed.
+func (w *resumableWatch) consume(ctx context.Context, watcher watch.Interface) (bool, error) {
+	received := false
+	for {
+		select {
+		case <-ctx.Done():
+			return received, nil
+		case event, ok := <-watcher.ResultChan():
+			if !ok {
+				return received, nil
+			}
+			if event.Type == watch.Error {
+				return received, apierrors.FromObject(event.Object)
+			}
+			received = true
+			if event.Type != watch.Bookmark {
+				w.handle(event.Type, event.Object)
+			}
+			w.advance(event.Object)
+		}
+	}
+}
+
+func (w *resumableWatch) sleep(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (w *resumableWatch) advance(obj k8sruntime.Object) {
+	accessor, err := meta.Accessor(obj)
+	if err != nil || accessor.GetResourceVersion() == "" {
+		return
+	}
+	w.mu.Lock()
+	w.lastRV = accessor.GetResourceVersion()
+	w.mu.Unlock()
+}
+
+func (w *resumableWatch) resourceVersion() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.lastRV
+}
+
+func (w *resumableWatch) fail(err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.err == nil {
+		w.err = err
+	}
+}
+
+func (w *resumableWatch) failure() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.err
+}
+
+// waitForResourceVersion blocks until the watch has handled every event up to
+// target, so assertions never race queued events.
+func (w *resumableWatch) waitForResourceVersion(ctx context.Context, target string, timeout time.Duration) error {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	stopped := false
+	for {
+		w.mu.Lock()
+		current, err := w.lastRV, w.err
+		w.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		reached, cmpErr := resourceVersionReached(current, target)
+		if cmpErr != nil {
+			return fmt.Errorf("%s: %w", w.description, cmpErr)
+		}
+		if reached {
+			return nil
+		}
+		if stopped {
+			return fmt.Errorf("%s stopped at resourceVersion %q before reaching %q", w.description, current, target)
+		}
+		select {
+		case <-w.done:
+			stopped = true
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("%s did not consume resourceVersion %q within %s (last consumed %q)", w.description, target, timeout, current)
+		case <-ticker.C:
+		}
+	}
+}
+
+func (w *resumableWatch) stop() {
+	w.cancel()
+	select {
+	case <-w.done:
+	case <-time.After(10 * time.Second):
+	}
+}
+
+func resourceVersionReached(current, target string) (bool, error) {
+	if target == "" || current == target {
+		return true, nil
+	}
+	if current == "" {
+		return false, nil
+	}
+	cur, err := strconv.ParseUint(current, 10, 64)
+	if err != nil {
+		return false, fmt.Errorf("cannot compare non-numeric resourceVersion %q", current)
+	}
+	tgt, err := strconv.ParseUint(target, 10, 64)
+	if err != nil {
+		return false, fmt.Errorf("cannot compare non-numeric resourceVersion %q", target)
+	}
+	return cur >= tgt, nil
+}
+
+func maxPodResourceVersion(pods []corev1.Pod) string {
+	var latest uint64
+	found := false
+	for _, pod := range pods {
+		rv, err := strconv.ParseUint(pod.ResourceVersion, 10, 64)
+		if err != nil {
+			continue
+		}
+		if !found || rv > latest {
+			latest = rv
+			found = true
+		}
+	}
+	if !found {
+		return ""
+	}
+	return strconv.FormatUint(latest, 10)
+}
+
 // upgradeObserver watches Kubernetes Node API events during a live node upgrade
 // to verify the exact in-place transition sequence: cordoned -> uncordoned -> Ready,
 // without deleting the Node or mutating its UID.
 type upgradeObserver struct {
 	workerName  string
 	originalUID types.UID
-	cancel      context.CancelFunc
-	done        chan struct{}
+	watch       *resumableWatch
 
 	mu                    sync.Mutex
 	sawCordoned           bool
@@ -316,78 +589,36 @@ type upgradeObserver struct {
 	sawDeleted            bool
 	uidChanged            bool
 	observedUID           types.UID
-	watchErr              error
+}
+
+func newUpgradeObserver(workerName string, originalUID types.UID) *upgradeObserver {
+	return &upgradeObserver{workerName: workerName, originalUID: originalUID}
 }
 
 func observeNodeUpgrade(ctx context.Context, kubeClient kubernetes.Interface, workerName string, originalUID types.UID) (*upgradeObserver, error) {
-	list, err := kubeClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
+	selector := fields.OneTermEqualSelector("metadata.name", workerName).String()
+	list, err := kubeClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{FieldSelector: selector})
 	if err != nil {
-		return nil, fmt.Errorf("list nodes before watching upgrade: %w", err)
+		return nil, fmt.Errorf("list node %s before watching upgrade: %w", workerName, err)
 	}
-	watchCtx, cancel := context.WithCancel(ctx)
-	watcher, err := kubeClient.CoreV1().Nodes().Watch(watchCtx, metav1.ListOptions{ResourceVersion: list.ResourceVersion})
+	obs := newUpgradeObserver(workerName, originalUID)
+	obs.watch, err = startResumableWatch(ctx, fmt.Sprintf("node %s watch", workerName), list.ResourceVersion,
+		func(ctx context.Context, resourceVersion string) (watch.Interface, error) {
+			return kubeClient.CoreV1().Nodes().Watch(ctx, metav1.ListOptions{
+				FieldSelector:       selector,
+				ResourceVersion:     resourceVersion,
+				AllowWatchBookmarks: true,
+			})
+		},
+		func(eventType watch.EventType, obj k8sruntime.Object) {
+			if node, ok := obj.(*corev1.Node); ok && node != nil {
+				obs.observe(eventType, node)
+			}
+		})
 	if err != nil {
-		cancel()
-		return nil, fmt.Errorf("start node watch before upgrade: %w", err)
+		return nil, err
 	}
-	obs := &upgradeObserver{
-		workerName:  workerName,
-		originalUID: originalUID,
-		cancel:      cancel,
-		done:        make(chan struct{}),
-	}
-	go obs.run(watchCtx, kubeClient, watcher)
 	return obs, nil
-}
-
-func (o *upgradeObserver) run(ctx context.Context, kubeClient kubernetes.Interface, watcher watch.Interface) {
-	defer close(o.done)
-	defer func() {
-		if watcher != nil {
-			watcher.Stop()
-		}
-	}()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case event, ok := <-watcher.ResultChan():
-			if !ok {
-				watcher.Stop()
-				watcher = nil
-				if ctx.Err() != nil {
-					return
-				}
-				list, err := kubeClient.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
-				if err != nil {
-					if ctx.Err() == nil {
-						o.recordErr(fmt.Errorf("re-list nodes after watch closed: %w", err))
-					}
-					return
-				}
-				for i := range list.Items {
-					o.observe(watch.Modified, &list.Items[i])
-				}
-				watcher, err = kubeClient.CoreV1().Nodes().Watch(ctx, metav1.ListOptions{ResourceVersion: list.ResourceVersion})
-				if err != nil {
-					if ctx.Err() == nil {
-						o.recordErr(fmt.Errorf("restart node watch: %w", err))
-					}
-					return
-				}
-				continue
-			}
-			if event.Type == watch.Error || event.Type == watch.Bookmark {
-				continue
-			}
-			node, ok := event.Object.(*corev1.Node)
-			if !ok || node == nil {
-				continue
-			}
-			o.observe(event.Type, node)
-		}
-	}
 }
 
 func (o *upgradeObserver) observe(eventType watch.EventType, node *corev1.Node) {
@@ -417,32 +648,30 @@ func (o *upgradeObserver) observe(eventType watch.EventType, node *corev1.Node) 
 	}
 }
 
-func (o *upgradeObserver) recordErr(err error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.watchErr == nil {
-		o.watchErr = err
+func (o *upgradeObserver) waitForResourceVersion(ctx context.Context, target string, timeout time.Duration) error {
+	if o.watch == nil {
+		return fmt.Errorf("node %s observer has no active watch", o.workerName)
 	}
+	return o.watch.waitForResourceVersion(ctx, target, timeout)
 }
 
 func (o *upgradeObserver) stop() {
-	o.cancel()
-	select {
-	case <-o.done:
-	case <-time.After(10 * time.Second):
+	if o.watch != nil {
+		o.watch.stop()
 	}
 }
 
-func (o *upgradeObserver) verify(finalNode *corev1.Node) error {
-	if finalNode != nil {
-		o.observe(watch.Modified, finalNode)
+// verify checks the recorded lifecycle. Callers must first wait until the
+// watch consumed the final Node resourceVersion via waitForResourceVersion.
+func (o *upgradeObserver) verify() error {
+	if o.watch != nil {
+		if err := o.watch.failure(); err != nil {
+			return err
+		}
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	if o.watchErr != nil {
-		return o.watchErr
-	}
 	if o.sawDeleted {
 		return fmt.Errorf("node %s was unexpectedly deleted during in-place upgrade", o.workerName)
 	}
@@ -457,6 +686,140 @@ func (o *upgradeObserver) verify(finalNode *corev1.Node) error {
 	}
 	if !o.sawReadyAfterUncordon {
 		return fmt.Errorf("node %s was never observed Ready after uncordon", o.workerName)
+	}
+	return nil
+}
+
+func containerRestartCounts(pod corev1.Pod) map[string]int32 {
+	counts := make(map[string]int32, len(pod.Status.ContainerStatuses))
+	for _, status := range pod.Status.ContainerStatuses {
+		counts[status.Name] = status.RestartCount
+	}
+	return counts
+}
+
+func restartViolations(pod corev1.Pod, baseline map[string]int32) []string {
+	var violations []string
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.RestartCount > baseline[status.Name] {
+			violations = append(violations, fmt.Sprintf("canary container %s/%s restarted (restartCount %d -> %d)",
+				pod.Name, status.Name, baseline[status.Name], status.RestartCount))
+		}
+	}
+	return violations
+}
+
+// canaryMonitor watches the control-plane canary Pod for the whole worker
+// upgrade, so a transient restart or readiness loss that recovers with the
+// same Pod UID is still reported.
+type canaryMonitor struct {
+	controlPlane     string
+	expectedUID      types.UID
+	baselineRestarts map[string]int32
+	watch            *resumableWatch
+
+	mu         sync.Mutex
+	violations []string
+	seen       map[string]bool
+}
+
+func newCanaryMonitor(controlPlane string, expectedUID types.UID, baselineRestarts map[string]int32) *canaryMonitor {
+	return &canaryMonitor{
+		controlPlane:     controlPlane,
+		expectedUID:      expectedUID,
+		baselineRestarts: baselineRestarts,
+		seen:             map[string]bool{},
+	}
+}
+
+func monitorCanaryContinuity(ctx context.Context, kubeClient kubernetes.Interface, namespace, labelSelector, controlPlane string, expectedUID types.UID) (*canaryMonitor, error) {
+	list, err := kubeClient.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: labelSelector})
+	if err != nil {
+		return nil, fmt.Errorf("list canary pods before upgrade: %w", err)
+	}
+	pod, err := validateSinglePodOnNode(list.Items, controlPlane, "")
+	if err != nil {
+		return nil, fmt.Errorf("control-plane canary baseline check failed: %w", err)
+	}
+	if pod.UID != expectedUID {
+		return nil, fmt.Errorf("control-plane canary pod UID is %s before upgrade, expected %s", pod.UID, expectedUID)
+	}
+	m := newCanaryMonitor(controlPlane, expectedUID, containerRestartCounts(pod))
+	m.watch, err = startResumableWatch(ctx, "control-plane canary pod watch", list.ResourceVersion,
+		func(ctx context.Context, resourceVersion string) (watch.Interface, error) {
+			return kubeClient.CoreV1().Pods(namespace).Watch(ctx, metav1.ListOptions{
+				LabelSelector:       labelSelector,
+				ResourceVersion:     resourceVersion,
+				AllowWatchBookmarks: true,
+			})
+		},
+		func(eventType watch.EventType, obj k8sruntime.Object) {
+			if p, ok := obj.(*corev1.Pod); ok && p != nil {
+				m.observe(eventType, p)
+			}
+		})
+	if err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func (m *canaryMonitor) observe(eventType watch.EventType, pod *corev1.Pod) {
+	if pod.UID != m.expectedUID {
+		m.violate(fmt.Sprintf("replacement canary pod %s (UID %s) appeared during the worker upgrade", pod.Name, pod.UID))
+		return
+	}
+	if eventType == watch.Deleted {
+		m.violate(fmt.Sprintf("canary pod %s was deleted during the worker upgrade", pod.Name))
+		return
+	}
+	if pod.DeletionTimestamp != nil {
+		m.violate(fmt.Sprintf("canary pod %s was marked for deletion during the worker upgrade", pod.Name))
+	}
+	if pod.Spec.NodeName != m.controlPlane {
+		m.violate(fmt.Sprintf("canary pod %s moved to node %q, expected %q", pod.Name, pod.Spec.NodeName, m.controlPlane))
+	}
+	if !isPodRunningAndReady(*pod) {
+		m.violate(fmt.Sprintf("canary pod %s was not Running and Ready during the worker upgrade (phase=%s)", pod.Name, pod.Status.Phase))
+	}
+	for _, v := range restartViolations(*pod, m.baselineRestarts) {
+		m.violate(v)
+	}
+}
+
+func (m *canaryMonitor) violate(msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.seen[msg] || len(m.violations) >= maxRecordedCanaryViolations {
+		return
+	}
+	m.seen[msg] = true
+	m.violations = append(m.violations, msg)
+}
+
+func (m *canaryMonitor) waitForResourceVersion(ctx context.Context, target string, timeout time.Duration) error {
+	if m.watch == nil {
+		return errors.New("canary monitor has no active watch")
+	}
+	return m.watch.waitForResourceVersion(ctx, target, timeout)
+}
+
+func (m *canaryMonitor) stop() {
+	if m.watch != nil {
+		m.watch.stop()
+	}
+}
+
+func (m *canaryMonitor) verify() error {
+	if m.watch != nil {
+		if err := m.watch.failure(); err != nil {
+			return err
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.violations) > 0 {
+		return fmt.Errorf("control-plane canary continuity violated during worker upgrade: %s", strings.Join(m.violations, "; "))
 	}
 	return nil
 }

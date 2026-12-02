@@ -36,6 +36,10 @@ const (
 	envPackageProxy    = "K2S_NODE_UPGRADE_PROXY"
 	envWorkloadImage   = "K2S_NODE_UPGRADE_WORKLOAD_IMAGE"
 	workloadWaitWindow = 10 * time.Minute
+
+	// liveBuildArchitecture is the only architecture 'k2s system package
+	// --node-package' can build on the Windows host.
+	liveBuildArchitecture = "amd64"
 )
 
 var (
@@ -44,25 +48,57 @@ var (
 	configDir    string
 	workDir      string
 	targetWorker clusterconfig.Node
+	// targetNodeName is the Kubernetes Node name of targetWorker; workers join
+	// with a lowercased name while cluster.json keeps the configured casing.
+	targetNodeName string
+
+	clusterSetup struct {
+		attempted  bool
+		ready      bool
+		skipReason string
+	}
 )
+
+// clusterLabels mark the specs that need a running multi-node K2s cluster. The
+// offline fixture specs carry the unit/ci labels instead, so the shared unit
+// test runner (-Tags unit) runs only those and never touches a cluster.
+var clusterLabels = Label("cli", "acceptance", "setup-required", "system-running", "node-upgrade", "disruptive", "internet-required")
 
 func TestNodeUpgrade(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "Linux Worker Node Upgrade Acceptance Tests",
-		Label("cli", "acceptance", "setup-required", "system-running", "node-upgrade", "disruptive", "internet-required"))
+	RunSpecs(t, "Linux Worker Node Upgrade Acceptance Tests")
 }
 
-var _ = BeforeSuite(func(ctx context.Context) {
+// requireCluster lazily performs the shared cluster setup on the first cluster
+// spec, so label-filtered offline runs stay hermetic.
+func requireCluster(ctx SpecContext) {
+	switch {
+	case !clusterSetup.attempted:
+		clusterSetup.attempted = true
+		setupCluster(ctx)
+		clusterSetup.ready = true
+	case clusterSetup.skipReason != "":
+		Skip(clusterSetup.skipReason)
+	case !clusterSetup.ready:
+		Fail("shared node-upgrade cluster setup failed in an earlier spec")
+	}
+}
+
+func skipCluster(reason string) {
+	clusterSetup.skipReason = reason
+	Skip(reason)
+}
+
+func setupCluster(ctx context.Context) {
 	if runtime.GOOS != "windows" {
-		Skip("Node upgrade with system node package is supported only from the Windows K2s host")
+		skipCluster("Node upgrade with system node package is supported only from the Windows K2s host")
 	}
 	suite = framework.Setup(ctx, framework.SystemMustBeRunning,
 		framework.ClusterTestStepTimeout(40*time.Minute),
 		framework.ClusterTestStepPollInterval(500*time.Millisecond))
-	DeferCleanup(suite.TearDown)
 
 	if installCfg := suite.SetupInfo().RuntimeConfig.InstallConfig(); installCfg != nil && installCfg.LinuxOnly() {
-		Skip("Node upgrade via 'k2s system upgrade --node' is not available on Linux-only setups")
+		skipCluster("Node upgrade via 'k2s system upgrade --node' is not available on Linux-only setups")
 	}
 
 	configDir = suite.SetupInfo().Config.Host().K2sSetupConfigDir()
@@ -70,22 +106,31 @@ var _ = BeforeSuite(func(ctx context.Context) {
 	Expect(err).NotTo(HaveOccurred())
 	overrideNode := strings.TrimSpace(os.Getenv(envTargetNode))
 	if overrideNode == "" && (config == nil || !slices.ContainsFunc(config.Nodes, isManagedLinuxWorker)) {
-		Skip("Skipping node upgrade tests: no managed Linux worker node found in cluster.json")
+		skipCluster("Skipping node upgrade tests: no managed Linux worker node found in cluster.json")
 	}
 	targetWorker, err = selectTargetLinuxWorker(config, overrideNode)
 	Expect(err).NotTo(HaveOccurred())
+	targetNodeName = kubernetesNodeName(targetWorker)
 
 	client, err = kubernetes.NewForConfig(suite.Cluster().Client().Resources().GetConfig())
 	Expect(err).NotTo(HaveOccurred())
 
 	workDir, err = os.MkdirTemp("", "k2s-node-upgrade-e2e-*")
 	Expect(err).NotTo(HaveOccurred())
-	DeferCleanup(func() {
+}
+
+var _ = AfterSuite(func(ctx SpecContext) {
+	if suite != nil {
+		suite.TearDown(ctx)
+	}
+	if workDir != "" {
 		Expect(os.RemoveAll(workDir)).To(Succeed())
-	})
+	}
 })
 
-var _ = Describe("node package and node delta package rejections", Serial, Label("node-package", "node-delta-package", "node-upgrade-rejections"), func() {
+var _ = Describe("node package and node delta package rejections", Serial, clusterLabels, Label("node-package", "node-delta-package", "node-upgrade-rejections"), func() {
+	BeforeEach(requireCluster)
+
 	It("rejects invalid k2s system package --node-package invocations", func(ctx SpecContext) {
 		outDir := filepath.Join(workDir, "reject-node-pkg")
 		Expect(os.MkdirAll(outDir, 0o755)).To(Succeed())
@@ -185,7 +230,9 @@ var _ = Describe("node package and node delta package rejections", Serial, Label
 	})
 })
 
-var _ = Describe("node delta package creation and manifest contract", Serial, Label("node-delta-package"), func() {
+var _ = Describe("node delta package creation and manifest contract", Serial, clusterLabels, Label("node-delta-package"), func() {
+	BeforeEach(requireCluster)
+
 	It("creates a valid node delta package with added, changed, and removed debs and images", func(ctx SpecContext) {
 		contractDir := filepath.Join(workDir, "delta-contract")
 		outDir := filepath.Join(contractDir, "out")
@@ -298,7 +345,9 @@ var _ = Describe("node delta package creation and manifest contract", Serial, La
 	})
 })
 
-var _ = Describe("node upgrade rejections", Serial, Label("node-upgrade-rejections"), func() {
+var _ = Describe("node upgrade rejections", Serial, clusterLabels, Label("node-upgrade-rejections"), func() {
+	BeforeEach(requireCluster)
+
 	It("rejects unpaired flags, invalid paths, unknown or unmanaged nodes, and malformed node packages without mutating cluster state", func(ctx SpecContext) {
 		rejectDir := filepath.Join(workDir, "reject-node-upgrade")
 		Expect(os.MkdirAll(rejectDir, 0o755)).To(Succeed())
@@ -330,22 +379,22 @@ var _ = Describe("node upgrade rejections", Serial, Label("node-upgrade-rejectio
 		nodesBefore, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 		Expect(err).NotTo(HaveOccurred())
 		descriptorBefore := readDescriptor()
-		workerBefore := getNode(ctx, targetWorker.Name)
-		Expect(isNodeReady(workerBefore)).To(BeTrue(), "target worker %s must be Ready before rejection checks", targetWorker.Name)
+		workerBefore := getNode(ctx, targetNodeName)
+		Expect(isNodeReady(workerBefore)).To(BeTrue(), "target worker %s must be Ready before rejection checks", targetNodeName)
 		kubeletBefore := readKubeletState(ctx, targetWorker)
 
 		By("rejecting unpaired --node and --path flags")
-		output := rejectNodeUpgrade(ctx, "--node", targetWorker.Name)
+		output := rejectNodeUpgrade(ctx, "--node", targetNodeName)
 		Expect(output).To(ContainSubstring("--node and --path must be specified together"))
 
 		output = rejectNodeUpgrade(ctx, "--path", wrongOSZip)
 		Expect(output).To(ContainSubstring("--node and --path must be specified together"))
 
 		By("rejecting missing and non-.zip package paths")
-		output = rejectNodeUpgrade(ctx, "--node", targetWorker.Name, "--path", filepath.Join(rejectDir, "nonexistent.zip"), "-o")
+		output = rejectNodeUpgrade(ctx, "--node", targetNodeName, "--path", filepath.Join(rejectDir, "nonexistent.zip"), "-o")
 		Expect(output).To(ContainSubstring("does not exist"))
 
-		output = rejectNodeUpgrade(ctx, "--node", targetWorker.Name, "--path", nonZipFile, "-o")
+		output = rejectNodeUpgrade(ctx, "--node", targetNodeName, "--path", nonZipFile, "-o")
 		Expect(output).To(ContainSubstring("must be a .zip file"))
 
 		By("rejecting an unknown node name")
@@ -388,13 +437,13 @@ var _ = Describe("node upgrade rejections", Serial, Label("node-upgrade-rejectio
 		Expect(output).To(ContainSubstring("not found in cluster.json"))
 
 		By("rejecting malformed node packages against the real Ready Linux worker")
-		output = rejectNodeUpgrade(ctx, "--node", targetWorker.Name, "--path", missingPackagesZip, "-o")
+		output = rejectNodeUpgrade(ctx, "--node", targetNodeName, "--path", missingPackagesZip, "-o")
 		Expect(output).To(ContainSubstring("No 'packages' directory found"))
 
-		output = rejectNodeUpgrade(ctx, "--node", targetWorker.Name, "--path", wrongDeltaTypeZip, "-o")
+		output = rejectNodeUpgrade(ctx, "--node", targetNodeName, "--path", wrongDeltaTypeZip, "-o")
 		Expect(output).To(ContainSubstring("Unsupported delta manifest type"))
 
-		output = rejectNodeUpgrade(ctx, "--node", targetWorker.Name, "--path", wrongOSZip, "-o")
+		output = rejectNodeUpgrade(ctx, "--node", targetNodeName, "--path", wrongOSZip, "-o")
 		Expect(output).To(ContainSubstring("not found in zip"))
 
 		By("verifying cluster state, cluster.json, and worker kubelet were not mutated")
@@ -412,14 +461,17 @@ var _ = Describe("node upgrade rejections", Serial, Label("node-upgrade-rejectio
 })
 
 var _ = Describe("end-to-end node system package, node delta package, and node upgrade lifecycle",
-	Ordered, Serial, Label("node-package", "node-delta-package", "node-upgrade-full", "node-upgrade-delta"), func() {
+	Ordered, Serial, clusterLabels, Label("node-package", "node-delta-package", "node-upgrade-full", "node-upgrade-delta"), func() {
 		var (
 			distKey             string
+			workerArch          string
 			controlPlaneName    string
 			fullPackagePath     string
 			fullArchive         *nodePackageArchive
+			fullImages          []ociImageRef
 			deltaPackagePath    string
 			deltaArchive        *nodePackageArchive
+			deltaImages         []ociImageRef
 			derivedPlan         *derivedDeltaPlan
 			workloadNamespace   string
 			workerPodUID        types.UID
@@ -427,19 +479,31 @@ var _ = Describe("end-to-end node system package, node delta package, and node u
 			metadataMarkerValue string
 		)
 
-		AfterAll(func(ctx SpecContext) {
-			if workloadNamespace != "" {
-				deleteNamespace(ctx, workloadNamespace)
-			}
-			if metadataMarkerValue != "" {
-				removeTestMetadata(ctx, targetWorker.Name)
-			}
-		}, NodeTimeout(10*time.Minute))
+		BeforeAll(func() {
+			// Separate cleanup nodes, each with its own context and timeout: Ginkgo
+			// runs all of them even if one fails, so a stuck namespace deletion
+			// cannot leave the test NoSchedule taint on the worker. Registered last,
+			// the metadata cleanup runs first.
+			DeferCleanup(func(ctx SpecContext) {
+				if workloadNamespace != "" {
+					deleteNamespace(ctx, workloadNamespace)
+				}
+			}, NodeTimeout(workloadWaitWindow+time.Minute))
+			DeferCleanup(func(ctx SpecContext) {
+				if metadataMarkerValue != "" {
+					removeTestMetadata(ctx, targetNodeName)
+				}
+			}, NodeTimeout(2*time.Minute))
+		})
+
+		BeforeEach(requireCluster)
 
 		It("builds or validates the full node system package for the target Linux worker distribution", Label("node-package"), func(ctx SpecContext) {
-			workerNode := getNode(ctx, targetWorker.Name)
-			Expect(isNodeReady(workerNode)).To(BeTrue(), "target worker %s must be Ready", targetWorker.Name)
-			Expect(workerNode.Spec.Unschedulable).To(BeFalse(), "target worker %s must be schedulable before upgrade tests", targetWorker.Name)
+			workerNode := getNode(ctx, targetNodeName)
+			Expect(isNodeReady(workerNode)).To(BeTrue(), "target worker %s must be Ready", targetNodeName)
+			Expect(workerNode.Spec.Unschedulable).To(BeFalse(), "target worker %s must be schedulable before upgrade tests", targetNodeName)
+			workerArch = workerNode.Status.NodeInfo.Architecture
+			Expect(workerArch).NotTo(BeEmpty(), "target worker %s reports no architecture", targetNodeName)
 
 			nodes, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
 			Expect(err).NotTo(HaveOccurred())
@@ -448,10 +512,10 @@ var _ = Describe("end-to-end node system package, node delta package, and node u
 			cpNode := getNode(ctx, controlPlaneName)
 			Expect(isNodeReady(cpNode)).To(BeTrue(), "control plane %s must be Ready", controlPlaneName)
 
-			By(fmt.Sprintf("detecting Linux distribution on %s worker %s (%s)", targetWorker.NodeType, targetWorker.Name, targetWorker.IpAddress))
+			By(fmt.Sprintf("detecting Linux distribution on %s worker %s (%s)", targetWorker.NodeType, targetNodeName, targetWorker.IpAddress))
 			distKey = detectWorkerDistro(ctx, targetWorker)
-			GinkgoWriter.Printf("[NodeUpgradeE2E] Target worker=%s (%s) IP=%s user=%s distro=%s controlPlane=%s\n",
-				targetWorker.Name, targetWorker.NodeType, targetWorker.IpAddress, targetWorker.Username, distKey, controlPlaneName)
+			GinkgoWriter.Printf("[NodeUpgradeE2E] Target worker=%s (%s) IP=%s user=%s distro=%s arch=%s controlPlane=%s\n",
+				targetNodeName, targetWorker.NodeType, targetWorker.IpAddress, targetWorker.Username, distKey, workerArch, controlPlaneName)
 
 			configuredFull := strings.TrimSpace(os.Getenv(envFullPackage))
 			if configuredFull == "" {
@@ -462,6 +526,11 @@ var _ = Describe("end-to-end node system package, node delta package, and node u
 				By(fmt.Sprintf("using prebuilt full node package from environment: %s", configuredFull))
 				fullPackagePath = configuredFull
 			} else {
+				if workerArch != liveBuildArchitecture {
+					Fail(fmt.Sprintf("target worker %s is %s, but 'k2s system package --node-package' on Windows builds %s packages only; "+
+						"set %s to a prebuilt %s node package for %s so the worker is never drained for an incompatible upgrade",
+						targetNodeName, workerArch, liveBuildArchitecture, envFullPackage, workerArch, distKey))
+				}
 				pkgDir := filepath.Join(workDir, "full-package")
 				pkgName := fmt.Sprintf("%s-node-e2e.zip", distKey)
 				fullPackagePath = filepath.Join(pkgDir, pkgName)
@@ -486,6 +555,12 @@ var _ = Describe("end-to-end node system package, node delta package, and node u
 			fullArchive, err = inspectNodePackageZip(fullPackagePath)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(validateFullNodePackage(fullArchive, distKey)).To(Succeed())
+
+			By(fmt.Sprintf("verifying packaged .deb files and images target the worker architecture %s", workerArch))
+			Expect(validateDebArchitectures(fullArchive.DebsByOS[distKey], workerArch)).To(Succeed())
+			fullImages, err = readOCIArchiveRefs(fullPackagePath)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(validateImageArchitectures(fullImages, workerArch)).To(Succeed())
 			GinkgoWriter.Printf("[NodeUpgradeE2E] Full node package verified: path=%s size=%d bytes debs=%d images=%d\n",
 				fullArchive.Path, fullArchive.SizeBytes, len(fullArchive.DebsByOS[distKey]), len(fullArchive.Images))
 		})
@@ -494,9 +569,12 @@ var _ = Describe("end-to-end node system package, node delta package, and node u
 			Expect(fullPackagePath).NotTo(BeEmpty(), "full node package must be available from previous step")
 			Expect(fullArchive).NotTo(BeNil())
 
+			expectedDebs, err := expectedDebsFromPackage(fullArchive.DebsByOS[distKey], []string{"kubelet", "kubeadm", "kubectl"})
+			Expect(err).NotTo(HaveOccurred())
+
 			By("attaching custom label, annotation, and taint to verify metadata preservation across upgrades")
 			metadataMarkerValue = uniqueName("marker")
-			attachTestMetadata(ctx, targetWorker.Name, metadataMarkerValue)
+			attachTestMetadata(ctx, targetNodeName, metadataMarkerValue)
 
 			By("deploying a pinned worker workload and control-plane canary workload")
 			workloadImage := strings.TrimSpace(os.Getenv(envWorkloadImage))
@@ -504,20 +582,20 @@ var _ = Describe("end-to-end node system package, node delta package, and node u
 				workloadImage = defaultWorkloadImage
 			}
 			ns := uniqueName("node-upgrade-e2e")
-			_, err := client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
+			_, err = client.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{Name: ns},
 			}, metav1.CreateOptions{})
 			Expect(err).NotTo(HaveOccurred())
 			workloadNamespace = ns
 
 			_, err = client.AppsV1().Deployments(workloadNamespace).Create(ctx,
-				workerWorkloadDeployment(workloadNamespace, targetWorker.Name, workloadImage), metav1.CreateOptions{})
+				workerWorkloadDeployment(workloadNamespace, targetNodeName, workloadImage), metav1.CreateOptions{})
 			Expect(err).NotTo(HaveOccurred())
 			_, err = client.AppsV1().Deployments(workloadNamespace).Create(ctx,
 				controlPlaneCanaryDeployment(workloadNamespace, controlPlaneName, workloadImage), metav1.CreateOptions{})
 			Expect(err).NotTo(HaveOccurred())
 
-			workerPod := waitForSinglePod(ctx, workloadNamespace, "app="+workerWorkloadName, targetWorker.Name, "")
+			workerPod := waitForSinglePod(ctx, workloadNamespace, "app="+workerWorkloadName, targetNodeName, "")
 			canaryPod := waitForSinglePod(ctx, workloadNamespace, "app="+canaryWorkloadName, controlPlaneName, "")
 			workerPodUID = workerPod.UID
 			canaryPodUID = canaryPod.UID
@@ -531,7 +609,8 @@ var _ = Describe("end-to-end node system package, node delta package, and node u
 				prevWorkerPodUID:  workerPodUID,
 				canaryPodUID:      canaryPodUID,
 				metadataValue:     metadataMarkerValue,
-				expectedDebs:      []string{"kubelet", "kubeadm", "kubectl"},
+				expectedDebs:      expectedDebs,
+				expectedImages:    fullImages,
 			})
 		})
 
@@ -565,6 +644,7 @@ var _ = Describe("end-to-end node system package, node delta package, and node u
 				"--node-package", "--delta-package",
 				"--package-version-from", basePackagePath,
 				"--package-version-to", fullPackagePath,
+				"--os", distKey,
 				"-d", deltaDir,
 				"-n", deltaName,
 				"-o")
@@ -574,6 +654,9 @@ var _ = Describe("end-to-end node system package, node delta package, and node u
 			deltaArchive, err = inspectNodePackageZip(deltaPackagePath)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(validateNodeDeltaPackage(deltaArchive, distKey)).To(Succeed())
+			deltaImages, err = readOCIArchiveRefs(deltaPackagePath)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(validateDeltaImageMetadata(deltaArchive.DeltaManifest.ContainerImageDiff, deltaImages)).To(Succeed())
 
 			if derivedPlan != nil {
 				m := deltaArchive.DeltaManifest
@@ -613,17 +696,13 @@ var _ = Describe("end-to-end node system package, node delta package, and node u
 			Expect(deltaArchive).NotTo(BeNil())
 			Expect(deltaArchive.DeltaManifest).NotTo(BeNil())
 
-			var expectedInstalled []string
-			for _, rel := range append(slices.Clone(deltaArchive.DeltaManifest.DebianPackageDiff.Added), deltaArchive.DeltaManifest.DebianPackageDiff.Changed...) {
-				pkg := debFilenameToPackageName(rel)
-				if !slices.Contains(expectedInstalled, pkg) {
-					expectedInstalled = append(expectedInstalled, pkg)
-				}
-			}
+			diff := deltaArchive.DeltaManifest.DebianPackageDiff
+			expectedInstalled, err := expectedDebsFromPackage(append(slices.Clone(diff.Added), diff.Changed...), nil)
+			Expect(err).NotTo(HaveOccurred())
 			var expectedRemoved []string
-			for _, rel := range deltaArchive.DeltaManifest.DebianPackageDiff.Removed {
+			for _, rel := range diff.Removed {
 				pkg := debFilenameToPackageName(rel)
-				if !slices.Contains(expectedInstalled, pkg) && !slices.Contains(expectedRemoved, pkg) {
+				if !slices.ContainsFunc(expectedInstalled, func(d expectedDeb) bool { return d.Name == pkg }) && !slices.Contains(expectedRemoved, pkg) {
 					expectedRemoved = append(expectedRemoved, pkg)
 				}
 			}
@@ -639,6 +718,7 @@ var _ = Describe("end-to-end node system package, node delta package, and node u
 				metadataValue:     metadataMarkerValue,
 				expectedDebs:      expectedInstalled,
 				removedDebs:       expectedRemoved,
+				expectedImages:    deltaImages,
 			})
 		})
 	})
@@ -652,12 +732,13 @@ type nodeUpgradeRunParams struct {
 	prevWorkerPodUID  types.UID
 	canaryPodUID      types.UID
 	metadataValue     string
-	expectedDebs      []string
+	expectedDebs      []expectedDeb
 	removedDebs       []string
+	expectedImages    []ociImageRef
 }
 
 func executeAndVerifyNodeUpgrade(ctx SpecContext, params nodeUpgradeRunParams) types.UID {
-	nodeBefore := getNode(ctx, targetWorker.Name).DeepCopy()
+	nodeBefore := getNode(ctx, targetNodeName).DeepCopy()
 	Expect(isNodeReady(nodeBefore)).To(BeTrue())
 	Expect(nodeBefore.Spec.Unschedulable).To(BeFalse())
 
@@ -667,14 +748,26 @@ func executeAndVerifyNodeUpgrade(ctx SpecContext, params nodeUpgradeRunParams) t
 	kubeletBefore := readKubeletState(ctx, targetWorker)
 	Expect(kubeletBefore.Active).To(Equal("active"))
 
-	observer, err := observeNodeUpgrade(ctx, client, targetWorker.Name, nodeBefore.UID)
+	// The full step already installed the same target debs and images before the
+	// delta step, so presence alone cannot prove this run applied them. Mark the
+	// dpkg log to require fresh "status installed" entries written by this run.
+	dpkgMark, err := parseDpkgLogMark(remote(ctx, targetWorker, dpkgLogMarkCommand))
+	Expect(err).NotTo(HaveOccurred())
+	logPreexistingImages(ctx, params.expectedImages)
+
+	canaryMon, err := monitorCanaryContinuity(ctx, client, params.workloadNamespace, "app="+canaryWorkloadName,
+		params.controlPlaneName, params.canaryPodUID)
+	Expect(err).NotTo(HaveOccurred())
+	defer canaryMon.stop()
+
+	observer, err := observeNodeUpgrade(ctx, client, targetNodeName, nodeBefore.UID)
 	Expect(err).NotTo(HaveOccurred())
 	defer observer.stop()
 
 	By(fmt.Sprintf("running 'k2s system upgrade --node %s --path %s -o' (%s mode)",
-		targetWorker.Name, params.packagePath, params.mode))
+		targetNodeName, params.packagePath, params.mode))
 	output := suite.K2sCli().MustExec(ctx, "system", "upgrade",
-		"--node", targetWorker.Name,
+		"--node", targetNodeName,
 		"--path", params.packagePath,
 		"-o")
 
@@ -682,8 +775,10 @@ func executeAndVerifyNodeUpgrade(ctx SpecContext, params nodeUpgradeRunParams) t
 	Expect(validateUpgradeLogOrdering(output, params.mode)).To(Succeed())
 
 	By("verifying Node API lifecycle observed cordon -> uncordon -> Ready without deletion or UID change")
-	nodeAfter := getNode(ctx, targetWorker.Name)
-	Expect(observer.verify(nodeAfter)).To(Succeed())
+	nodeAfter := getNode(ctx, targetNodeName)
+	Expect(observer.waitForResourceVersion(ctx, nodeAfter.ResourceVersion, time.Minute)).To(Succeed(),
+		"node watch did not catch up with the final Node resourceVersion")
+	Expect(observer.verify()).To(Succeed())
 
 	By("verifying worker Node identity, PodCIDR, and custom metadata were preserved")
 	Expect(nodeAfter.UID).To(Equal(nodeBefore.UID))
@@ -702,17 +797,30 @@ func executeAndVerifyNodeUpgrade(ctx SpecContext, params nodeUpgradeRunParams) t
 	kubeletAfter := readKubeletState(ctx, targetWorker)
 	Expect(validateKubeletRestarted(kubeletBefore, kubeletAfter)).To(Succeed())
 
-	By("verifying Debian packages, container images, and remote temp directory cleanup on the worker")
-	for _, pkg := range params.expectedDebs {
-		status := remote(ctx, targetWorker, fmt.Sprintf("dpkg-query -W -f='${Status}' '%s'", pkg))
-		Expect(status).To(Equal("install ok installed"), "expected Debian package %q to be installed on %s", pkg, targetWorker.Name)
+	By("verifying this run installed the target Debian package versions on the worker")
+	dpkgLog := remote(ctx, targetWorker, dpkgLogSinceCommand(dpkgMark))
+	for _, deb := range params.expectedDebs {
+		status := remote(ctx, targetWorker, fmt.Sprintf("dpkg-query -W -f='${Status}' '%s'", deb.Name))
+		Expect(status).To(Equal("install ok installed"), "expected Debian package %q to be installed on %s", deb.Name, targetNodeName)
+		if deb.Version != "" {
+			installed := remote(ctx, targetWorker, fmt.Sprintf("dpkg-query -W -f='${Version}' '%s'", deb.Name))
+			Expect(debVersionMatches(installed, deb.Version)).To(BeTrue(),
+				"expected Debian package %q version %q on %s, found %q", deb.Name, deb.Version, targetNodeName, installed)
+		}
+		Expect(dpkgLogInstalled(dpkgLog, deb.Name, deb.Version)).To(BeTrue(),
+			"dpkg.log has no 'status installed %s %s' entry written by this %s upgrade", deb.Name, deb.Version, params.mode)
 	}
 	for _, pkg := range params.removedDebs {
 		status := remote(ctx, targetWorker, fmt.Sprintf("dpkg-query -W -f='${Status}' '%s' 2>/dev/null || true", pkg))
-		Expect(status).NotTo(ContainSubstring("install ok installed"), "expected removed Debian package %q to be purged on %s", pkg, targetWorker.Name)
+		Expect(status).NotTo(ContainSubstring("install ok installed"), "expected removed Debian package %q to be purged on %s", pkg, targetNodeName)
 	}
-	imageIDs := remote(ctx, targetWorker, "sudo -n crictl images -q")
-	Expect(imageIDs).NotTo(BeEmpty(), "upgraded worker %s should have container images loaded", targetWorker.Name)
+
+	By("verifying this run imported every packaged container image and the runtime serves the packaged image IDs")
+	importedImages, err := resolveImportedImages(output, params.expectedImages)
+	Expect(err).NotTo(HaveOccurred())
+	runtimeImages, err := parseCrictlImages(remote(ctx, targetWorker, "sudo -n crictl images -o json"))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(imageProblems(importedImages, runtimeImages)).To(BeEmpty())
 
 	tempCleanup := remote(ctx, targetWorker, "test ! -e /tmp/k2s-node-upgrade-pkgs && test ! -e /tmp/k2s-node-upgrade-images && echo clean")
 	Expect(tempCleanup).To(Equal("clean"), "temporary upgrade staging directories should be removed from worker")
@@ -720,7 +828,7 @@ func executeAndVerifyNodeUpgrade(ctx SpecContext, params nodeUpgradeRunParams) t
 	By("verifying cluster.json and unrelated Nodes remained intact")
 	Expect(readDescriptor()).To(Equal(descriptorBefore))
 	for _, otherBefore := range allNodesBefore.Items {
-		if otherBefore.Name == targetWorker.Name {
+		if otherBefore.Name == targetNodeName {
 			continue
 		}
 		otherAfter := getNode(ctx, otherBefore.Name)
@@ -729,13 +837,31 @@ func executeAndVerifyNodeUpgrade(ctx SpecContext, params nodeUpgradeRunParams) t
 		Expect(isNodeReady(otherAfter)).To(Equal(isNodeReady(&otherBefore)))
 	}
 
-	By("verifying worker workload was drained and rescheduled with a new Pod UID while control-plane canary stayed intact")
-	newWorkerPod := waitForSinglePod(ctx, params.workloadNamespace, "app="+workerWorkloadName, targetWorker.Name, params.prevWorkerPodUID)
+	By("verifying worker workload was drained and rescheduled with a new Pod UID")
+	newWorkerPod := waitForSinglePod(ctx, params.workloadNamespace, "app="+workerWorkloadName, targetNodeName, params.prevWorkerPodUID)
+
+	By("verifying the control-plane canary stayed Running and Ready without restarts throughout the upgrade")
 	canaryPods, err := client.CoreV1().Pods(params.workloadNamespace).List(ctx, metav1.ListOptions{LabelSelector: "app=" + canaryWorkloadName})
 	Expect(err).NotTo(HaveOccurred())
-	Expect(validateCanaryPodUnchanged(canaryPods.Items, params.controlPlaneName, params.canaryPodUID)).To(Succeed())
+	Expect(validateCanaryPodUnchanged(canaryPods.Items, params.controlPlaneName, params.canaryPodUID, canaryMon.baselineRestarts)).To(Succeed())
+	Expect(canaryMon.waitForResourceVersion(ctx, maxPodResourceVersion(canaryPods.Items), time.Minute)).To(Succeed(),
+		"canary watch did not catch up with the final canary Pod resourceVersion")
+	Expect(canaryMon.verify()).To(Succeed())
 
 	return newWorkerPod.UID
+}
+
+// logPreexistingImages records which packaged images the worker already serves
+// before the upgrade; the import check after the upgrade does not rely on it.
+func logPreexistingImages(ctx context.Context, images []ociImageRef) {
+	if len(images) == 0 {
+		return
+	}
+	present, err := parseCrictlImages(remote(ctx, targetWorker, "sudo -n crictl images -o json"))
+	Expect(err).NotTo(HaveOccurred())
+	missing := imageProblems(images, present)
+	GinkgoWriter.Printf("[NodeUpgradeE2E] %d of %d packaged images absent or different on %s before upgrade: %v\n",
+		len(missing), len(images), targetNodeName, missing)
 }
 
 func rejectSystemPackage(ctx context.Context, args ...string) string {

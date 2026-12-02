@@ -4,6 +4,7 @@
 package nodeupgrade
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -620,6 +622,481 @@ func debFilenameToPackageName(debPath string) string {
 		return stem[:idx]
 	}
 	return stem
+}
+
+type expectedDeb struct {
+	Name    string
+	Version string
+	Arch    string
+}
+
+// parseDebFilename splits <name>_<version>_<arch>.deb, decoding the %3a epoch
+// separator that apt-get download writes into file names.
+func parseDebFilename(debPath string) (name, version, arch string, ok bool) {
+	leaf := path.Base(normalizeZipPath(debPath))
+	if !strings.HasSuffix(strings.ToLower(leaf), ".deb") {
+		return "", "", "", false
+	}
+	parts := strings.Split(leaf[:len(leaf)-len(".deb")], "_")
+	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
+		return "", "", "", false
+	}
+	version = strings.ReplaceAll(strings.ReplaceAll(parts[1], "%3a", ":"), "%3A", ":")
+	return parts[0], version, parts[2], true
+}
+
+// expectedDebsFromPackage derives the Debian packages (with versions) that an
+// upgrade must install from package-relative .deb paths. When onlyNames is set,
+// just those packages are returned and each one must be present.
+func expectedDebsFromPackage(debs []string, onlyNames []string) ([]expectedDeb, error) {
+	var out []expectedDeb
+	for _, rel := range debs {
+		deb := expectedDeb{Name: debFilenameToPackageName(rel)}
+		if name, version, arch, ok := parseDebFilename(rel); ok {
+			deb = expectedDeb{Name: name, Version: version, Arch: arch}
+		}
+		if len(onlyNames) > 0 && !slices.Contains(onlyNames, deb.Name) {
+			continue
+		}
+		if idx := slices.IndexFunc(out, func(e expectedDeb) bool { return e.Name == deb.Name }); idx >= 0 {
+			if out[idx].Version != deb.Version {
+				return nil, fmt.Errorf("node package contains conflicting versions %q and %q of package %q", out[idx].Version, deb.Version, deb.Name)
+			}
+			continue
+		}
+		out = append(out, deb)
+	}
+	for _, name := range onlyNames {
+		if !slices.ContainsFunc(out, func(e expectedDeb) bool { return e.Name == name }) {
+			return nil, fmt.Errorf("debian package %q not found in node package", name)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// debVersionMatches compares an installed dpkg version with a version taken
+// from a .deb file name, which may omit the epoch.
+func debVersionMatches(installed, expected string) bool {
+	if expected == "" || installed == expected {
+		return true
+	}
+	if !strings.Contains(expected, ":") {
+		if idx := strings.IndexByte(installed, ':'); idx >= 0 {
+			return installed[idx+1:] == expected
+		}
+	}
+	return false
+}
+
+// validateDebArchitectures rejects packages whose .deb files target another
+// architecture than the worker (architecture-independent "all" is accepted).
+func validateDebArchitectures(debs []string, arch string) error {
+	if arch == "" {
+		return fmt.Errorf("target worker architecture is unknown")
+	}
+	var mismatched []string
+	for _, rel := range debs {
+		_, _, debArch, ok := parseDebFilename(rel)
+		if !ok || debArch == "all" || debArch == arch {
+			continue
+		}
+		mismatched = append(mismatched, fmt.Sprintf("%s (%s)", rel, debArch))
+	}
+	if len(mismatched) > 0 {
+		return fmt.Errorf("node package contains .deb files for an architecture other than %s: %s", arch, strings.Join(mismatched, ", "))
+	}
+	return nil
+}
+
+// dpkgLogMark identifies a position in /var/log/dpkg.log by inode and line
+// count, so entries written by an upgrade can be read even across rotation.
+type dpkgLogMark struct {
+	Inode string
+	Lines int
+}
+
+const dpkgLogMarkCommand = `f=/var/log/dpkg.log; if [ -f "$f" ]; then echo "$(stat -c %i "$f") $(wc -l < "$f")"; else echo "0 0"; fi`
+
+func parseDpkgLogMark(raw string) (dpkgLogMark, error) {
+	fields := strings.Fields(raw)
+	if len(fields) != 2 {
+		return dpkgLogMark{}, fmt.Errorf("unexpected dpkg.log mark %q", raw)
+	}
+	if _, err := strconv.ParseUint(fields[0], 10, 64); err != nil {
+		return dpkgLogMark{}, fmt.Errorf("unexpected dpkg.log inode in %q", raw)
+	}
+	lines, err := strconv.Atoi(fields[1])
+	if err != nil || lines < 0 {
+		return dpkgLogMark{}, fmt.Errorf("unexpected dpkg.log line count in %q", raw)
+	}
+	return dpkgLogMark{Inode: fields[0], Lines: lines}, nil
+}
+
+// dpkgLogSinceCommand prints dpkg.log entries written after mark. If the log
+// was rotated meanwhile, the rest of the rotated file (dpkg.log.1, which
+// delaycompress keeps uncompressed) is printed before the new log.
+func dpkgLogSinceCommand(mark dpkgLogMark) string {
+	if mark.Inode == "0" {
+		return "sudo -n cat /var/log/dpkg.log 2>/dev/null; true"
+	}
+	next := mark.Lines + 1
+	return fmt.Sprintf(`f=/var/log/dpkg.log; if [ "$(stat -c %%i "$f" 2>/dev/null)" = "%s" ]; then sudo -n tail -n +%d "$f"; else sudo -n tail -n +%d "$f.1" 2>/dev/null; sudo -n cat "$f" 2>/dev/null; fi; true`,
+		mark.Inode, next, next)
+}
+
+// dpkgLogInstalled reports whether dpkg.log lines contain a
+// "status installed <name>:<arch> <version>" entry for the package.
+func dpkgLogInstalled(logText, name, version string) bool {
+	for _, line := range strings.Split(logText, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 6 || fields[2] != "status" || fields[3] != "installed" {
+			continue
+		}
+		pkg, _, _ := strings.Cut(fields[4], ":")
+		if pkg == name && debVersionMatches(fields[5], version) {
+			return true
+		}
+	}
+	return false
+}
+
+// ociImageRef describes the image inside an images/*.tar OCI archive as
+// 'buildah pull oci-archive:' stores it: the name annotation, the image ID
+// (config digest hex), and the config architecture.
+type ociImageRef struct {
+	TarName      string
+	Ref          string
+	ImageID      string
+	Architecture string
+	Size         uint64
+}
+
+const maxBufferedOCIBlob = 1 << 20
+
+const (
+	ociImageIndexMediaType  = "application/vnd.oci.image.index.v1+json"
+	dockerManifestListMedia = "application/vnd.docker.distribution.manifest.list.v2+json"
+)
+
+type ociDescriptor struct {
+	MediaType   string            `json:"mediaType"`
+	Digest      string            `json:"digest"`
+	Annotations map[string]string `json:"annotations"`
+}
+
+func readOCIArchiveRefs(zipPath string) ([]ociImageRef, error) {
+	reader, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return nil, fmt.Errorf("open node package zip %s: %w", zipPath, err)
+	}
+	defer reader.Close()
+
+	var refs []ociImageRef
+	for _, f := range reader.File {
+		norm := normalizeZipPath(f.Name)
+		leaf := strings.TrimPrefix(norm, "images/")
+		if f.FileInfo().IsDir() || leaf == norm || leaf == "" || strings.Contains(leaf, "/") ||
+			!strings.HasSuffix(strings.ToLower(leaf), ".tar") {
+			continue
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return nil, fmt.Errorf("open %s in %s: %w", norm, zipPath, err)
+		}
+		ref, parseErr := parseOCIArchive(rc)
+		closeErr := rc.Close()
+		if parseErr != nil {
+			return nil, fmt.Errorf("parse OCI archive %s in %s: %w", norm, zipPath, parseErr)
+		}
+		if closeErr != nil {
+			return nil, fmt.Errorf("close %s in %s: %w", norm, zipPath, closeErr)
+		}
+		ref.TarName = leaf
+		ref.Size = f.UncompressedSize64
+		refs = append(refs, ref)
+	}
+	sort.Slice(refs, func(i, j int) bool { return refs[i].TarName < refs[j].TarName })
+	return refs, nil
+}
+
+// parseOCIArchive streams an OCI archive tar (blobs precede index.json), keeping
+// small blobs so the manifest and config referenced by index.json can be read.
+func parseOCIArchive(r io.Reader) (ociImageRef, error) {
+	tr := tar.NewReader(r)
+	var index []byte
+	blobs := map[string][]byte{}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return ociImageRef{}, fmt.Errorf("read tar: %w", err)
+		}
+		if !hdr.FileInfo().Mode().IsRegular() {
+			continue
+		}
+		name := strings.TrimPrefix(path.Clean("/"+hdr.Name), "/")
+		switch {
+		case name == "index.json":
+			if index, err = io.ReadAll(io.LimitReader(tr, maxBufferedOCIBlob)); err != nil {
+				return ociImageRef{}, fmt.Errorf("read index.json: %w", err)
+			}
+		case strings.HasPrefix(name, "blobs/") && hdr.Size <= maxBufferedOCIBlob:
+			data, err := io.ReadAll(tr)
+			if err != nil {
+				return ociImageRef{}, fmt.Errorf("read %s: %w", name, err)
+			}
+			blobs[name] = data
+		}
+	}
+	if index == nil {
+		return ociImageRef{}, fmt.Errorf("index.json not found")
+	}
+	var idx struct {
+		Manifests []ociDescriptor `json:"manifests"`
+	}
+	if err := json.Unmarshal(index, &idx); err != nil {
+		return ociImageRef{}, fmt.Errorf("decode index.json: %w", err)
+	}
+	if len(idx.Manifests) == 0 {
+		return ociImageRef{}, fmt.Errorf("index.json lists no manifests")
+	}
+	desc := idx.Manifests[0]
+	ref := ociImageRef{Ref: desc.Annotations["io.containerd.image.name"]}
+	if ref.Ref == "" {
+		ref.Ref = desc.Annotations["org.opencontainers.image.ref.name"]
+	}
+	if desc.MediaType != ociImageIndexMediaType && desc.MediaType != dockerManifestListMedia {
+		if data, ok := blobs[ociBlobPath(desc.Digest)]; ok {
+			var manifest struct {
+				Config ociDescriptor `json:"config"`
+			}
+			if err := json.Unmarshal(data, &manifest); err != nil {
+				return ociImageRef{}, fmt.Errorf("decode manifest %s: %w", desc.Digest, err)
+			}
+			ref.ImageID, _ = sha256DigestHex(manifest.Config.Digest)
+			if cfgData, ok := blobs[ociBlobPath(manifest.Config.Digest)]; ok {
+				var cfg struct {
+					Architecture string `json:"architecture"`
+				}
+				if err := json.Unmarshal(cfgData, &cfg); err == nil {
+					ref.Architecture = cfg.Architecture
+				}
+			}
+		}
+	}
+	if ref.Ref == "" && ref.ImageID == "" {
+		return ociImageRef{}, fmt.Errorf("index.json has neither an image name annotation nor a resolvable config digest")
+	}
+	return ref, nil
+}
+
+func sha256DigestHex(digest string) (string, bool) {
+	hex, ok := strings.CutPrefix(strings.ToLower(digest), "sha256:")
+	if !ok || len(hex) != 64 || strings.IndexFunc(hex, func(r rune) bool { return !isLowerHex(byte(r)) }) >= 0 {
+		return "", false
+	}
+	return hex, true
+}
+
+func ociBlobPath(digest string) string {
+	hex, ok := sha256DigestHex(digest)
+	if !ok {
+		return ""
+	}
+	return "blobs/sha256/" + hex
+}
+
+func isLowerHex(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+// validateImageArchitectures rejects packaged images built for another
+// architecture than the worker.
+func validateImageArchitectures(images []ociImageRef, arch string) error {
+	var mismatched []string
+	for _, img := range images {
+		if img.Architecture != "" && img.Architecture != arch {
+			mismatched = append(mismatched, fmt.Sprintf("%s (%s)", img.TarName, img.Architecture))
+		}
+	}
+	if len(mismatched) > 0 {
+		return fmt.Errorf("node package contains images for an architecture other than %s: %s", arch, strings.Join(mismatched, ", "))
+	}
+	return nil
+}
+
+// validateDeltaImageMetadata cross-checks the image IDs recorded in the delta
+// manifest with the config digests of the image archives packed in the delta.
+func validateDeltaImageMetadata(diff containerImageDiff, images []ociImageRef) error {
+	var problems []string
+	for _, entries := range []map[string]imageMetadataEntry{diff.AddedImages, diff.ChangedImages} {
+		for tarName, entry := range entries {
+			idx := slices.IndexFunc(images, func(img ociImageRef) bool { return img.TarName == tarName })
+			if idx < 0 {
+				problems = append(problems, fmt.Sprintf("manifest image %s is not packed in images/", tarName))
+				continue
+			}
+			want := strings.ToLower(strings.TrimPrefix(entry.ImageId, "sha256:"))
+			if want != "" && images[idx].ImageID != "" && !strings.HasPrefix(images[idx].ImageID, want) {
+				problems = append(problems, fmt.Sprintf("manifest ImageId %s for %s does not match archive config digest %s", entry.ImageId, tarName, images[idx].ImageID))
+			}
+		}
+	}
+	if len(problems) > 0 {
+		sort.Strings(problems)
+		return fmt.Errorf("delta manifest image metadata mismatch: %s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+// normalizeImageRef maps an image reference to the form shared by package
+// annotations and CRI image names (short names are stored under localhost/).
+func normalizeImageRef(ref string) string {
+	r := strings.TrimSpace(ref)
+	for _, prefix := range []string{"docker.io/library/", "docker.io/", "localhost/"} {
+		if trimmed, ok := strings.CutPrefix(r, prefix); ok {
+			r = trimmed
+			break
+		}
+	}
+	if r == "" || strings.Contains(r, "@") {
+		return r
+	}
+	if !strings.Contains(r[strings.LastIndex(r, "/")+1:], ":") {
+		r += ":latest"
+	}
+	return r
+}
+
+type runtimeImage struct {
+	ID    string
+	Names []string
+}
+
+// parseCrictlImages decodes 'crictl images -o json' output.
+func parseCrictlImages(raw string) ([]runtimeImage, error) {
+	start, end := strings.IndexByte(raw, '{'), strings.LastIndexByte(raw, '}')
+	if start < 0 || end < start {
+		return nil, fmt.Errorf("no JSON object in crictl images output: %q", raw)
+	}
+	var payload struct {
+		Images []struct {
+			ID          string   `json:"id"`
+			RepoTags    []string `json:"repoTags"`
+			RepoDigests []string `json:"repoDigests"`
+		} `json:"images"`
+	}
+	if err := json.Unmarshal([]byte(raw[start:end+1]), &payload); err != nil {
+		return nil, fmt.Errorf("decode crictl images output: %w", err)
+	}
+	images := make([]runtimeImage, 0, len(payload.Images))
+	for _, img := range payload.Images {
+		images = append(images, runtimeImage{
+			ID:    strings.ToLower(strings.TrimPrefix(img.ID, "sha256:")),
+			Names: append(slices.Clone(img.RepoTags), img.RepoDigests...),
+		})
+	}
+	return images, nil
+}
+
+func imageIDsMatch(a, b string) bool {
+	if len(a) < 12 || len(b) < 12 {
+		return false
+	}
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
+// imageProblems lists packaged images the container runtime does not expose:
+// the packaged image ID must be present, and a runtime name matching the
+// packaged reference must not resolve to a different image. Without a known
+// ID, the packaged reference must be present by name.
+func imageProblems(expected []ociImageRef, present []runtimeImage) []string {
+	var problems []string
+	for _, img := range expected {
+		want := normalizeImageRef(img.Ref)
+		named := -1
+		if want != "" {
+			named = slices.IndexFunc(present, func(p runtimeImage) bool {
+				return slices.ContainsFunc(p.Names, func(n string) bool { return normalizeImageRef(n) == want })
+			})
+		}
+		if img.ImageID == "" {
+			if named < 0 {
+				problems = append(problems, fmt.Sprintf("image %s from %s is not present", img.Ref, img.TarName))
+			}
+			continue
+		}
+		if !slices.ContainsFunc(present, func(p runtimeImage) bool { return imageIDsMatch(p.ID, img.ImageID) }) {
+			problems = append(problems, fmt.Sprintf("image ID %s from %s is not present", img.ImageID, img.TarName))
+			continue
+		}
+		if named >= 0 && !imageIDsMatch(present[named].ID, img.ImageID) {
+			problems = append(problems, fmt.Sprintf("image %s from %s resolves to ID %s, expected %s", img.Ref, img.TarName, present[named].ID, img.ImageID))
+		}
+	}
+	return problems
+}
+
+// bareImageIDs returns 64-hex tokens that are not digests ("sha256:<hex>"),
+// i.e. the image IDs that 'buildah pull' prints after storing an image.
+func bareImageIDs(text string) []string {
+	lower := strings.ToLower(text)
+	var ids []string
+	for i := 0; i < len(lower); {
+		if !isLowerHex(lower[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(lower) && isLowerHex(lower[j]) {
+			j++
+		}
+		if j-i == 64 && !strings.HasSuffix(lower[:i], "sha256:") {
+			ids = append(ids, lower[i:j])
+		}
+		i = j
+	}
+	return ids
+}
+
+// resolveImportedImages checks the upgrade output proves each packaged image was
+// imported in this run: 'buildah pull' prints the stored image ID only after a
+// successful pull, so images that already existed on the worker cannot satisfy
+// this check. Images whose ID could not be read from the archive get the ID
+// buildah reported, so the runtime check can match by ID.
+func resolveImportedImages(output string, images []ociImageRef) ([]ociImageRef, error) {
+	resolved := slices.Clone(images)
+	var problems []string
+	for i, img := range resolved {
+		marker := fmt.Sprintf("Loading '%s' via buildah", img.TarName)
+		idx := strings.Index(output, marker)
+		if idx < 0 {
+			problems = append(problems, fmt.Sprintf("no %q entry", marker))
+			continue
+		}
+		segment := output[idx+len(marker):]
+		for _, next := range []string{"[NodeUpgrade] Loading '", "[NodeUpgrade] Container image import complete."} {
+			if end := strings.Index(segment, next); end >= 0 {
+				segment = segment[:end]
+			}
+		}
+		ids := bareImageIDs(segment)
+		switch {
+		case img.ImageID != "" && !slices.Contains(ids, img.ImageID):
+			problems = append(problems, fmt.Sprintf("buildah did not report storing image ID %s for %s (reported %v)", img.ImageID, img.TarName, ids))
+		case img.ImageID == "" && len(ids) == 0:
+			problems = append(problems, fmt.Sprintf("buildah did not report a stored image ID for %s", img.TarName))
+		case img.ImageID == "":
+			resolved[i].ImageID = ids[len(ids)-1]
+		}
+	}
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("container image import not proven by upgrade output: %s", strings.Join(problems, "; "))
+	}
+	return resolved, nil
 }
 
 // parseDistroKey normalizes lsb_release -i and -r output to the K2s distribution

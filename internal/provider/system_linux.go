@@ -162,20 +162,52 @@ func (p *linuxSystemProvider) Compact(cfg SystemCompactConfig) error {
 		return err
 	}
 
+	stopAuthorized := cfg.Yes
 	if !cfg.Yes {
 		state, err := linuxRunCombinedOutput("virsh", "domstate", worker.Name)
-		if err == nil && strings.TrimSpace(string(state)) == "running" &&
+		if err != nil {
+			return fmt.Errorf("cannot determine the Windows worker state: %w", err)
+		}
+		workerState := strings.TrimSpace(string(state))
+		if workerState != "running" && workerState != "shut off" {
+			return fmt.Errorf("cannot compact the Windows worker in state %q", workerState)
+		}
+		controlPlaneRunning, err := linuxControlPlaneRunning()
+		if err != nil {
+			return err
+		}
+		if (workerState == "running" || controlPlaneRunning) &&
 			!linuxConfirm("The cluster must be stopped to compact the Windows worker disk. Stop cluster now? (y/n) ") {
 			slog.Info("[System] Compaction cancelled by user")
 			return nil
 		}
+		stopAuthorized = workerState == "running" || controlPlaneRunning
 	}
 
 	return linuxExecuteLifecycle("Compact", lifecycle.Operation{
-		InstallDir: p.installDir,
-		ConfigDir:  p.configDir,
-		NoRestart:  cfg.NoRestart,
+		InstallDir:     p.installDir,
+		ConfigDir:      p.configDir,
+		NoRestart:      cfg.NoRestart,
+		StopAuthorized: stopAuthorized,
 	}, p.stdWriter, cfg.ShowOutput)
+}
+
+func linuxControlPlaneRunning() (bool, error) {
+	running := false
+	for _, service := range []string{"kubelet", "crio", "k2s-httpproxy"} {
+		state, err := linuxRunCombinedOutput("systemctl", "show", "--property=ActiveState", "--value", service)
+		if err != nil {
+			return false, fmt.Errorf("cannot determine the control-plane state from service %q: %w", service, err)
+		}
+		switch strings.TrimSpace(string(state)) {
+		case "active", "activating", "reloading", "maintenance":
+			running = true
+		case "inactive", "failed", "deactivating":
+		default:
+			return false, fmt.Errorf("cannot determine the control-plane state from service %q (state %q)", service, strings.TrimSpace(string(state)))
+		}
+	}
+	return running, nil
 }
 
 func readLinuxWindowsWorkerState(configDir string) (*linuxWindowsWorkerState, error) {

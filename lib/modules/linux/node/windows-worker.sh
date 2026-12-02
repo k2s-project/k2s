@@ -794,6 +794,41 @@ k2s_windows_worker_compact_preflight() {
   fi
 }
 
+k2s_windows_worker_compact_block_domain() {
+  local active_domains
+  K2S_COMPACT_DOMAIN_XML=$(mktemp) || return 1
+  virsh dumpxml --inactive "$K2S_WINDOWS_WORKER_NAME" > "$K2S_COMPACT_DOMAIN_XML" || {
+    k2s_log ERROR "Cannot save the Windows worker domain definition."
+    return 1
+  }
+  K2S_COMPACT_DOMAIN_UNDEFINED=true
+  virsh undefine "$K2S_WINDOWS_WORKER_NAME" --keep-nvram || {
+    k2s_log ERROR "Cannot prevent the Windows worker from starting during disk replacement."
+    return 1
+  }
+  active_domains=$(virsh list --name) || {
+    k2s_log ERROR 'Cannot verify that the Windows worker is stopped before compaction.'
+    return 1
+  }
+  if grep -Fxq "$K2S_WINDOWS_WORKER_NAME" <<< "$active_domains"; then
+    k2s_log ERROR 'The Windows worker started during compaction setup; refusing to replace its disk.'
+    return 1
+  fi
+}
+
+k2s_windows_worker_compact_restore_domain() {
+  [[ -n "$K2S_COMPACT_DOMAIN_XML" ]] || return 0
+  if [[ "$K2S_COMPACT_DOMAIN_UNDEFINED" == true ]]; then
+    virsh define "$K2S_COMPACT_DOMAIN_XML" || {
+      k2s_log ERROR 'Cannot restore the Windows worker domain definition.'
+      return 1
+    }
+  fi
+  rm -f -- "$K2S_COMPACT_DOMAIN_XML" || return 1
+  K2S_COMPACT_DOMAIN_XML=
+  K2S_COMPACT_DOMAIN_UNDEFINED=false
+}
+
 # Rewrites the stopped worker's QCOW2 overlay without unused clusters. The
 # overlay keeps its backing base image: with -B, qemu-img only copies the data
 # that the overlay holds on top of it.
@@ -809,24 +844,41 @@ k2s_windows_worker_compact_disk() {
   size_before=$(stat -c %s -- "$disk") || return 1
   usage_before=$(k2s_windows_worker_disk_usage "$disk") || return 1
   temporary_disk="$disk.compact"
-  rm -f "$temporary_disk"
+  K2S_COMPACT_TEMPORARY_DISK="$temporary_disk"
+  rm -f -- "$temporary_disk" || return 1
+  k2s_windows_worker_compact_block_domain || return 1
   k2s_log INFO 'Rewriting the Windows worker disk without unused clusters (this may take several minutes).'
   # The umask keeps the copy private while it is written; the mode of the original is restored afterwards.
-  if ! (umask 077; qemu-img convert -f qcow2 -O qcow2 -o compat=1.1 "${backing_args[@]}" "$disk" "$temporary_disk") || ! qemu-img check -q "$temporary_disk" || ! sync -- "$temporary_disk"; then
-    rm -f "$temporary_disk"
+  (umask 077; exec qemu-img convert -f qcow2 -O qcow2 -o compat=1.1 "${backing_args[@]}" "$disk" "$temporary_disk") &
+  K2S_COMPACT_CONVERT_PID=$!
+  if ! wait "$K2S_COMPACT_CONVERT_PID"; then
+    K2S_COMPACT_CONVERT_PID=
+    k2s_log ERROR "Compacting $disk failed; the original disk is unchanged."
+    return 1
+  fi
+  K2S_COMPACT_CONVERT_PID=
+  if ! qemu-img check -q "$temporary_disk" || ! sync -- "$temporary_disk"; then
     k2s_log ERROR "Compacting $disk failed; the original disk is unchanged."
     return 1
   fi
   if ! chown --reference="$disk" "$temporary_disk" || ! chmod --reference="$disk" "$temporary_disk" || ! mv -f "$temporary_disk" "$disk"; then
-    rm -f "$temporary_disk"
     k2s_log ERROR "Replacing $disk with the compacted copy failed; the original disk is unchanged."
     return 1
   fi
+  K2S_COMPACT_TEMPORARY_DISK=
   size_after=$(stat -c %s -- "$disk") || return 1
   usage_after=$(k2s_windows_worker_disk_usage "$disk") || return 1
   saved=$(( usage_before > usage_after ? usage_before - usage_after : 0 ))
   k2s_log INFO "File size:  before $(k2s_windows_worker_format_gb "$size_before") GB, after $(k2s_windows_worker_format_gb "$size_after") GB"
   k2s_log INFO "Disk usage: before $(k2s_windows_worker_format_gb "$usage_before") GB, after $(k2s_windows_worker_format_gb "$usage_after") GB, saved $(k2s_windows_worker_format_gb "$saved") GB"
+  if ! k2s_show_logs; then
+    printf 'File size:  before %s GB, after %s GB\nDisk usage: before %s GB, after %s GB, saved %s GB\n' \
+      "$(k2s_windows_worker_format_gb "$size_before")" \
+      "$(k2s_windows_worker_format_gb "$size_after")" \
+      "$(k2s_windows_worker_format_gb "$usage_before")" \
+      "$(k2s_windows_worker_format_gb "$usage_after")" \
+      "$(k2s_windows_worker_format_gb "$saved")" >&"$K2S_LOG_STDOUT_FD"
+  fi
 }
 
 k2s_windows_worker_remove() {

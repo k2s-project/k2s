@@ -27,6 +27,7 @@ type Operation struct {
 	SkipStart            bool     `json:"skipStart"`
 	SkipPurge            bool     `json:"skipPurge"`
 	NoRestart            bool     `json:"noRestart"`
+	StopAuthorized       bool     `json:"stopAuthorized"`
 	LinuxOnly            bool     `json:"linuxOnly"`
 	WorkerCPUCount       string   `json:"workerCPUCount"`
 	WorkerMemory         string   `json:"workerMemory"`

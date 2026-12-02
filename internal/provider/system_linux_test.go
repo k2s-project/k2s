@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/k2s-project/k2s/internal/linux/lifecycle"
@@ -18,13 +19,16 @@ import (
 )
 
 type compactStubs struct {
-	domState   string
-	confirm    bool
-	prompted   bool
-	executed   bool
-	operation  string
-	input      lifecycle.Operation
-	virshCalls int
+	domState        string
+	domStateErr     error
+	serviceStates   map[string]string
+	serviceStateErr error
+	confirm         bool
+	prompted        bool
+	executed        bool
+	operation       string
+	input           lifecycle.Operation
+	virshCalls      int
 }
 
 func stubCompact(t *testing.T, s *compactStubs) {
@@ -34,11 +38,26 @@ func stubCompact(t *testing.T, s *compactStubs) {
 		linuxRunCombinedOutput, linuxConfirm, linuxExecuteLifecycle = origRun, origConfirm, origExecute
 	})
 	linuxRunCombinedOutput = func(name string, args ...string) ([]byte, error) {
-		s.virshCalls++
-		if name != "virsh" || len(args) != 2 || args[0] != "domstate" || args[1] != "k2s-win-worker" {
+		switch name {
+		case "virsh":
+			s.virshCalls++
+			if len(args) != 2 || args[0] != "domstate" || args[1] != "k2s-win-worker" {
+				t.Fatalf("unexpected command: %s %v", name, args)
+			}
+			return []byte(s.domState + "\n\n"), s.domStateErr
+		case "systemctl":
+			if len(args) != 4 || args[0] != "show" || args[1] != "--property=ActiveState" || args[2] != "--value" {
+				t.Fatalf("unexpected command: %s %v", name, args)
+			}
+			state := s.serviceStates[args[3]]
+			if state == "" {
+				state = "inactive"
+			}
+			return []byte(state + "\n"), s.serviceStateErr
+		default:
 			t.Fatalf("unexpected command: %s %v", name, args)
 		}
-		return []byte(s.domState + "\n\n"), nil
+		return nil, nil
 	}
 	linuxConfirm = func(string) bool {
 		s.prompted = true
@@ -122,7 +141,7 @@ func TestCompact_YesSkipsPromptAndPassesNoRestart(t *testing.T) {
 	if s.prompted || s.virshCalls != 0 {
 		t.Fatal("--yes must skip the worker state check and the prompt")
 	}
-	want := lifecycle.Operation{InstallDir: "/opt/k2s", ConfigDir: p.configDir, NoRestart: true}
+	want := lifecycle.Operation{InstallDir: "/opt/k2s", ConfigDir: p.configDir, NoRestart: true, StopAuthorized: true}
 	if !s.executed || s.operation != "Compact" || !reflect.DeepEqual(s.input, want) {
 		t.Fatalf("unexpected lifecycle call: executed=%v operation=%q input=%+v", s.executed, s.operation, s.input)
 	}
@@ -144,6 +163,9 @@ func TestCompact_PromptsWhenWorkerIsRunning(t *testing.T) {
 			if s.executed != confirm {
 				t.Fatalf("lifecycle executed = %v, want %v", s.executed, confirm)
 			}
+			if confirm && !s.input.StopAuthorized {
+				t.Fatal("confirmed compaction must authorize stopping under the lifecycle lock")
+			}
 		})
 	}
 }
@@ -161,5 +183,38 @@ func TestCompact_DoesNotPromptWhenWorkerIsShutOff(t *testing.T) {
 	}
 	if !s.executed || s.operation != "Compact" {
 		t.Fatalf("expected the Compact lifecycle operation, got executed=%v operation=%q", s.executed, s.operation)
+	}
+	if s.input.StopAuthorized {
+		t.Fatal("a stopped worker must not implicitly authorize a later stop")
+	}
+}
+
+func TestCompact_PropagatesWorkerStateQueryErrors(t *testing.T) {
+	s := &compactStubs{domStateErr: errors.New("virsh unavailable")}
+	stubCompact(t, s)
+
+	err := newCompactProvider(t, true).Compact(SystemCompactConfig{})
+
+	if err == nil || !strings.Contains(err.Error(), "cannot determine the Windows worker state") {
+		t.Fatalf("expected worker state query error, got: %v", err)
+	}
+	if s.executed || s.prompted {
+		t.Fatal("lifecycle must not run or prompt when worker state cannot be determined")
+	}
+}
+
+func TestCompact_PromptsWhenControlPlaneIsRunning(t *testing.T) {
+	s := &compactStubs{
+		domState:      "shut off",
+		serviceStates: map[string]string{"crio": "active"},
+		confirm:       true,
+	}
+	stubCompact(t, s)
+
+	if err := newCompactProvider(t, true).Compact(SystemCompactConfig{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !s.prompted || !s.executed || !s.input.StopAuthorized {
+		t.Fatalf("running control plane must require and carry confirmation: %+v", s)
 	}
 }

@@ -142,14 +142,8 @@ function Get-HttpProxyReadinessEndpoint {
     $isFallback = $true
 
     if (-not [string]::IsNullOrWhiteSpace($configuredHost)) {
-        $boundAddresses = @(
-            Get-NetIPAddress -IPAddress $configuredHost -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-                Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace($_.IPAddress) }
-        )
-        if ($boundAddresses.Count -gt 0) {
-            $endpointHost = $configuredHost
-            $isFallback = $false
-        }
+        $endpointHost = $configuredHost.Trim()
+        $isFallback = $false
     }
 
     return [pscustomobject]@{
@@ -490,8 +484,8 @@ function Wait-HttpProxyReadiness {
     $startUtc = (Get-Date).ToUniversalTime()
     $attemptDeadlineUtc = $startUtc.AddSeconds($TimeoutSeconds)
     $effectiveDeadlineUtc = $attemptDeadlineUtc
-    if ($null -ne $OverallDeadlineUtc -and $OverallDeadlineUtc.Value -lt $effectiveDeadlineUtc) {
-        $effectiveDeadlineUtc = $OverallDeadlineUtc.Value
+    if ($null -ne $OverallDeadlineUtc -and $OverallDeadlineUtc -lt $effectiveDeadlineUtc) {
+        $effectiveDeadlineUtc = $OverallDeadlineUtc
     }
 
     $consecutiveSuccesses = 0
@@ -504,7 +498,7 @@ function Wait-HttpProxyReadiness {
         if ($checksPerformed -gt 0 -and $nowUtc -ge $effectiveDeadlineUtc) {
             break
         }
-        if ($checksPerformed -eq 0 -and $null -ne $OverallDeadlineUtc -and $nowUtc -ge $OverallDeadlineUtc.Value) {
+        if ($checksPerformed -eq 0 -and $null -ne $OverallDeadlineUtc -and $nowUtc -ge $OverallDeadlineUtc) {
             $lastFailure = 'Overall readiness budget exhausted before check could start'
             break
         }
@@ -517,25 +511,40 @@ function Wait-HttpProxyReadiness {
             $lastFailure = $lastOwnership.Reason
         }
         else {
-            $tcpResult = Test-HttpProxyTcpReadiness -TargetHost $TargetHost -Port $Port -ConnectTimeoutMs $ConnectTimeoutMs
-            if ($tcpResult.Success) {
-                $consecutiveSuccesses++
-                if ($consecutiveSuccesses -ge $RequiredConsecutiveSuccesses) {
-                    $elapsed = [Math]::Round(((Get-Date).ToUniversalTime() - $startUtc).TotalSeconds, 2)
-                    return [pscustomobject]@{
-                        Ready                = $true
-                        ConsecutiveSuccesses = $consecutiveSuccesses
-                        ChecksPerformed      = $checksPerformed
-                        ElapsedSeconds       = $elapsed
-                        LastFailure          = $null
-                        Ownership            = $lastOwnership
-                        Endpoint             = "${TargetHost}:${Port}"
-                    }
+            $isEndpointLocal = $true
+            if ($TargetHost -ne '127.0.0.1' -and $TargetHost -ne '::1') {
+                $boundAddresses = @(
+                    Get-NetIPAddress -IPAddress $TargetHost -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                        Where-Object { $null -ne $_ -and -not [string]::IsNullOrWhiteSpace($_.IPAddress) }
+                )
+                if ($boundAddresses.Count -eq 0) {
+                    $isEndpointLocal = $false
+                    $consecutiveSuccesses = 0
+                    $lastFailure = "Configured proxy endpoint '${TargetHost}:${Port}' is not assigned on any local network interface"
                 }
             }
-            else {
-                $consecutiveSuccesses = 0
-                $lastFailure = $tcpResult.Error
+
+            if ($isEndpointLocal) {
+                $tcpResult = Test-HttpProxyTcpReadiness -TargetHost $TargetHost -Port $Port -ConnectTimeoutMs $ConnectTimeoutMs
+                if ($tcpResult.Success) {
+                    $consecutiveSuccesses++
+                    if ($consecutiveSuccesses -ge $RequiredConsecutiveSuccesses) {
+                        $elapsed = [Math]::Round(((Get-Date).ToUniversalTime() - $startUtc).TotalSeconds, 2)
+                        return [pscustomobject]@{
+                            Ready                = $true
+                            ConsecutiveSuccesses = $consecutiveSuccesses
+                            ChecksPerformed      = $checksPerformed
+                            ElapsedSeconds       = $elapsed
+                            LastFailure          = $null
+                            Ownership            = $lastOwnership
+                            Endpoint             = "${TargetHost}:${Port}"
+                        }
+                    }
+                }
+                else {
+                    $consecutiveSuccesses = 0
+                    $lastFailure = $tcpResult.Error
+                }
             }
         }
 
@@ -1025,7 +1034,8 @@ function Get-HttpProxyFailureDiagnostics {
 .PARAMETER MaxAttempts
     Maximum number of start/recovery attempts. Default: 3.
 .PARAMETER ReadinessTimeoutSeconds
-    Per-attempt readiness polling timeout in seconds. Default: 20.
+    Per-attempt readiness polling timeout in seconds. Default: 150 (accounts for Start-System.ps1
+    Test-DefaultSwitch observation up to 120s before httpproxy binds TCP port 8181).
 .PARAMETER PollIntervalSeconds
     Interval in seconds between readiness checks. Default: 1.
 .PARAMETER RequiredConsecutiveSuccesses
@@ -1035,7 +1045,7 @@ function Get-HttpProxyFailureDiagnostics {
 .PARAMETER ServiceControlTimeoutSeconds
     Timeout in seconds to wait for NSSM/SCM to stop the service during recovery. Default: 15.
 .PARAMETER MaxOverallDurationSeconds
-    Hard overall time budget in seconds enforced across all attempts and recovery steps. Default: 120.
+    Hard overall time budget in seconds enforced across all attempts and recovery steps. Default: 300.
 #>
 function Start-WinHttpProxy {
     param (
@@ -1046,7 +1056,7 @@ function Start-WinHttpProxy {
         [int]$MaxAttempts = 3,
         [Parameter(Mandatory = $false)]
         [ValidateRange(1, 300)]
-        [int]$ReadinessTimeoutSeconds = 20,
+        [int]$ReadinessTimeoutSeconds = 150,
         [Parameter(Mandatory = $false)]
         [ValidateRange(0, 60)]
         [int]$PollIntervalSeconds = 1,
@@ -1061,7 +1071,7 @@ function Start-WinHttpProxy {
         [int]$ServiceControlTimeoutSeconds = 15,
         [Parameter(Mandatory = $false)]
         [ValidateRange(1, 3600)]
-        [int]$MaxOverallDurationSeconds = 120
+        [int]$MaxOverallDurationSeconds = 300
     )
 
     $port = if ($httpProxyPort) { [int]$httpProxyPort } else { 8181 }

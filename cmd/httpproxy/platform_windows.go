@@ -148,6 +148,7 @@ func registerPlatformHandler() error {
 	// Call the system startup command
 	if err := systemStartupCmd(); err != nil {
 		slog.Error("System startup command failed", "error", err)
+		return err
 	}
 	return nil
 }

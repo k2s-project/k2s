@@ -236,17 +236,17 @@ Describe 'Get-HttpProxyReadinessEndpoint' -Tag 'unit', 'ci', 'httpproxy' {
         $result.Endpoint | Should -Be '172.19.1.1:8181'
     }
 
-    It 'falls back to 127.0.0.1:8181 when the switch IP is not bound locally' {
+    It 'keeps the configured KubeSwitch IP as target even when not yet bound locally' {
         Mock Get-ConfiguredKubeSwitchIP { '172.19.1.1' }
         Mock Get-NetIPAddress { @() }
 
         $result = Get-HttpProxyReadinessEndpoint -Port 8181
 
-        $result.Host | Should -Be '127.0.0.1'
+        $result.Host | Should -Be '172.19.1.1'
         $result.Port | Should -Be 8181
         $result.ConfiguredHost | Should -Be '172.19.1.1'
-        $result.IsFallback | Should -BeTrue
-        $result.Endpoint | Should -Be '127.0.0.1:8181'
+        $result.IsFallback | Should -BeFalse
+        $result.Endpoint | Should -Be '172.19.1.1:8181'
     }
 
     It 'falls back to 127.0.0.1:8181 when Get-ConfiguredKubeSwitchIP is empty or throws' {
@@ -601,6 +601,34 @@ Describe 'Start-WinHttpProxy' -Tag 'unit', 'ci', 'httpproxy' {
         Should -Invoke Start-Sleep -Times 4 -Exactly -ParameterFilter { $Seconds -eq 1 }
         Should -Invoke Confirm-LoopbackAdapterIP -Times 1 -Exactly
         Should -Invoke Start-Service -Times 1 -Exactly -ParameterFilter { $Name -eq 'flanneld' }
+    }
+
+    It 'tolerates delayed bind beyond 20s during startup hook within default readiness budgets' {
+        $script:tcpResults = @((1..125 | ForEach-Object { $false }) + @($true, $true))
+
+        Start-WinHttpProxy -OnlyProxy
+
+        Should -Invoke Start-ServiceAndSetToAutoStart -Times 1 -Exactly
+        Should -Invoke Invoke-CimMethod -Times 0 -Exactly
+        $global:nssmCalls | Should -Not -Contain 'stop httpproxy'
+        Should -Invoke Test-HttpProxyTcpReadiness -Times 127 -Exactly
+    }
+
+    It 'fails explicitly when configured KubeSwitch IP is not assigned on any local interface' {
+        Mock Get-NetIPAddress { @() }
+
+        $thrown = $null
+        try {
+            Start-WinHttpProxy -OnlyProxy -MaxAttempts 1 -ReadinessTimeoutSeconds 1 -PollIntervalSeconds 0
+        }
+        catch {
+            $thrown = $_
+        }
+
+        $thrown | Should -Not -BeNullOrEmpty
+        $thrown.Exception.Message | Should -Match '172\.19\.1\.1:8181'
+        $thrown.Exception.Message | Should -Match 'not assigned on any local network interface'
+        Should -Invoke Test-HttpProxyTcpReadiness -Times 0 -Exactly
     }
 
     It 'recovers from a transient failure on attempt 1 via clean stop and restart on attempt 2' {

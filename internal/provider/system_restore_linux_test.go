@@ -648,6 +648,32 @@ items:
 		})
 	})
 
+	Describe("releaseStalePVBindings", func() {
+		It("clears a claimRef that lost its name and namespace without inspecting the claim", func() {
+			pvDir := filepath.Join(tempDir, "NotNamespaced")
+			Expect(os.MkdirAll(pvDir, 0755)).To(Succeed())
+			Expect(os.WriteFile(filepath.Join(pvDir, "persistentvolumes.yaml"), []byte("items:\n- metadata:\n    name: partial-pv\n"), 0644)).To(Succeed())
+
+			var calls [][]string
+			originalRunner := restoreKubectlRunner
+			restoreKubectlRunner = func(_ time.Duration, args ...string) (string, error) {
+				calls = append(calls, args)
+				if args[0] == "get" && args[1] == "pv" {
+					return `{"spec":{"claimRef":{"uid":"1234"}}}`, nil
+				}
+				if args[0] == "patch" && args[1] == "pv" {
+					return "", nil
+				}
+				return "", errors.New("unexpected kubectl call: " + args[0] + " " + args[1])
+			}
+			DeferCleanup(func() { restoreKubectlRunner = originalRunner })
+
+			Expect(releaseStalePVBindings(tempDir)).To(BeEmpty())
+			Expect(calls).To(HaveLen(2))
+			Expect(calls[1]).To(ContainElements("patch", "pv", "partial-pv"))
+		})
+	})
+
 	Describe("windowsWorkerSSHOptions", func() {
 		It("pins known_hosts, enforces strict host key checking, and sets noninteractive timeouts", func() {
 			cfgDir := filepath.Join(tempDir, "k2s-cfg")

@@ -1654,6 +1654,17 @@ You're not viewing the latest release version.
 </li>
       
         <li class="md-nav__item">
+  <a href="#experimental-linux-host" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        [Experimental] Linux Host
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-gets-backed-up-summary" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3303,6 +3314,17 @@ You're not viewing the latest release version.
 </li>
       
         <li class="md-nav__item">
+  <a href="#experimental-linux-host" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        [Experimental] Linux Host
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-gets-backed-up-summary" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3694,6 +3716,38 @@ SPDX-License-Identifier: Apache-2.0
 <a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a><span class="go">k2s addons restore security</span>
 </code></pre></div>
 <p>After restore each addon is re-enabled with its backed-up configuration applied on top.</p>
+<h2 id="experimental-linux-host">[Experimental] Linux Host</h2>
+<p>On a native <a href="../../user-guide/hosting-variants/#linux-host">Linux host</a>, <code>k2s addons backup</code> and <code>k2s addons restore</code> run without <em>PowerShell</em> for the addons that the Linux host manages natively:</p>
+<table>
+<thead>
+<tr>
+<th>Addon</th>
+<th>What Gets Backed Up</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>registry</strong></td>
+<td><code>tar.gz</code> of <code>/registry/repository</code> on the host, <code>registry-config</code> ConfigMap</td>
+</tr>
+<tr>
+<td><strong>ingress nginx</strong></td>
+<td>Controller ConfigMap, optional cluster-local Ingress</td>
+</tr>
+<tr>
+<td><strong>ingress traefik</strong></td>
+<td>Cluster-local Ingress</td>
+</tr>
+</tbody>
+</table>
+<p>The zip archive has the same layout and <code>backup.json</code> format as on a <em>Windows</em> host, so a backup can be restored on either host variant. The restore flow is the same as described above: the addon must be disabled, the <abbr title="Command-Line Interface">CLI</abbr> re-enables it and then applies the backed-up data.</p>
+<p>Run the commands with root privileges, e.g.:</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="go">sudo ./k2s addons backup registry</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="go">sudo ./k2s addons restore registry</span>
+</code></pre></div>
+<p>The registry backup temporarily scales the registry StatefulSet to zero and waits for its pods to stop before archiving. Registry image pulls are unavailable during this interval; schedule backups when this interruption is acceptable.</p>
+<p>When <code>-f</code> is omitted, backups are written to and looked up in <code>/var/backups/k2s/Addons</code>, a private root-owned directory outside the configuration tree removed by uninstall. When specifying <code>-f</code> as root, save the archive in a directory that other users cannot modify.</p>
+<p>Other addons are rejected with a <em>not supported</em> error before anything is changed. Backups that record an infrastructure node selector cannot be restored on a Linux host, because selector placement is supported on <em>Windows</em>-hosted clusters only.</p>
 <h2 id="what-gets-backed-up-summary">What Gets Backed Up — Summary</h2>
 <p>The following table shows at a glance what each addon's backup contains.</p>
 <table>
@@ -3891,13 +3945,13 @@ SPDX-License-Identifier: Apache-2.0
 <p><strong>Restore:</strong> Detects the active ingress controller, waits for the viewer deployment, applies resources with ingress-aware filtering (skips non-matching), handles missing CRDs gracefully. Runs <code>Update.ps1</code>.</p>
 <h2 id="backup-manifest-format">Backup Manifest Format</h2>
 <p>Each backup zip contains a <code>backup.json</code> file at the root with the following structure:</p>
-<div class="highlight"><span class="filename">JSON</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="p">{</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="nt">"k2sVersion"</span><span class="p">:</span><span class="w"> </span><span class="s2">"1.5.0"</span><span class="p">,</span>
-<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="nt">"files"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"configmap.yaml"</span><span class="p">,</span><span class="w"> </span><span class="s2">"ingress.json"</span><span class="p">],</span>
-<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span><span class="nt">"addon"</span><span class="p">:</span><span class="w"> </span><span class="s2">"registry"</span><span class="p">,</span>
-<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">  </span><span class="nt">"implementation"</span><span class="p">:</span><span class="w"> </span><span class="s2">"registry"</span><span class="p">,</span>
-<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">  </span><span class="nt">"createdAt"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026-02-19T14:30:12Z"</span>
-<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="p">}</span>
+<div class="highlight"><span class="filename">JSON</span><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="p">{</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="w">  </span><span class="nt">"k2sVersion"</span><span class="p">:</span><span class="w"> </span><span class="s2">"1.5.0"</span><span class="p">,</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="w">  </span><span class="nt">"files"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"configmap.yaml"</span><span class="p">,</span><span class="w"> </span><span class="s2">"ingress.json"</span><span class="p">],</span>
+<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="w">  </span><span class="nt">"addon"</span><span class="p">:</span><span class="w"> </span><span class="s2">"registry"</span><span class="p">,</span>
+<a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="w">  </span><span class="nt">"implementation"</span><span class="p">:</span><span class="w"> </span><span class="s2">"registry"</span><span class="p">,</span>
+<a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a><span class="w">  </span><span class="nt">"createdAt"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026-02-19T14:30:12Z"</span>
+<a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a><span class="p">}</span>
 </code></pre></div>
 <table>
 <thead>
@@ -3959,6 +4013,11 @@ SPDX-License-Identifier: Apache-2.0
 <td><code>No Backup.ps1 found</code></td>
 <td>Addon does not support backup</td>
 <td>Nothing to back up — the addon is fully recreated on enable</td>
+</tr>
+<tr>
+<td><code>'addons backup' is not supported on this platform</code></td>
+<td>The addon has no native backup on a Linux host yet</td>
+<td>Back up the addon on a <em>Windows</em> host, or recreate its configuration after enabling it</td>
 </tr>
 <tr>
 <td>Restore fails during re-enable</td>

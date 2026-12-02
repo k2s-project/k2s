@@ -8,8 +8,9 @@ package provider
 
 import (
 	"archive/tar"
+	"bufio"
+	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,10 +18,13 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 )
+
+var dockerfileImageNameRe = regexp.MustCompile(`^#\s*ImageName:\s*(\S+)`)
 
 const (
 	winCrictlExe     = `C:\k2s\bin\crictl.exe`
@@ -97,11 +101,13 @@ func (p *linuxImageProvider) buildWindowsImage(ctx context.Context, cfg ImageBui
 		return err
 	}
 
-	fullImageName := cfg.ImageName
+	imageName := strings.TrimSpace(cfg.ImageName)
+	if imageName == "" {
+		imageName = extractImageNameFromDockerfile(dockerfilePath)
+	}
+	fullImageName := imageName
 	if fullImageName != "" && cfg.ImageTag != "" {
 		fullImageName = fullImageName + ":" + cfg.ImageTag
-	} else if fullImageName == "" && cfg.ImageTag != "" {
-		fullImageName = cfg.ImageTag
 	}
 	if fullImageName == "" {
 		return errors.New("image name must be specified for Windows image build")
@@ -229,6 +235,20 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 	_, err = p.worker().runWindowsPowerShell(ctx, script, cfg.ShowOutput)
 	return err
+}
+
+func extractImageNameFromDockerfile(dockerfilePath string) string {
+	data, err := os.ReadFile(dockerfilePath)
+	if err != nil {
+		return ""
+	}
+	var imageName string
+	for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
+		if m := dockerfileImageNameRe.FindStringSubmatch(line); len(m) > 1 {
+			imageName = m[1]
+		}
+	}
+	return imageName
 }
 
 func resolveDockerfilePath(absInput, dockerfile string) (string, error) {
@@ -712,16 +732,24 @@ func (p *linuxImageProvider) cleanWindowsImages(ctx context.Context, cfg ImageCl
 	}
 
 	baseline := p.loadK8sBaselineImages()
+	protectedIDs := make(map[string]bool)
+	for _, img := range images {
+		if img.ImageId != "" && (isK8sBaselineImage(img.Repository, img.Tag, baseline) || isWindowsPauseImage(img.Repository)) {
+			protectedIDs[img.ImageId] = true
+		}
+	}
+
 	seen := make(map[string]bool)
 	var toRemove []string
 	for _, img := range images {
+		if img.ImageId == "" || protectedIDs[img.ImageId] || seen[img.ImageId] {
+			continue
+		}
 		if isK8sBaselineImage(img.Repository, img.Tag, baseline) || isWindowsPauseImage(img.Repository) {
 			continue
 		}
-		if img.ImageId != "" && !seen[img.ImageId] {
-			seen[img.ImageId] = true
-			toRemove = append(toRemove, img.ImageId)
-		}
+		seen[img.ImageId] = true
+		toRemove = append(toRemove, img.ImageId)
 	}
 
 	if len(toRemove) == 0 {
@@ -753,33 +781,40 @@ func (p *linuxImageProvider) addWindowsRegistry(ctx context.Context, cfg ImageRe
 	hostsPath := targetDir + `\hosts.toml`
 
 	var authSection string
+	var stdin io.Reader
 	if cfg.Username != "" {
-		authB64 := base64.StdEncoding.EncodeToString([]byte(cfg.Username + ":" + cfg.Password))
 		insecureFlag := ""
 		if skipVerify {
 			insecureFlag = " --insecure-registry"
 		}
 		header := fmt.Sprintf(`[plugins."io.containerd.grpc.v1.cri".registry.configs."%s".auth]`, cfg.RegistryName)
-		authBlock := fmt.Sprintf("        %s\r\n          auth = %q\r\n\r\n        #add_new_registry_auth", header, authB64)
 		authSection = fmt.Sprintf(`
-$regPassword = %s
+$regUser = %s
+$regPassword = [Console]::In.ReadLine()
+if ($null -eq $regPassword) { $regPassword = '' }
 $ErrorActionPreference = 'Continue'
-$regPassword | & %s -n k8s.io login%s -u %s --password-stdin %s
+$regPassword | & %s -n k8s.io login%s -u $regUser --password-stdin %s
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $ErrorActionPreference = 'Stop'
+
+$authBytes = [System.Text.Encoding]::UTF8.GetBytes($regUser + ':' + $regPassword)
+$authB64 = [Convert]::ToBase64String($authBytes)
 
 $cfgPath = %s
 if (Test-Path $cfgPath) {
     $content = Get-Content -Path $cfgPath -Raw
     $header = %s
     if (-not $content.Contains($header)) {
-        $block = %s
+        $nl = [char]13 + [char]10
+        $q = [char]34
+        $block = '        ' + $header + $nl + '          auth = ' + $q + $authB64 + $q + $nl + $nl + '        #add_new_registry_auth'
         $content = $content.Replace('#add_new_registry_auth', $block)
         Set-Content -Path $cfgPath -Value $content -NoNewline
     }
 }
-`, psSingleQuote(cfg.Password), psSingleQuote(winNerdctlExe), insecureFlag, psSingleQuote(cfg.Username), psSingleQuote(cfg.RegistryName),
-			psSingleQuote(winContainerdCfg), psSingleQuote(header), psSingleQuote(authBlock))
+`, psSingleQuote(cfg.Username), psSingleQuote(winNerdctlExe), insecureFlag, psSingleQuote(cfg.RegistryName),
+			psSingleQuote(winContainerdCfg), psSingleQuote(header))
+		stdin = strings.NewReader(cfg.Password + "\n")
 	}
 
 	script := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
@@ -790,7 +825,7 @@ Set-Content -Path %s -Value $hostsContent -Encoding ASCII
 Restart-Service -Name 'containerd' -Force
 `, psSingleQuote(targetDir), psSingleQuote(hostsToml), psSingleQuote(hostsPath), authSection)
 
-	_, err := p.worker().runWindowsPowerShell(ctx, script, cfg.ShowOutput)
+	_, err := p.worker().runWindowsPowerShellWithStdin(ctx, script, stdin, cfg.ShowOutput)
 	return err
 }
 
@@ -865,7 +900,150 @@ Get-ChildItem -Path $base -Directory -ErrorAction SilentlyContinue | ForEach-Obj
 	return registries, nil
 }
 
+const defaultWindowsWorkerVMName = "k2s-win-worker"
+
+func (p *linuxImageProvider) confirmResetWinStorage() error {
+	const prompt = "WARNING: Deletion of containerd/docker directory may take a very long time depending on the size of the folder and number of retries.\nContinue? (y/N): "
+	if p.confirmFn != nil {
+		if !p.confirmFn(prompt) {
+			return errors.New("Resetting Windows container storage cancelled.")
+		}
+		return nil
+	}
+	if p.stdWriter != nil {
+		p.stdWriter.WriteStdOut(prompt)
+	} else {
+		_, _ = fmt.Fprint(os.Stdout, prompt)
+	}
+	reader := p.stdinReader
+	if reader == nil {
+		reader = os.Stdin
+	}
+	br := bufio.NewReader(reader)
+	line, err := br.ReadString('\n')
+	if err != nil && len(strings.TrimSpace(line)) == 0 {
+		return errors.New("Resetting Windows container storage cancelled.")
+	}
+	if !strings.EqualFold(strings.TrimSpace(line), "y") {
+		return errors.New("Resetting Windows container storage cancelled.")
+	}
+	return nil
+}
+
+func (p *linuxImageProvider) resolveWindowsWorkerVMName() string {
+	if state, err := readWindowsWorkerState(p.worker().effectiveConfigDir()); err == nil && state != nil && strings.TrimSpace(state.Name) != "" {
+		return strings.TrimSpace(state.Name)
+	}
+	return defaultWindowsWorkerVMName
+}
+
+func (p *linuxImageProvider) runVirsh(ctx context.Context, args ...string) (string, error) {
+	var stdoutBuf, stderrBuf bytes.Buffer
+	err := p.worker().effectiveRunner().Run(ctx, "virsh", args, &stdoutBuf, &stderrBuf)
+	out := strings.TrimSpace(stdoutBuf.String())
+	if err != nil {
+		errOut := strings.TrimSpace(stderrBuf.String())
+		if errOut != "" {
+			return out, fmt.Errorf("virsh %s failed: %w: %s", strings.Join(args, " "), err, errOut)
+		}
+		return out, fmt.Errorf("virsh %s failed: %w", strings.Join(args, " "), err)
+	}
+	return out, nil
+}
+
+func (p *linuxImageProvider) ensureWindowsWorkerRunningForMaintenance(ctx context.Context) (restore func(), err error) {
+	vmName := p.resolveWindowsWorkerVMName()
+	state, err := p.runVirsh(ctx, "domstate", vmName)
+	if err != nil {
+		return func() {}, fmt.Errorf("checking Windows worker VM %q state: %w", vmName, err)
+	}
+	if strings.EqualFold(strings.TrimSpace(state), "running") {
+		return func() {}, nil
+	}
+
+	slog.Info("[Image] Starting Windows worker VM for storage reset", "vm", vmName, "previousState", state)
+	if _, err := p.runVirsh(ctx, "start", vmName); err != nil {
+		return func() {}, fmt.Errorf("starting Windows worker VM %q: %w", vmName, err)
+	}
+
+	bootTimeout := p.vmBootTimeout
+	if bootTimeout <= 0 {
+		bootTimeout = 180 * time.Second
+	}
+	pollInterval := p.vmPollInterval
+	if pollInterval <= 0 {
+		pollInterval = 3 * time.Second
+	}
+	shutdownTimeout := p.vmShutdownTimeout
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = 60 * time.Second
+	}
+
+	restore = func() {
+		slog.Info("[Image] Restoring Windows worker VM power state", "vm", vmName)
+		restoreCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout+15*time.Second)
+		defer cancel()
+
+		// Ask Windows to shut down cleanly via SSH first (Windows may ignore ACPI without a logged-on user).
+		_, _ = p.worker().runWindowsPowerShell(restoreCtx, "shutdown.exe /s /t 0 /f", false)
+		_, _ = p.runVirsh(restoreCtx, "shutdown", vmName)
+
+		deadline := time.Now().Add(shutdownTimeout)
+		for {
+			curState, stErr := p.runVirsh(restoreCtx, "domstate", vmName)
+			if stErr == nil && strings.EqualFold(strings.TrimSpace(curState), "shut off") {
+				return
+			}
+			if time.Now().After(deadline) {
+				slog.Warn("[Image] Windows worker VM did not shut down cleanly; forcing power off", "vm", vmName)
+				_, _ = p.runVirsh(restoreCtx, "destroy", vmName)
+				return
+			}
+			select {
+			case <-restoreCtx.Done():
+				_, _ = p.runVirsh(context.Background(), "destroy", vmName)
+				return
+			case <-time.After(pollInterval):
+			}
+		}
+	}
+
+	deadline := time.Now().Add(bootTimeout)
+	var lastErr error
+	for {
+		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		_, probeErr := p.worker().runWindowsPowerShell(probeCtx, "echo ok", false)
+		cancel()
+		if probeErr == nil {
+			return restore, nil
+		}
+		lastErr = probeErr
+		if time.Now().After(deadline) {
+			restore()
+			return func() {}, fmt.Errorf("timed out waiting for SSH on Windows worker VM %q: %w", vmName, lastErr)
+		}
+		select {
+		case <-ctx.Done():
+			restore()
+			return func() {}, ctx.Err()
+		case <-time.After(pollInterval):
+		}
+	}
+}
+
 func (p *linuxImageProvider) resetWindowsStorage(ctx context.Context, cfg ImageResetWinStorageConfig) error {
+	if !cfg.Force {
+		if err := p.confirmResetWinStorage(); err != nil {
+			return err
+		}
+	}
+
+	restoreVM, err := p.ensureWindowsWorkerRunningForMaintenance(ctx)
+	if err != nil {
+		return err
+	}
+	defer restoreVM()
+
 	dockerDir := cfg.Docker
 	if strings.TrimSpace(dockerDir) == "" {
 		dockerDir = `C:\docker`
@@ -880,27 +1058,67 @@ $containerdDir = %s
 $dockerDir = %s
 $maxRetry = %d
 $forceZap = $%t
+$zapExe = %s
 
 if (-not $containerdDir) {
     $containerdDir = 'C:\var\lib\containerd'
     if (Test-Path %s) {
         $cfgRaw = Get-Content -Path %s -Raw -ErrorAction SilentlyContinue
         if ($cfgRaw -match '(?m)^\s*root\s*=\s*"([^"]+)"') {
-            $containerdDir = $Matches[1] -replace '\\\\', '\'
+            $rootVal = ($Matches[1] -replace '\\\\', '\').TrimEnd('\')
+            if ((Split-Path -Leaf $rootVal) -ieq 'root') {
+                $containerdDir = Split-Path -Parent $rootVal
+            } else {
+                $containerdDir = $rootVal
+            }
         }
     }
 }
 
-foreach ($svcName in @('containerd', 'docker')) {
-    $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
-    if ($null -ne $svc -and $svc.Status -eq 'Running') {
-        Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue
+function Test-IsContainerdStorage([string]$ContainerdPath) {
+    if ([string]::IsNullOrWhiteSpace($ContainerdPath) -or -not (Test-Path $ContainerdPath)) {
+        return $false
     }
+    $trimmed = $ContainerdPath.Trim().TrimEnd('\')
+    if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed -match '^[A-Za-z]:$') {
+        return $false
+    }
+    $rootPath = Join-Path $ContainerdPath 'root'
+    $statePath = Join-Path $ContainerdPath 'state'
+    if (-not (Test-Path -Path $rootPath -PathType Container) -or -not (Test-Path -Path $statePath -PathType Container)) {
+        return $false
+    }
+    foreach ($basePath in @($rootPath, $statePath)) {
+        $pluginDir = Get-ChildItem -Path $basePath -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name.StartsWith('io.containerd.', [System.StringComparison]::OrdinalIgnoreCase) } |
+            Select-Object -First 1
+        if ($null -ne $pluginDir) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Remove-WindowsSnapshotterLayers([string]$ContainerdDir) {
+    $snapshotsPath = Join-Path $ContainerdDir 'root\io.containerd.snapshotter.v1.windows\snapshots'
+    if (-not (Test-Path $snapshotsPath)) {
+        return
+    }
+    if (-not (Test-Path $zapExe)) {
+        return
+    }
+    Get-ChildItem -Path $snapshotsPath -Directory -ErrorAction SilentlyContinue |
+        Sort-Object -Property { if ($_.Name -match '^\d+$') { [long]$_.Name } else { -1 } } -Descending |
+        ForEach-Object {
+            & $zapExe -folder $_.FullName *> $null
+        }
 }
 
 function Remove-StorageDir([string]$dir) {
     if (-not $dir -or -not (Test-Path $dir)) { return }
     for ($attempt = 1; $attempt -le $maxRetry; $attempt++) {
+        takeown /a /r /d Y /F $dir *> $null
+        icacls $dir /grant Administrators:F /t /C *> $null
         Get-ChildItem -Path $dir -Force -Recurse -Attributes Reparsepoint -ErrorAction SilentlyContinue | ForEach-Object {
             $n = $_.FullName.Trim('\')
             fsutil reparsepoint delete "$n" *> $null
@@ -909,8 +1127,8 @@ function Remove-StorageDir([string]$dir) {
         if (-not (Test-Path $dir)) { return }
         Start-Sleep -Seconds 2
     }
-    if ((Test-Path $dir) -and $forceZap -and (Test-Path %s)) {
-        & %s -folder $dir
+    if ((Test-Path $dir) -and $forceZap -and (Test-Path $zapExe)) {
+        & $zapExe -folder $dir
     }
     if (Test-Path $dir) {
         throw "Failed to clean storage directory: $dir"
@@ -918,7 +1136,34 @@ function Remove-StorageDir([string]$dir) {
 }
 
 $ErrorActionPreference = 'Stop'
-Remove-StorageDir $containerdDir
+if ([string]::IsNullOrWhiteSpace($containerdDir)) {
+    throw "Containerd storage path is empty. Aborting cleanup."
+}
+if ($containerdDir.Trim().TrimEnd('\') -match '^[A-Za-z]:$') {
+    throw "Refusing to clean drive root '$containerdDir'. Aborting cleanup - no ownership changes or deletions were performed."
+}
+if (Test-Path $containerdDir) {
+    if (-not (Test-IsContainerdStorage -ContainerdPath $containerdDir)) {
+        throw "The specified path '$containerdDir' does not appear to be a valid containerd storage directory (expected 'root' and 'state' subdirectories containing 'io.containerd.*' runtime directories). Aborting cleanup - no ownership changes or deletions were performed."
+    }
+}
+
+$ErrorActionPreference = 'Continue'
+foreach ($svcName in @('containerd', 'docker')) {
+    $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+    if ($null -ne $svc -and $svc.Status -eq 'Running') {
+        Stop-Service -Name $svcName -Force -ErrorAction SilentlyContinue
+    }
+}
+Get-Process -Name 'containerd-shim-runhcs-v1' -ErrorAction SilentlyContinue |
+    Where-Object { $null -ne $_ } |
+    ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+
+$ErrorActionPreference = 'Stop'
+if (Test-Path $containerdDir) {
+    Remove-WindowsSnapshotterLayers -ContainerdDir $containerdDir
+    Remove-StorageDir $containerdDir
+}
 if ($dockerDir) {
     Remove-StorageDir $dockerDir
 }
@@ -928,10 +1173,10 @@ if ($null -ne $cSvc) {
     Start-Service -Name 'containerd' -ErrorAction SilentlyContinue
 }
 `, psSingleQuote(cfg.Containerd), psSingleQuote(dockerDir), maxRetry, cfg.ForceZap,
-		psSingleQuote(winContainerdCfg), psSingleQuote(winContainerdCfg),
-		psSingleQuote(winZapExe), psSingleQuote(winZapExe))
+		psSingleQuote(winZapExe),
+		psSingleQuote(winContainerdCfg), psSingleQuote(winContainerdCfg))
 
-	_, err := p.worker().runWindowsPowerShell(ctx, script, cfg.ShowOutput)
+	_, err = p.worker().runWindowsPowerShell(ctx, script, cfg.ShowOutput)
 	return err
 }
 

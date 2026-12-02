@@ -45,13 +45,18 @@ type linuxImageProvider struct {
 	winWorker  *winWorkerClient
 
 	// Optional hooks for unit testing; nil uses production defaults.
-	localRunner     cmdRunner
-	runScriptFn     func(script string, showOutput bool, args ...string) error
-	linuxImagesFn   func(nodeName string) ([]ContainerImage, error)
-	httpClient      *http.Client
-	registriesDir   string
-	authFilePath    string
-	clusterActiveFn func(ctx context.Context) bool
+	localRunner       cmdRunner
+	runScriptFn       func(script string, showOutput bool, args ...string) error
+	linuxImagesFn     func(nodeName string) ([]ContainerImage, error)
+	httpClient        *http.Client
+	registriesDir     string
+	authFilePath      string
+	clusterActiveFn   func(ctx context.Context) bool
+	stdinReader       io.Reader
+	confirmFn         func(prompt string) bool
+	vmBootTimeout     time.Duration
+	vmPollInterval    time.Duration
+	vmShutdownTimeout time.Duration
 }
 
 func newLinuxImageProvider(cfg ProviderConfig) *linuxImageProvider {
@@ -190,38 +195,46 @@ func (p *linuxImageProvider) List(cfg ImageListConfig) (*ImageListResult, error)
 	baseline := p.loadK8sBaselineImages()
 	result := &ImageListResult{}
 
-	var linuxErr, winErr error
+	var errs []error
 	var succeededCount int
 
-	if target.IncludeLinux {
-		linuxImages, err := p.getLinuxImages(target.LinuxNodeName)
-		if err != nil {
-			linuxErr = fmt.Errorf("listing Linux node images: %w", err)
-			if explicitNodes {
-				return nil, linuxErr
-			}
-			slog.Warn("[Image] Could not list Linux node images", "error", err)
+	for _, node := range targetLinuxNodes(target) {
+		var linuxImages []ContainerImage
+		var lErr error
+		if node.IsLocal {
+			linuxImages, lErr = p.getLinuxImages(node.Name)
 		} else {
-			succeededCount++
-			for _, img := range linuxImages {
-				if img.Node == "" {
-					img.Node = target.LinuxNodeName
-				}
-				if !cfg.IncludeK8sImages && isK8sBaselineImage(img.Repository, img.Tag, baseline) {
-					continue
-				}
-				result.ContainerImages = append(result.ContainerImages, img)
+			linuxImages, lErr = p.listRemoteLinuxImages(ctx, node)
+		}
+		if lErr != nil {
+			nodeErr := fmt.Errorf("listing Linux node %q images: %w", node.Name, lErr)
+			if explicitNodes {
+				return nil, nodeErr
 			}
+			errs = append(errs, nodeErr)
+			slog.Warn("[Image] Could not list Linux node images", "node", node.Name, "error", lErr)
+			continue
+		}
+		succeededCount++
+		for _, img := range linuxImages {
+			if img.Node == "" {
+				img.Node = node.Name
+			}
+			if !cfg.IncludeK8sImages && isK8sBaselineImage(img.Repository, img.Tag, baseline) {
+				continue
+			}
+			result.ContainerImages = append(result.ContainerImages, img)
 		}
 	}
 
 	if target.IncludeWindows {
 		winImages, err := p.listWindowsImages(ctx, target.WindowsNodeName)
 		if err != nil {
-			winErr = fmt.Errorf("listing Windows worker images: %w", err)
+			winErr := fmt.Errorf("listing Windows worker images: %w", err)
 			if explicitNodes {
 				return nil, winErr
 			}
+			errs = append(errs, winErr)
 			slog.Warn("[Image] Could not list Windows worker images", "error", err)
 		} else {
 			succeededCount++
@@ -237,8 +250,8 @@ func (p *linuxImageProvider) List(cfg ImageListConfig) (*ImageListResult, error)
 		}
 	}
 
-	if succeededCount == 0 && (linuxErr != nil || winErr != nil) {
-		return nil, errors.Join(linuxErr, winErr)
+	if succeededCount == 0 && len(errs) > 0 {
+		return nil, errors.Join(errs...)
 	}
 
 	registryName, pushed := p.queryLocalRegistry(ctx, target.LinuxNodeName)
@@ -258,13 +271,17 @@ func (p *linuxImageProvider) Pull(cfg ImagePullConfig) error {
 		return err
 	}
 
-	var linuxErr error
-	if target.IncludeLinux {
-		slog.Info("[Image] Pulling image on Linux node", "image", cfg.ImageName)
-		linuxErr = p.pullLinuxImage(ctx, cfg)
+	for _, node := range targetLinuxNodes(target) {
+		slog.Info("[Image] Pulling image on Linux node", "node", node.Name, "image", cfg.ImageName)
+		var linuxErr error
+		if node.IsLocal {
+			linuxErr = p.pullLinuxImage(ctx, cfg)
+		} else {
+			linuxErr = p.pullRemoteLinuxImage(ctx, node, cfg)
+		}
 		if linuxErr != nil {
 			// Auto-fallback to Windows worker on OS/platform mismatch when no explicit node or --windows was requested.
-			if len(requestedNodes) == 0 && !cfg.Windows && !p.worker().isLinuxOnly() && isPlatformMismatchError(linuxErr) {
+			if node.IsLocal && len(requestedNodes) == 0 && !cfg.Windows && !p.worker().isLinuxOnly() && isPlatformMismatchError(linuxErr) {
 				slog.Info("[Image] Linux pull failed with platform mismatch; falling back to Windows worker", "image", cfg.ImageName, "error", linuxErr)
 				return p.pullWindowsImage(ctx, cfg.ImageName, cfg.ShowOutput)
 			}
@@ -302,16 +319,17 @@ func (p *linuxImageProvider) Remove(cfg ImageRemoveConfig) error {
 		return err
 	}
 
-	runLinux := target.IncludeLinux
+	linuxNodes := targetLinuxNodes(target)
+	runLinuxNodes := linuxNodes
 	runWindows := target.IncludeWindows
 
-	if target.IncludeLinux && target.IncludeWindows {
-		onLinux, onWin, err := p.locateImageOnNodes(ctx, target, strings.TrimSpace(cfg.Nodes) != "", cfg.ImageId, cfg.ImageName)
+	if len(linuxNodes) > 1 || (len(linuxNodes) > 0 && target.IncludeWindows) {
+		matchedLinux, onWin, err := p.locateImageOnClusterNodes(ctx, target, strings.TrimSpace(cfg.Nodes) != "", cfg.ImageId, cfg.ImageName)
 		if err != nil {
 			return err
 		}
-		if onLinux || onWin {
-			runLinux = onLinux
+		if len(matchedLinux) > 0 || onWin {
+			runLinuxNodes = matchedLinux
 			runWindows = onWin
 		} else {
 			return fmt.Errorf("image not found on cluster nodes (id=%q, name=%q)", cfg.ImageId, cfg.ImageName)
@@ -319,9 +337,15 @@ func (p *linuxImageProvider) Remove(cfg ImageRemoveConfig) error {
 	}
 
 	var errs []error
-	if runLinux {
-		if err := p.removeLinuxImage(ctx, cfg); err != nil {
-			errs = append(errs, err)
+	for _, node := range runLinuxNodes {
+		if node.IsLocal {
+			if err := p.removeLinuxImage(ctx, cfg); err != nil {
+				errs = append(errs, err)
+			}
+		} else {
+			if err := p.removeRemoteLinuxImage(ctx, node, cfg); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	if runWindows {
@@ -478,10 +502,16 @@ func (p *linuxImageProvider) Import(cfg ImageImportConfig) error {
 		return err
 	}
 
-	if target.IncludeLinux {
-		slog.Info("[Image] Importing image on Linux node", "tar", cfg.TarPath, "dir", cfg.DirPath)
-		if err := p.importLinuxImage(ctx, cfg); err != nil {
-			return err
+	for _, node := range targetLinuxNodes(target) {
+		slog.Info("[Image] Importing image on Linux node", "node", node.Name, "tar", cfg.TarPath, "dir", cfg.DirPath)
+		if node.IsLocal {
+			if err := p.importLinuxImage(ctx, cfg); err != nil {
+				return err
+			}
+		} else {
+			if err := p.importRemoteLinuxImage(ctx, node, cfg); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -527,28 +557,44 @@ func (p *linuxImageProvider) Export(cfg ImageExportConfig) error {
 		return err
 	}
 
-	onLinux, onWindows, err := p.locateImageOnNodes(ctx, target, strings.TrimSpace(cfg.Nodes) != "", cfg.ImageId, cfg.ImageName)
+	matchedLinux, onWindows, err := p.locateImageOnClusterNodes(ctx, target, strings.TrimSpace(cfg.Nodes) != "", cfg.ImageId, cfg.ImageName)
 	if err != nil {
 		return err
 	}
-	if !onLinux && !onWindows {
+	if len(matchedLinux) == 0 && !onWindows {
 		return fmt.Errorf("image not found (id=%q, name=%q)", cfg.ImageId, cfg.ImageName)
 	}
 
-	linuxOut := cfg.OutputPath
-	winOut := cfg.OutputPath
-	if onLinux && onWindows {
-		linuxOut = formatDualExportPath(cfg.OutputPath, "linux")
-		winOut = formatDualExportPath(cfg.OutputPath, "windows")
+	totalMatches := len(matchedLinux)
+	if onWindows {
+		totalMatches++
 	}
 
-	if onLinux {
-		slog.Info("[Image] Exporting image from Linux node", "id", cfg.ImageId, "name", cfg.ImageName, "output", linuxOut)
-		if err := p.exportLinuxImage(ctx, cfg, linuxOut); err != nil {
-			return err
+	for _, node := range matchedLinux {
+		outPath := cfg.OutputPath
+		if totalMatches > 1 {
+			if len(matchedLinux) == 1 && onWindows {
+				outPath = formatDualExportPath(cfg.OutputPath, "linux")
+			} else {
+				outPath = formatDualExportPath(cfg.OutputPath, node.Name)
+			}
+		}
+		slog.Info("[Image] Exporting image from Linux node", "node", node.Name, "id", cfg.ImageId, "name", cfg.ImageName, "output", outPath)
+		if node.IsLocal {
+			if err := p.exportLinuxImage(ctx, cfg, outPath); err != nil {
+				return err
+			}
+		} else {
+			if err := p.exportRemoteLinuxImage(ctx, node, cfg, outPath); err != nil {
+				return err
+			}
 		}
 	}
 	if onWindows {
+		winOut := cfg.OutputPath
+		if totalMatches > 1 {
+			winOut = formatDualExportPath(cfg.OutputPath, "windows")
+		}
 		slog.Info("[Image] Exporting image from Windows worker", "id", cfg.ImageId, "name", cfg.ImageName, "output", winOut)
 		if err := p.exportWindowsImage(ctx, cfg, winOut); err != nil {
 			return err
@@ -596,24 +642,31 @@ func (p *linuxImageProvider) Tag(cfg ImageTagConfig) error {
 		return err
 	}
 
-	runLinux := target.IncludeLinux
+	linuxNodes := targetLinuxNodes(target)
+	runLinuxNodes := linuxNodes
 	runWindows := target.IncludeWindows
 
-	if target.IncludeLinux && target.IncludeWindows {
-		onLinux, onWin, err := p.locateImageOnNodes(ctx, target, strings.TrimSpace(cfg.Nodes) != "", cfg.ImageId, cfg.ImageName)
+	if len(linuxNodes) > 1 || (len(linuxNodes) > 0 && target.IncludeWindows) {
+		matchedLinux, onWin, err := p.locateImageOnClusterNodes(ctx, target, strings.TrimSpace(cfg.Nodes) != "", cfg.ImageId, cfg.ImageName)
 		if err != nil {
 			return err
 		}
-		if !onLinux && !onWin {
+		if len(matchedLinux) == 0 && !onWin {
 			return fmt.Errorf("image not found on cluster nodes (id=%q, name=%q)", cfg.ImageId, cfg.ImageName)
 		}
-		runLinux = onLinux
+		runLinuxNodes = matchedLinux
 		runWindows = onWin
 	}
 
-	if runLinux {
-		if err := p.tagLinuxImage(ctx, cfg); err != nil {
-			return err
+	for _, node := range runLinuxNodes {
+		if node.IsLocal {
+			if err := p.tagLinuxImage(ctx, cfg); err != nil {
+				return err
+			}
+		} else {
+			if err := p.tagRemoteLinuxImage(ctx, node, cfg); err != nil {
+				return err
+			}
 		}
 	}
 	if runWindows {
@@ -661,24 +714,31 @@ func (p *linuxImageProvider) Push(cfg ImagePushConfig) error {
 		return err
 	}
 
-	runLinux := target.IncludeLinux
+	linuxNodes := targetLinuxNodes(target)
+	runLinuxNodes := linuxNodes
 	runWindows := target.IncludeWindows
 
-	if target.IncludeLinux && target.IncludeWindows {
-		onLinux, onWin, err := p.locateImageOnNodes(ctx, target, strings.TrimSpace(cfg.Nodes) != "", cfg.ImageId, cfg.ImageName)
+	if len(linuxNodes) > 1 || (len(linuxNodes) > 0 && target.IncludeWindows) {
+		matchedLinux, onWin, err := p.locateImageOnClusterNodes(ctx, target, strings.TrimSpace(cfg.Nodes) != "", cfg.ImageId, cfg.ImageName)
 		if err != nil {
 			return err
 		}
-		if !onLinux && !onWin {
+		if len(matchedLinux) == 0 && !onWin {
 			return fmt.Errorf("image not found on cluster nodes (id=%q, name=%q)", cfg.ImageId, cfg.ImageName)
 		}
-		runLinux = onLinux
+		runLinuxNodes = matchedLinux
 		runWindows = onWin
 	}
 
-	if runLinux {
-		if err := p.pushLinuxImage(ctx, cfg); err != nil {
-			return err
+	for _, node := range runLinuxNodes {
+		if node.IsLocal {
+			if err := p.pushLinuxImage(ctx, cfg); err != nil {
+				return err
+			}
+		} else {
+			if err := p.pushRemoteLinuxImage(ctx, node, cfg); err != nil {
+				return err
+			}
 		}
 	}
 	if runWindows {
@@ -716,11 +776,31 @@ func (p *linuxImageProvider) Repair(cfg ImageRepairConfig) error {
 	ctx := context.Background()
 	var issues []string
 
-	if _, err := p.runLocalCmd(ctx, false, "systemctl", "is-active", "--quiet", "crio"); err != nil {
-		issues = append(issues, fmt.Sprintf("Linux CRI-O service is not active: %v", err))
+	target, err := p.worker().resolveNodeTarget(ctx, nil, false, true)
+	var linuxNodes []clusterNode
+	if err == nil && target != nil {
+		linuxNodes = targetLinuxNodes(target)
 	}
-	if _, err := p.runLocalCmd(ctx, false, "crictl", "images"); err != nil {
-		issues = append(issues, fmt.Sprintf("Linux crictl images check failed: %v", err))
+	if len(linuxNodes) == 0 {
+		linuxNodes = []clusterNode{{Name: getNodeName(), OS: "linux", IsLocal: true}}
+	}
+
+	for _, node := range linuxNodes {
+		if node.IsLocal {
+			if _, err := p.runLocalCmd(ctx, false, "systemctl", "is-active", "--quiet", "crio"); err != nil {
+				issues = append(issues, fmt.Sprintf("Linux CRI-O service is not active: %v", err))
+			}
+			if _, err := p.runLocalCmd(ctx, false, "crictl", "images"); err != nil {
+				issues = append(issues, fmt.Sprintf("Linux crictl images check failed: %v", err))
+			}
+		} else {
+			if _, err := p.worker().runLinuxNodeCmd(ctx, node, "sudo systemctl is-active --quiet crio", nil, false); err != nil {
+				issues = append(issues, fmt.Sprintf("Linux worker %q CRI-O service is not active: %v", node.Name, err))
+			}
+			if _, err := p.worker().runLinuxNodeCmd(ctx, node, "sudo crictl images", nil, false); err != nil {
+				issues = append(issues, fmt.Sprintf("Linux worker %q crictl images check failed: %v", node.Name, err))
+			}
+		}
 	}
 
 	if !p.worker().isLinuxOnly() {
@@ -744,10 +824,16 @@ func (p *linuxImageProvider) Clean(cfg ImageCleanConfig) error {
 	}
 
 	var errs []error
-	if target.IncludeLinux {
-		slog.Info("[Image] Cleaning non-K8s images on Linux node")
-		if err := p.cleanLinuxImages(ctx, cfg); err != nil {
-			errs = append(errs, err)
+	for _, node := range targetLinuxNodes(target) {
+		slog.Info("[Image] Cleaning non-K8s images on Linux node", "node", node.Name)
+		if node.IsLocal {
+			if err := p.cleanLinuxImages(ctx, cfg); err != nil {
+				errs = append(errs, err)
+			}
+		} else {
+			if err := p.cleanRemoteLinuxImages(ctx, node, cfg); err != nil {
+				errs = append(errs, err)
+			}
 		}
 	}
 	if target.IncludeWindows {
@@ -806,24 +892,30 @@ func (p *linuxImageProvider) RegistryAdd(cfg ImageRegistryAddConfig) error {
 		return err
 	}
 
-	if target.IncludeLinux {
-		script := p.scriptPath(filepath.Join("registry", "Add-Registry.sh"))
-		args := []string{"--registry", cfg.RegistryName}
-		if cfg.Username != "" {
-			args = append(args, "--username", cfg.Username)
-		}
-		if cfg.Password != "" {
-			args = append(args, "--password", cfg.Password)
-		}
-		if cfg.SkipVerify {
-			args = append(args, "--skip-verify")
-		}
-		if cfg.PlainHttp {
-			args = append(args, "--plain-http")
-		}
+	for _, node := range targetLinuxNodes(target) {
+		if node.IsLocal {
+			script := p.scriptPath(filepath.Join("registry", "Add-Registry.sh"))
+			args := []string{"--registry", cfg.RegistryName}
+			if cfg.Username != "" {
+				args = append(args, "--username", cfg.Username)
+			}
+			if cfg.Password != "" {
+				args = append(args, "--password", cfg.Password)
+			}
+			if cfg.SkipVerify {
+				args = append(args, "--skip-verify")
+			}
+			if cfg.PlainHttp {
+				args = append(args, "--plain-http")
+			}
 
-		if err := p.runScript(script, cfg.ShowOutput, args...); err != nil {
-			return fmt.Errorf("failed to add registry '%s' on Linux node: %w", cfg.RegistryName, err)
+			if err := p.runScript(script, cfg.ShowOutput, args...); err != nil {
+				return fmt.Errorf("failed to add registry '%s' on Linux node: %w", cfg.RegistryName, err)
+			}
+		} else {
+			if err := p.addRemoteLinuxRegistry(ctx, node, cfg); err != nil {
+				return fmt.Errorf("failed to add registry '%s' on Linux node %q: %w", cfg.RegistryName, node.Name, err)
+			}
 		}
 	}
 
@@ -846,10 +938,16 @@ func (p *linuxImageProvider) RegistryRemove(cfg ImageRegistryRemoveConfig) error
 		return err
 	}
 
-	if target.IncludeLinux {
-		script := p.scriptPath(filepath.Join("registry", "Remove-Registry.sh"))
-		if err := p.runScript(script, cfg.ShowOutput, "--registry", cfg.RegistryName); err != nil {
-			return fmt.Errorf("failed to remove registry '%s' on Linux node: %w", cfg.RegistryName, err)
+	for _, node := range targetLinuxNodes(target) {
+		if node.IsLocal {
+			script := p.scriptPath(filepath.Join("registry", "Remove-Registry.sh"))
+			if err := p.runScript(script, cfg.ShowOutput, "--registry", cfg.RegistryName); err != nil {
+				return fmt.Errorf("failed to remove registry '%s' on Linux node: %w", cfg.RegistryName, err)
+			}
+		} else {
+			if err := p.removeRemoteLinuxRegistry(ctx, node, cfg); err != nil {
+				return fmt.Errorf("failed to remove registry '%s' on Linux node %q: %w", cfg.RegistryName, node.Name, err)
+			}
 		}
 	}
 
@@ -891,12 +989,20 @@ func (p *linuxImageProvider) RegistryList(ctx context.Context, cfg ImageRegistry
 		}
 	}
 
-	if target.IncludeLinux {
-		linuxRegs, err := p.listLinuxRegistries()
-		if err != nil {
-			return nil, fmt.Errorf("listing registries on Linux node: %w", err)
+	for _, node := range targetLinuxNodes(target) {
+		if node.IsLocal {
+			linuxRegs, err := p.listLinuxRegistries()
+			if err != nil {
+				return nil, fmt.Errorf("listing registries on Linux node %q: %w", node.Name, err)
+			}
+			addUnique(linuxRegs)
+		} else {
+			remoteRegs, err := p.listRemoteLinuxRegistries(ctx, node)
+			if err != nil {
+				return nil, fmt.Errorf("listing registries on Linux node %q: %w", node.Name, err)
+			}
+			addUnique(remoteRegs)
 		}
-		addUnique(linuxRegs)
 	}
 
 	if target.IncludeWindows {
@@ -1057,35 +1163,312 @@ func (p *linuxImageProvider) getLinuxImages(nodeName string) ([]ContainerImage, 
 	return listLinuxImages(nodeName)
 }
 
-func (p *linuxImageProvider) locateImageOnNodes(ctx context.Context, target *nodeTarget, explicitNodes bool, imageID, imageName string) (onLinux bool, onWindows bool, err error) {
-	var linuxErr, winErr error
+func shSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func targetLinuxNodes(target *nodeTarget) []clusterNode {
+	if target == nil {
+		return nil
+	}
+	if len(target.LinuxNodes) > 0 {
+		return target.LinuxNodes
+	}
+	if target.IncludeLinux {
+		return []clusterNode{{Name: target.LinuxNodeName, OS: "linux", IsLocal: true}}
+	}
+	return nil
+}
+
+func remoteRegistryDropInFileName(registry string) string {
+	s := strings.ReplaceAll(registry, "%", "%25")
+	s = strings.ReplaceAll(s, ":", "%3A")
+	s = strings.ReplaceAll(s, "/", "%2F")
+	return s + ".conf"
+}
+
+func (p *linuxImageProvider) listRemoteLinuxImages(ctx context.Context, node clusterNode) ([]ContainerImage, error) {
+	out, err := p.worker().runLinuxNodeCmd(ctx, node, "sudo crictl images -o json", nil, false)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(out) == "" {
+		return nil, nil
+	}
+	return parseCrictlImagesJSON([]byte(out), node.Name)
+}
+
+func (p *linuxImageProvider) pullRemoteLinuxImage(ctx context.Context, node clusterNode, cfg ImagePullConfig) error {
+	cmd := fmt.Sprintf("sudo crictl pull %s", shSingleQuote(cfg.ImageName))
+	_, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput)
+	return err
+}
+
+func (p *linuxImageProvider) importRemoteLinuxImage(ctx context.Context, node clusterNode, cfg ImageImportConfig) error {
+	var tarFiles []string
+	if cfg.TarPath != "" {
+		if !isReadableFile(cfg.TarPath) {
+			return fmt.Errorf("image archive %q does not exist or is not readable", cfg.TarPath)
+		}
+		tarFiles = append(tarFiles, cfg.TarPath)
+	}
+	if cfg.DirPath != "" {
+		info, err := os.Stat(cfg.DirPath)
+		if err != nil || !info.IsDir() {
+			return fmt.Errorf("image directory %q does not exist or is not a directory", cfg.DirPath)
+		}
+		matches, err := filepath.Glob(filepath.Join(cfg.DirPath, "*.tar"))
+		if err != nil {
+			return fmt.Errorf("listing tar files in %q: %w", cfg.DirPath, err)
+		}
+		sort.Strings(matches)
+		tarFiles = append(tarFiles, matches...)
+	}
+	if len(tarFiles) == 0 {
+		if cfg.TarPath == "" && cfg.DirPath == "" {
+			return errors.New("either tar file path or directory path must be specified")
+		}
+		return nil
+	}
+
+	transport := "oci-archive:"
+	if cfg.DockerArchive {
+		transport = "docker-archive:"
+	}
+
+	for _, tarFile := range tarFiles {
+		remoteDir, err := p.worker().runLinuxNodeCmd(ctx, node, "mktemp -d /tmp/k2s-import-XXXXXX", nil, false)
+		if err != nil {
+			return fmt.Errorf("creating remote import directory on %q: %w", node.Name, err)
+		}
+		remoteDir = strings.TrimSpace(remoteDir)
+		if remoteDir == "" {
+			remoteDir = fmt.Sprintf("/tmp/k2s-import-%d", time.Now().UnixNano())
+			if _, err := p.worker().runLinuxNodeCmd(ctx, node, "mkdir -p "+shSingleQuote(remoteDir), nil, false); err != nil {
+				return fmt.Errorf("creating remote import directory on %q: %w", node.Name, err)
+			}
+		}
+		remoteTar := remoteDir + "/image.tar"
+		cleanup := func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			_, _ = p.worker().runLinuxNodeCmd(cleanupCtx, node, "rm -rf "+shSingleQuote(remoteDir), nil, false)
+		}
+		if err := p.worker().scpToLinuxNode(ctx, node, tarFile, remoteTar); err != nil {
+			cleanup()
+			return fmt.Errorf("transferring %q to Linux node %q: %w", tarFile, node.Name, err)
+		}
+		cmd := fmt.Sprintf("sudo buildah pull %s", shSingleQuote(transport+remoteTar))
+		_, err = p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput)
+		cleanup()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *linuxImageProvider) exportRemoteLinuxImage(ctx context.Context, node clusterNode, cfg ImageExportConfig, outputPath string) error {
+	ref := cfg.ImageId
+	if ref == "" {
+		ref = cfg.ImageName
+	}
+	format := "oci-archive"
+	if cfg.DockerArchive {
+		format = "docker-archive"
+	}
+
+	remoteDir, err := p.worker().runLinuxNodeCmd(ctx, node, "mktemp -d /tmp/k2s-export-XXXXXX", nil, false)
+	if err != nil {
+		return fmt.Errorf("creating remote export directory on %q: %w", node.Name, err)
+	}
+	remoteDir = strings.TrimSpace(remoteDir)
+	if remoteDir == "" {
+		remoteDir = fmt.Sprintf("/tmp/k2s-export-%d", time.Now().UnixNano())
+		if _, err := p.worker().runLinuxNodeCmd(ctx, node, "mkdir -p "+shSingleQuote(remoteDir), nil, false); err != nil {
+			return fmt.Errorf("creating remote export directory on %q: %w", node.Name, err)
+		}
+	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = p.worker().runLinuxNodeCmd(cleanupCtx, node, "rm -rf "+shSingleQuote(remoteDir), nil, false)
+	}()
+
+	remoteTar := remoteDir + "/export.tar"
+	cmd := fmt.Sprintf("sudo buildah push %s %s && sudo chmod 644 %s",
+		shSingleQuote(ref), shSingleQuote(format+":"+remoteTar), shSingleQuote(remoteTar))
+	if _, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput); err != nil {
+		return fmt.Errorf("exporting image %q on Linux node %q: %w", ref, node.Name, err)
+	}
+
+	if parent := filepath.Dir(outputPath); parent != "" && parent != "." {
+		if err := os.MkdirAll(parent, 0755); err != nil {
+			return fmt.Errorf("creating output directory %q: %w", parent, err)
+		}
+	}
+	return p.worker().scpFromLinuxNode(ctx, node, remoteTar, outputPath)
+}
+
+func (p *linuxImageProvider) tagRemoteLinuxImage(ctx context.Context, node clusterNode, cfg ImageTagConfig) error {
+	ref := cfg.ImageId
+	if ref == "" {
+		ref = cfg.ImageName
+	}
+	target := cfg.TargetImageName
+	if target == "" {
+		target = cfg.ImageName
+	}
+	cmd := fmt.Sprintf("sudo buildah tag %s %s", shSingleQuote(ref), shSingleQuote(target))
+	_, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput)
+	return err
+}
+
+func (p *linuxImageProvider) pushRemoteLinuxImage(ctx context.Context, node clusterNode, cfg ImagePushConfig) error {
+	ref := cfg.ImageId
+	if ref == "" {
+		ref = cfg.ImageName
+	}
+	cmd := fmt.Sprintf("sudo buildah push %s", shSingleQuote(ref))
+	_, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput)
+	return err
+}
+
+func (p *linuxImageProvider) removeRemoteLinuxImage(ctx context.Context, node clusterNode, cfg ImageRemoveConfig) error {
+	ref := cfg.ImageId
+	if ref == "" {
+		ref = cfg.ImageName
+	}
+	if cfg.Force {
+		qRef := shSingleQuote(ref)
+		stopCmd := fmt.Sprintf("for cid in $(sudo crictl ps -a -q --image %s 2>/dev/null); do sudo crictl stop \"$cid\" >/dev/null 2>&1 || true; sudo crictl rm \"$cid\" >/dev/null 2>&1 || true; done", qRef)
+		_, _ = p.worker().runLinuxNodeCmd(ctx, node, stopCmd, nil, false)
+	}
+	cmd := fmt.Sprintf("sudo crictl rmi %s", shSingleQuote(ref))
+	_, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput)
+	return err
+}
+
+func (p *linuxImageProvider) cleanRemoteLinuxImages(ctx context.Context, node clusterNode, cfg ImageCleanConfig) error {
+	images, err := p.listRemoteLinuxImages(ctx, node)
+	if err != nil {
+		return fmt.Errorf("listing images on Linux node %q for clean: %w", node.Name, err)
+	}
+	baseline := p.loadK8sBaselineImages()
+	protectedIDs := make(map[string]bool)
+	for _, img := range images {
+		if img.ImageId != "" && isK8sBaselineImage(img.Repository, img.Tag, baseline) {
+			protectedIDs[img.ImageId] = true
+		}
+	}
+	seen := make(map[string]bool)
+	var errs []error
+	for _, img := range images {
+		if img.ImageId == "" || protectedIDs[img.ImageId] || seen[img.ImageId] {
+			continue
+		}
+		if isK8sBaselineImage(img.Repository, img.Tag, baseline) {
+			continue
+		}
+		seen[img.ImageId] = true
+		cmd := fmt.Sprintf("sudo crictl rmi %s", shSingleQuote(img.ImageId))
+		if _, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput); err != nil {
+			errs = append(errs, fmt.Errorf("removing image %q on Linux node %q: %w", img.ImageId, node.Name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (p *linuxImageProvider) addRemoteLinuxRegistry(ctx context.Context, node clusterNode, cfg ImageRegistryAddConfig) error {
+	insecure := cfg.SkipVerify || cfg.PlainHttp
+	dropInPath := defaultLinuxRegistriesDir + "/" + remoteRegistryDropInFileName(cfg.RegistryName)
+	dropInContent := fmt.Sprintf("[[registry]]\nlocation = %q\ninsecure = %t\n", cfg.RegistryName, insecure)
+
+	writeCmd := fmt.Sprintf("sudo mkdir -p %s && printf '%%s' %s | sudo tee %s >/dev/null",
+		shSingleQuote(defaultLinuxRegistriesDir), shSingleQuote(dropInContent), shSingleQuote(dropInPath))
+	if _, err := p.worker().runLinuxNodeCmd(ctx, node, writeCmd, nil, cfg.ShowOutput); err != nil {
+		return err
+	}
+
+	if cfg.Username != "" {
+		tlsFlag := ""
+		if insecure {
+			tlsFlag = " --tls-verify=false"
+		}
+		loginCmd := fmt.Sprintf("sudo buildah login%s --username %s --password-stdin %s",
+			tlsFlag, shSingleQuote(cfg.Username), shSingleQuote(cfg.RegistryName))
+		if _, err := p.worker().runLinuxNodeCmd(ctx, node, loginCmd, strings.NewReader(cfg.Password+"\n"), cfg.ShowOutput); err != nil {
+			return err
+		}
+	}
+
+	_, err := p.worker().runLinuxNodeCmd(ctx, node, "sudo systemctl restart crio", nil, cfg.ShowOutput)
+	return err
+}
+
+func (p *linuxImageProvider) removeRemoteLinuxRegistry(ctx context.Context, node clusterNode, cfg ImageRegistryRemoveConfig) error {
+	dropInPath := defaultLinuxRegistriesDir + "/" + remoteRegistryDropInFileName(cfg.RegistryName)
+	legacyPath := defaultLinuxRegistriesDir + "/" + strings.ReplaceAll(cfg.RegistryName, ":", "") + ".conf"
+	cmd := fmt.Sprintf("sudo rm -f %s %s && (sudo buildah logout %s >/dev/null 2>&1 || true) && sudo systemctl restart crio",
+		shSingleQuote(dropInPath), shSingleQuote(legacyPath), shSingleQuote(cfg.RegistryName))
+	_, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput)
+	return err
+}
+
+func (p *linuxImageProvider) listRemoteLinuxRegistries(ctx context.Context, node clusterNode) ([]string, error) {
+	cmd := fmt.Sprintf("for f in %s/*.conf; do [ -f \"$f\" ] || continue; b=$(basename \"$f\"); case \"$b\" in 00-*|crio.conf|shortnames.conf) continue;; esac; cat \"$f\"; printf '\\n'; done",
+		defaultLinuxRegistriesDir)
+	out, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, false)
+	if err != nil {
+		return nil, err
+	}
+	locRegex := regexp.MustCompile(`(?m)^\s*location\s*=\s*["']?([^"'\s]+)["']?`)
+	var registries []string
+	for _, m := range locRegex.FindAllStringSubmatch(out, -1) {
+		if len(m) > 1 {
+			registries = append(registries, m[1])
+		}
+	}
+	return registries, nil
+}
+
+func (p *linuxImageProvider) locateImageOnClusterNodes(ctx context.Context, target *nodeTarget, explicitNodes bool, imageID, imageName string) (matchedLinux []clusterNode, onWindows bool, err error) {
+	var errs []error
 	var succeededCount int
 
-	if target.IncludeLinux {
-		imgs, lErr := p.getLinuxImages(target.LinuxNodeName)
-		if lErr != nil {
-			linuxErr = fmt.Errorf("querying Linux node images: %w", lErr)
-			if explicitNodes {
-				return false, false, linuxErr
-			}
-			slog.Warn("[Image] Could not query Linux node images", "error", lErr)
+	for _, node := range targetLinuxNodes(target) {
+		var imgs []ContainerImage
+		var lErr error
+		if node.IsLocal {
+			imgs, lErr = p.getLinuxImages(node.Name)
 		} else {
-			succeededCount++
-			for _, img := range imgs {
-				if imageMatchesFilter(img, imageID, imageName) {
-					onLinux = true
-					break
-				}
+			imgs, lErr = p.listRemoteLinuxImages(ctx, node)
+		}
+		if lErr != nil {
+			nodeErr := fmt.Errorf("querying Linux node %q images: %w", node.Name, lErr)
+			if explicitNodes {
+				return nil, false, nodeErr
+			}
+			errs = append(errs, nodeErr)
+			slog.Warn("[Image] Could not query Linux node images", "node", node.Name, "error", lErr)
+			continue
+		}
+		succeededCount++
+		for _, img := range imgs {
+			if imageMatchesFilter(img, imageID, imageName) {
+				matchedLinux = append(matchedLinux, node)
+				break
 			}
 		}
 	}
 	if target.IncludeWindows {
 		imgs, wErr := p.listWindowsImages(ctx, target.WindowsNodeName)
 		if wErr != nil {
-			winErr = fmt.Errorf("querying Windows worker images: %w", wErr)
+			winErr := fmt.Errorf("querying Windows worker images: %w", wErr)
 			if explicitNodes {
-				return false, false, winErr
+				return nil, false, winErr
 			}
+			errs = append(errs, winErr)
 			slog.Warn("[Image] Could not query Windows worker images", "error", wErr)
 		} else {
 			succeededCount++
@@ -1097,10 +1480,10 @@ func (p *linuxImageProvider) locateImageOnNodes(ctx context.Context, target *nod
 			}
 		}
 	}
-	if succeededCount == 0 && (linuxErr != nil || winErr != nil) {
-		return false, false, errors.Join(linuxErr, winErr)
+	if succeededCount == 0 && len(errs) > 0 {
+		return nil, false, errors.Join(errs...)
 	}
-	return onLinux, onWindows, nil
+	return matchedLinux, onWindows, nil
 }
 
 func imageMatchesFilter(img ContainerImage, imageID, imageName string) bool {

@@ -19,6 +19,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/k2s-project/k2s/internal/definitions"
 	kjson "github.com/k2s-project/k2s/internal/json"
@@ -87,6 +88,13 @@ func setupTestProvider(t *testing.T, linuxOnly bool, runner *mockCmdRunner) (*li
 		workerPath := filepath.Join(configDir, windowsWorkerStateFileName)
 		if err := os.WriteFile(workerPath, []byte(`{"name":"k2s-win-worker","ip":"172.19.1.101"}`), 0600); err != nil {
 			t.Fatalf("writing windows-worker.json: %v", err)
+		}
+		khPath := filepath.Join(configDir, filepath.FromSlash(windowsWorkerKnownHostsRel))
+		if err := os.MkdirAll(filepath.Dir(khPath), 0700); err != nil {
+			t.Fatalf("creating ssh dir: %v", err)
+		}
+		if err := os.WriteFile(khPath, []byte("172.19.1.101 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey\n"), 0600); err != nil {
+			t.Fatalf("writing windows-worker.known_hosts: %v", err)
 		}
 	}
 
@@ -754,7 +762,12 @@ func TestLinuxImageProvider_ResetWinStorage(t *testing.T) {
 		var psScript string
 		runner := &mockCmdRunner{
 			fn: func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error {
-				if name == "ssh" {
+				switch name {
+				case "virsh":
+					if len(args) >= 1 && args[0] == "domstate" {
+						_, _ = io.WriteString(stdout, "running\n")
+					}
+				case "ssh":
 					psScript = extractDecodedPSScript(t, args)
 				}
 				return nil
@@ -1265,7 +1278,12 @@ func TestLinuxImageProvider_ReviewFixes(t *testing.T) {
 		var psScript string
 		runner := &mockCmdRunner{
 			fn: func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error {
-				if name == "ssh" {
+				switch name {
+				case "virsh":
+					if len(args) >= 1 && args[0] == "domstate" {
+						_, _ = io.WriteString(stdout, "running\n")
+					}
+				case "ssh":
 					psScript = extractDecodedPSScript(t, args)
 				}
 				return nil
@@ -1274,7 +1292,7 @@ func TestLinuxImageProvider_ReviewFixes(t *testing.T) {
 		p, _, _ := setupTestProvider(t, false, runner)
 		p.clusterActiveFn = func(ctx context.Context) bool { return false }
 
-		if err := p.ResetWinStorage(context.Background(), ImageResetWinStorageConfig{}); err != nil {
+		if err := p.ResetWinStorage(context.Background(), ImageResetWinStorageConfig{Force: true}); err != nil {
 			t.Fatalf("ResetWinStorage failed: %v", err)
 		}
 		if !strings.Contains(psScript, `$dockerDir = 'C:\docker'`) {
@@ -1320,6 +1338,526 @@ func TestLinuxImageProvider_ReviewFixes(t *testing.T) {
 		}
 		if !strings.Contains(strings.Join(psScripts, "\n"), "Install-WinDocker -Proxy '"+winDefaultProxy+"'") {
 			t.Errorf("expected default proxy %q in Install-WinDocker call", winDefaultProxy)
+		}
+	})
+}
+
+type stdinMockCmdRunner struct {
+	calls     []recordedCmd
+	stdinData []string
+	fn        func(ctx context.Context, name string, args []string, stdin string, stdout, stderr io.Writer) error
+}
+
+func (m *stdinMockCmdRunner) Run(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error {
+	return m.RunWithStdin(ctx, name, args, nil, stdout, stderr)
+}
+
+func (m *stdinMockCmdRunner) RunWithStdin(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	argsCopy := append([]string(nil), args...)
+	m.calls = append(m.calls, recordedCmd{name: name, args: argsCopy})
+	var inStr string
+	if stdin != nil {
+		raw, _ := io.ReadAll(stdin)
+		inStr = string(raw)
+	}
+	m.stdinData = append(m.stdinData, inStr)
+	if m.fn != nil {
+		return m.fn(ctx, name, args, inStr, stdout, stderr)
+	}
+	return nil
+}
+
+const testKubectlNodesMultiLinuxJSON = `{
+	"items": [
+		{
+			"metadata": {
+				"name": "debian-host",
+				"labels": {"node-role.kubernetes.io/control-plane": ""}
+			},
+			"status": {
+				"addresses": [{"type": "InternalIP", "address": "10.0.0.10"}],
+				"nodeInfo": {"operatingSystem": "linux"}
+			}
+		},
+		{
+			"metadata": {
+				"name": "debian-worker-01",
+				"labels": {"kubernetes.io/os": "linux"}
+			},
+			"status": {
+				"addresses": [{"type": "InternalIP", "address": "10.0.0.20"}],
+				"nodeInfo": {"operatingSystem": "linux"}
+			}
+		}
+	]
+}`
+
+func TestLinuxImageProvider_PR3473Fixes(t *testing.T) {
+	t.Run("r4715852949: cleanWindowsImages excludes protected image IDs and all their tag aliases", func(t *testing.T) {
+		winCrictlJSON := `{
+			"images": [
+				{
+					"id": "sha256:0000111122223333",
+					"repoTags": ["shsk2s.azurecr.io/pause-win:3.9", "myrepo/custom-pause-alias:v1"],
+					"size": "50"
+				},
+				{
+					"id": "sha256:4444555566667777",
+					"repoTags": ["registry.k8s.io/coredns/coredns:v1.11.1", "myrepo/coredns-alias:latest"],
+					"size": "80"
+				},
+				{
+					"id": "sha256:abcdef1234567890",
+					"repoTags": ["myrepo/user-app:v1"],
+					"size": "100"
+				}
+			]
+		}`
+		var rmiScript string
+		runner := &mockCmdRunner{
+			fn: func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error {
+				if name == "ssh" {
+					script := extractDecodedPSScript(t, args)
+					if strings.Contains(script, "images -o json") {
+						_, _ = io.WriteString(stdout, winCrictlJSON)
+					} else {
+						rmiScript = script
+					}
+				}
+				return nil
+			},
+		}
+		p, _, _ := setupTestProvider(t, false, runner)
+		if err := p.cleanWindowsImages(context.Background(), ImageCleanConfig{}); err != nil {
+			t.Fatalf("cleanWindowsImages failed: %v", err)
+		}
+		if !strings.Contains(rmiScript, "rmi 'abcdef123456'") {
+			t.Errorf("expected user image to be removed, got:\n%s", rmiScript)
+		}
+		if strings.Contains(rmiScript, "000011112222") {
+			t.Errorf("expected pause-win image ID (with user alias) to be protected, got:\n%s", rmiScript)
+		}
+		if strings.Contains(rmiScript, "444455556666") {
+			t.Errorf("expected k8s baseline image ID (with user alias) to be protected, got:\n%s", rmiScript)
+		}
+	})
+
+	t.Run("r4715852993: addWindowsRegistry keeps password and authB64 out of EncodedCommand and passes password via stdin", func(t *testing.T) {
+		var psScript string
+		var gotStdin string
+		runner := &stdinMockCmdRunner{
+			fn: func(ctx context.Context, name string, args []string, stdin string, stdout, stderr io.Writer) error {
+				if name == "ssh" {
+					psScript = extractDecodedPSScript(t, args)
+					gotStdin = stdin
+				}
+				return nil
+			},
+		}
+		p, _, _ := setupTestProvider(t, false, nil)
+		p.winWorker.runner = runner
+		p.localRunner = runner
+
+		secretPass := "SuperSecret!Pass#99"
+		authB64 := base64.StdEncoding.EncodeToString([]byte("alice:" + secretPass))
+
+		err := p.addWindowsRegistry(context.Background(), ImageRegistryAddConfig{
+			RegistryName: "my.reg:5000",
+			Username:     "alice",
+			Password:     secretPass,
+			SkipVerify:   true,
+		})
+		if err != nil {
+			t.Fatalf("addWindowsRegistry failed: %v", err)
+		}
+		if strings.Contains(psScript, secretPass) {
+			t.Fatalf("password must NEVER appear in PowerShell -EncodedCommand script")
+		}
+		if strings.Contains(psScript, authB64) {
+			t.Fatalf("base64(user:pass) must NEVER appear in PowerShell -EncodedCommand script")
+		}
+		if gotStdin != secretPass+"\n" {
+			t.Fatalf("expected password piped via stdin, got %q", gotStdin)
+		}
+		for _, want := range []string{
+			"[Console]::In.ReadLine()",
+			"--password-stdin",
+			"if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+			"[System.Text.Encoding]::UTF8.GetBytes($regUser + ':' + $regPassword)",
+			"[Convert]::ToBase64String($authBytes)",
+		} {
+			if !strings.Contains(psScript, want) {
+				t.Errorf("expected PowerShell script to contain %q, got:\n%s", want, psScript)
+			}
+		}
+	})
+
+	t.Run("r4715853180: buildWindowsImage extracts ImageName from Dockerfile when --image-name is omitted", func(t *testing.T) {
+		var psScripts []string
+		runner := &mockCmdRunner{
+			fn: func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error {
+				if name == "ssh" {
+					psScripts = append(psScripts, extractDecodedPSScript(t, args))
+				}
+				return nil
+			},
+		}
+		p, _, _ := setupTestProvider(t, false, runner)
+
+		// Case 1: Dockerfile contains # ImageName: metadata
+		ctxDir := t.TempDir()
+		dfContent := "# ImageName: k2s.registry.local/from-dockerfile\nFROM mcr.microsoft.com/windows/nanoserver:ltsc2022\n"
+		if err := os.WriteFile(filepath.Join(ctxDir, "Dockerfile"), []byte(dfContent), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Build(ImageBuildConfig{InputFolder: ctxDir, ImageTag: "v2", Windows: true}); err != nil {
+			t.Fatalf("Build with Dockerfile ImageName failed: %v", err)
+		}
+		if !strings.Contains(strings.Join(psScripts, "\n"), "$imageName = 'k2s.registry.local/from-dockerfile:v2'") {
+			t.Fatalf("expected imageName from Dockerfile + tag, got:\n%s", strings.Join(psScripts, "\n"))
+		}
+
+		// Case 2: Both cfg.ImageName and Dockerfile # ImageName: are missing -> error even if ImageTag is set
+		ctxDirNoName := t.TempDir()
+		if err := os.WriteFile(filepath.Join(ctxDirNoName, "Dockerfile"), []byte("FROM mcr.microsoft.com/windows/nanoserver:ltsc2022\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		err := p.Build(ImageBuildConfig{InputFolder: ctxDirNoName, ImageTag: "local", Windows: true})
+		if err == nil || !strings.Contains(err.Error(), "image name must be specified") {
+			t.Fatalf("expected error when both ImageName and Dockerfile metadata are missing, got %v", err)
+		}
+	})
+
+	t.Run("r4715853032: resetWindowsStorage honors Force and confirms before execution", func(t *testing.T) {
+		// Cancel on 'n'
+		runner := &mockCmdRunner{}
+		p, _, _ := setupTestProvider(t, false, runner)
+		p.clusterActiveFn = func(ctx context.Context) bool { return false }
+		p.stdinReader = strings.NewReader("n\n")
+
+		err := p.ResetWinStorage(context.Background(), ImageResetWinStorageConfig{Force: false})
+		if err == nil || err.Error() != "Resetting Windows container storage cancelled." {
+			t.Fatalf("expected cancellation on 'n', got %v", err)
+		}
+		if len(runner.calls) != 0 {
+			t.Fatalf("expected no virsh/ssh calls when cancelled, got %v", runner.calls)
+		}
+
+		// Cancel on EOF (non-interactive)
+		p.stdinReader = strings.NewReader("")
+		err = p.ResetWinStorage(context.Background(), ImageResetWinStorageConfig{Force: false})
+		if err == nil || err.Error() != "Resetting Windows container storage cancelled." {
+			t.Fatalf("expected cancellation on EOF, got %v", err)
+		}
+
+		// Confirm on 'Y'
+		var sshRan bool
+		runnerConfirm := &mockCmdRunner{
+			fn: func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error {
+				if name == "virsh" && len(args) > 0 && args[0] == "domstate" {
+					_, _ = io.WriteString(stdout, "running\n")
+				}
+				if name == "ssh" {
+					sshRan = true
+				}
+				return nil
+			},
+		}
+		p2, _, _ := setupTestProvider(t, false, runnerConfirm)
+		p2.clusterActiveFn = func(ctx context.Context) bool { return false }
+		p2.stdinReader = strings.NewReader("Y\n")
+
+		if err := p2.ResetWinStorage(context.Background(), ImageResetWinStorageConfig{Force: false}); err != nil {
+			t.Fatalf("expected confirmation on 'Y' to succeed, got %v", err)
+		}
+		if !sshRan {
+			t.Fatal("expected SSH reset script to run after 'Y' confirmation")
+		}
+	})
+
+	t.Run("r4715853213+r4715853065+r4715853093: resetWindowsStorage resolves parent, validates layout, and destroys snapshot layers first", func(t *testing.T) {
+		var psScript string
+		runner := &mockCmdRunner{
+			fn: func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error {
+				if name == "virsh" && len(args) > 0 && args[0] == "domstate" {
+					_, _ = io.WriteString(stdout, "running\n")
+				}
+				if name == "ssh" {
+					psScript = extractDecodedPSScript(t, args)
+				}
+				return nil
+			},
+		}
+		p, _, _ := setupTestProvider(t, false, runner)
+		p.clusterActiveFn = func(ctx context.Context) bool { return false }
+
+		if err := p.ResetWinStorage(context.Background(), ImageResetWinStorageConfig{Force: true, ForceZap: false}); err != nil {
+			t.Fatalf("ResetWinStorage failed: %v", err)
+		}
+
+		// r4715853213: resolve parent when root ends in \root
+		if !strings.Contains(psScript, `(Split-Path -Leaf $rootVal) -ieq 'root'`) || !strings.Contains(psScript, `Split-Path -Parent $rootVal`) {
+			t.Errorf("expected containerd root parent resolution in PS script")
+		}
+		// r4715853065: validate layout (drive root rejection + root/state + io.containerd.* check) before deletion
+		for _, want := range []string{
+			"function Test-IsContainerdStorage",
+			`^[A-Za-z]:$`,
+			`Join-Path $ContainerdPath 'root'`,
+			`Join-Path $ContainerdPath 'state'`,
+			`StartsWith('io.containerd.'`,
+			"Aborting cleanup - no ownership changes or deletions were performed",
+		} {
+			if !strings.Contains(psScript, want) {
+				t.Errorf("expected layout validation %q in PS script", want)
+			}
+		}
+		// r4715853093: per-layer snapshotter zap BEFORE generic Remove-StorageDir
+		for _, want := range []string{
+			"function Remove-WindowsSnapshotterLayers",
+			`root\io.containerd.snapshotter.v1.windows\snapshots`,
+			`[long]$_.Name`,
+			`-Descending`,
+			`& $zapExe -folder $_.FullName`,
+		} {
+			if !strings.Contains(psScript, want) {
+				t.Errorf("expected snapshotter layer cleanup %q in PS script", want)
+			}
+		}
+		validateIdx := strings.Index(psScript, "Test-IsContainerdStorage -ContainerdPath $containerdDir")
+		layersIdx := strings.Index(psScript, "Remove-WindowsSnapshotterLayers -ContainerdDir $containerdDir")
+		genericIdx := strings.Index(psScript, "Remove-StorageDir $containerdDir")
+		if validateIdx == -1 || layersIdx == -1 || genericIdx == -1 || !(validateIdx < layersIdx && layersIdx < genericIdx) {
+			t.Fatalf("expected order validate (%d) < Remove-WindowsSnapshotterLayers (%d) < Remove-StorageDir (%d)", validateIdx, layersIdx, genericIdx)
+		}
+	})
+
+	t.Run("r4715853120: resetWindowsStorage starts stopped VM, waits for SSH, and restores power state", func(t *testing.T) {
+		var sequence []string
+		sshProbes := 0
+		domstateCalls := 0
+		runner := &mockCmdRunner{
+			fn: func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error {
+				switch name {
+				case "virsh":
+					sub := args[0]
+					sequence = append(sequence, "virsh:"+sub)
+					if sub == "domstate" {
+						domstateCalls++
+						if domstateCalls == 1 {
+							_, _ = io.WriteString(stdout, "shut off\n")
+						} else {
+							_, _ = io.WriteString(stdout, "shut off\n")
+						}
+					}
+				case "ssh":
+					script := extractDecodedPSScript(t, args)
+					if strings.Contains(script, "echo ok") {
+						sshProbes++
+						sequence = append(sequence, "ssh:probe")
+						if sshProbes == 1 {
+							return errors.New("connection refused")
+						}
+						return nil
+					}
+					if strings.Contains(script, "shutdown.exe") {
+						sequence = append(sequence, "ssh:shutdown")
+						return nil
+					}
+					sequence = append(sequence, "ssh:reset")
+				}
+				return nil
+			},
+		}
+		p, _, _ := setupTestProvider(t, false, runner)
+		p.clusterActiveFn = func(ctx context.Context) bool { return false }
+		p.vmBootTimeout = 2 * time.Second
+		p.vmPollInterval = 1 * time.Millisecond
+		p.vmShutdownTimeout = 2 * time.Second
+
+		if err := p.ResetWinStorage(context.Background(), ImageResetWinStorageConfig{Force: true}); err != nil {
+			t.Fatalf("ResetWinStorage with stopped VM failed: %v", err)
+		}
+
+		wantOrder := []string{"virsh:domstate", "virsh:start", "ssh:probe", "ssh:probe", "ssh:reset", "ssh:shutdown", "virsh:shutdown", "virsh:domstate"}
+		if !reflect.DeepEqual(sequence, wantOrder) {
+			t.Fatalf("VM lifecycle sequence = %v, want %v", sequence, wantOrder)
+		}
+	})
+
+	t.Run("r4715853243: multi-Linux-node dispatch across local and external Debian worker", func(t *testing.T) {
+		homeDir := t.TempDir()
+		khPath := filepath.Join(homeDir, ".ssh", "known_hosts")
+		if err := os.MkdirAll(filepath.Dir(khPath), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(khPath, []byte("10.0.0.20 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		var remoteSSHCommands []string
+		var remoteSSHStdins []string
+		var scpCalls []recordedCmd
+		remoteCrictlJSON := `{"images":[{"id":"sha256:fedcba9876543210","repoTags":["myrepo/worker-app:v1"],"size":"200"},{"id":"sha256:9999000011112222","repoTags":["registry.k8s.io/pause:3.9"],"size":"10"}]}`
+
+		runner := &stdinMockCmdRunner{
+			fn: func(ctx context.Context, name string, args []string, stdin string, stdout, stderr io.Writer) error {
+				switch name {
+				case "kubectl":
+					_, _ = io.WriteString(stdout, testKubectlNodesMultiLinuxJSON)
+				case "ssh":
+					remoteCmd := args[len(args)-1]
+					remoteSSHCommands = append(remoteSSHCommands, remoteCmd)
+					remoteSSHStdins = append(remoteSSHStdins, stdin)
+					switch {
+					case strings.Contains(remoteCmd, "crictl images -o json"):
+						_, _ = io.WriteString(stdout, remoteCrictlJSON)
+					case strings.HasPrefix(remoteCmd, "mktemp -d"):
+						_, _ = io.WriteString(stdout, "/tmp/k2s-test-dir\n")
+					case strings.Contains(remoteCmd, "/etc/containers/registries.conf.d/*.conf"):
+						_, _ = io.WriteString(stdout, "[[registry]]\nlocation = \"remote.reg:5000\"\n")
+					}
+				case "scp":
+					scpCalls = append(scpCalls, recordedCmd{name: name, args: append([]string(nil), args...)})
+				}
+				return nil
+			},
+		}
+
+		p, _, configDir := setupTestProvider(t, true, nil)
+		p.winWorker.runner = runner
+		p.localRunner = runner
+		p.winWorker.getenvFn = func(k string) string {
+			if k == "HOME" {
+				return homeDir
+			}
+			return ""
+		}
+
+		// Write setup.json with external Linux worker SSH username.
+		setupCfg := map[string]any{
+			"SetupType":  "k2s",
+			"LinuxOnly":  true,
+			"Registries": []any{},
+			"nodes": []map[string]any{
+				{"Name": "debian-worker-01", "IpAddress": "10.0.0.20", "Username": "k2sworker", "OS": "linux", "Role": "worker"},
+			},
+		}
+		if err := kjson.ToFile(filepath.Join(configDir, definitions.K2sRuntimeConfigFileName), &setupCfg); err != nil {
+			t.Fatal(err)
+		}
+
+		p.runScriptFn = func(script string, showOutput bool, args ...string) error { return nil }
+		p.linuxImagesFn = func(nodeName string) ([]ContainerImage, error) {
+			return []ContainerImage{{ImageId: "111122223333", Repository: "myrepo/local-app", Tag: "v1", Node: nodeName}}, nil
+		}
+		regDir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(regDir, "local.conf"), []byte("[[registry]]\nlocation = \"local.reg:5000\"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		p.registriesDir = regDir
+
+		// 1. List across both Linux nodes
+		res, err := p.List(ImageListConfig{})
+		if err != nil {
+			t.Fatalf("List() multi-linux failed: %v", err)
+		}
+		if len(res.ContainerImages) != 2 {
+			t.Fatalf("expected 2 images (1 local + 1 remote), got %+v", res.ContainerImages)
+		}
+		if res.ContainerImages[0].Node != "debian-host" || res.ContainerImages[1].Node != "debian-worker-01" {
+			t.Fatalf("unexpected node names: %+v", res.ContainerImages)
+		}
+
+		// 2. Pull targeting remote worker
+		if err := p.Pull(ImagePullConfig{ImageName: "myrepo/worker-app:v1", Nodes: "debian-worker-01"}); err != nil {
+			t.Fatalf("Pull(remote) failed: %v", err)
+		}
+
+		// 3. Import targeting remote worker
+		tarPath := filepath.Join(t.TempDir(), "img.tar")
+		if err := os.WriteFile(tarPath, []byte("tar-data"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Import(ImageImportConfig{TarPath: tarPath, Nodes: "debian-worker-01"}); err != nil {
+			t.Fatalf("Import(remote) failed: %v", err)
+		}
+
+		// 4. Export from remote worker
+		exportOut := filepath.Join(t.TempDir(), "exported.tar")
+		if err := p.Export(ImageExportConfig{ImageName: "myrepo/worker-app:v1", OutputPath: exportOut}); err != nil {
+			t.Fatalf("Export(remote) failed: %v", err)
+		}
+
+		// 5. Tag, Push, Remove, Clean on remote worker
+		if err := p.Tag(ImageTagConfig{ImageName: "myrepo/worker-app:v1", TargetImageName: "myrepo/worker-app:v2"}); err != nil {
+			t.Fatalf("Tag(remote) failed: %v", err)
+		}
+		if err := p.Push(ImagePushConfig{ImageName: "myrepo/worker-app:v1"}); err != nil {
+			t.Fatalf("Push(remote) failed: %v", err)
+		}
+		if err := p.Remove(ImageRemoveConfig{ImageName: "myrepo/worker-app:v1", Force: true}); err != nil {
+			t.Fatalf("Remove(remote) failed: %v", err)
+		}
+		if err := p.Clean(ImageCleanConfig{Nodes: "debian-worker-01"}); err != nil {
+			t.Fatalf("Clean(remote) failed: %v", err)
+		}
+
+		// 6. RegistryAdd (password via stdin!), RegistryList, RegistryRemove
+		if err := p.RegistryAdd(ImageRegistryAddConfig{
+			RegistryName: "remote.reg:5000",
+			Username:     "bob",
+			Password:     "remote-secret",
+			SkipVerify:   true,
+		}); err != nil {
+			t.Fatalf("RegistryAdd(multi-linux) failed: %v", err)
+		}
+		regs, err := p.RegistryList(context.Background(), ImageRegistryListConfig{Nodes: []string{"debian-host", "debian-worker-01"}})
+		if err != nil {
+			t.Fatalf("RegistryList(multi-linux) failed: %v", err)
+		}
+		if !reflect.DeepEqual(regs, []string{"local.reg:5000", "remote.reg:5000"}) {
+			t.Fatalf("RegistryList = %v, want [local.reg:5000 remote.reg:5000]", regs)
+		}
+		if err := p.RegistryRemove(ImageRegistryRemoveConfig{RegistryName: "remote.reg:5000"}); err != nil {
+			t.Fatalf("RegistryRemove(multi-linux) failed: %v", err)
+		}
+
+		// 7. Repair across both Linux nodes
+		if err := p.Repair(ImageRepairConfig{}); err != nil {
+			t.Fatalf("Repair(multi-linux) failed: %v", err)
+		}
+
+		allRemote := strings.Join(remoteSSHCommands, "\n")
+		for _, want := range []string{
+			"sudo crictl images -o json",
+			"sudo crictl pull 'myrepo/worker-app:v1'",
+			"sudo buildah pull 'oci-archive:/tmp/k2s-test-dir/image.tar'",
+			"sudo buildah push 'myrepo/worker-app:v1' 'oci-archive:/tmp/k2s-test-dir/export.tar'",
+			"sudo buildah tag 'myrepo/worker-app:v1' 'myrepo/worker-app:v2'",
+			"sudo buildah push 'myrepo/worker-app:v1'",
+			"sudo crictl rmi 'myrepo/worker-app:v1'",
+			"sudo crictl rmi 'fedcba987654'",
+			"/etc/containers/registries.conf.d/remote.reg%3A5000.conf",
+			"sudo buildah login --tls-verify=false --username 'bob' --password-stdin 'remote.reg:5000'",
+			"sudo systemctl restart crio",
+			"sudo systemctl is-active --quiet crio",
+		} {
+			if !strings.Contains(allRemote, want) {
+				t.Errorf("expected remote Linux SSH commands to contain %q", want)
+			}
+		}
+		if strings.Contains(allRemote, "remote-secret") {
+			t.Error("remote registry password must NOT appear in SSH command line")
+		}
+		if !strings.Contains(strings.Join(remoteSSHStdins, "\n"), "remote-secret\n") {
+			t.Error("expected remote registry password to be piped via stdin")
+		}
+		if strings.Contains(allRemote, "999900001111") {
+			t.Error("Clean on remote Linux node should not remove k8s baseline pause image")
+		}
+		if len(scpCalls) != 2 {
+			t.Fatalf("expected 2 scp calls (1 import + 1 export) for remote Linux worker, got %d", len(scpCalls))
 		}
 	})
 }

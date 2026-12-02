@@ -208,11 +208,8 @@ func (k2s *K2s) getCrictlImagesViaSSH(ctx context.Context) string {
 	}
 
 	knownHostsPath := filepath.Join(configDir, "ssh", "windows-worker.known_hosts")
-	if isReadableFile(knownHostsPath) {
-		args = append(args, "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+knownHostsPath)
-	} else {
-		args = append(args, "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null")
-	}
+	Expect(isReadableFile(knownHostsPath)).To(BeTrue(), "Windows worker SSH known-hosts file %s is missing or unreadable", knownHostsPath)
+	args = append(args, "-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+knownHostsPath)
 
 	args = append(args, "remote@"+workerIP, `C:\k2s\bin\crictl.exe --config C:\k2s\bin\crictl.yaml images -o json`)
 

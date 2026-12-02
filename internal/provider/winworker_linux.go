@@ -43,10 +43,23 @@ type cmdRunner interface {
 	Run(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error
 }
 
+// stdinCmdRunner is an optional extension of cmdRunner for commands that consume stdin.
+type stdinCmdRunner interface {
+	RunWithStdin(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error
+}
+
 type execCmdRunner struct{}
 
 func (r *execCmdRunner) Run(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error {
 	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	return cmd.Run()
+}
+
+func (r *execCmdRunner) RunWithStdin(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Stdin = stdin
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	return cmd.Run()
@@ -75,6 +88,9 @@ type clusterNode struct {
 	Name           string
 	OS             string
 	IsControlPlane bool
+	IsLocal        bool
+	IP             string
+	SSHUser        string
 }
 
 // nodeTarget describes which nodes an image operation should target.
@@ -83,6 +99,8 @@ type nodeTarget struct {
 	IncludeWindows  bool
 	LinuxNodeName   string
 	WindowsNodeName string
+	LinuxNodes      []clusterNode
+	WindowsNodes    []clusterNode
 }
 
 // winWorkerClient handles SSH/SCP communication, PowerShell execution, and node topology
@@ -217,10 +235,32 @@ func isReadableFile(path string) bool {
 	return true
 }
 
+func (c *winWorkerClient) resolveSSHKeyPath() string {
+	if c.installDir != "" {
+		if k2sCfg, err := config.ReadK2sConfig(c.installDir); err == nil {
+			keyPath := k2sCfg.Host().SshConfig().CurrentPrivateKeyPath()
+			if isReadableFile(keyPath) {
+				return keyPath
+			}
+		}
+	}
+	if isReadableFile(rootK2sSSHKeyPath) {
+		return rootK2sSSHKeyPath
+	}
+	if home := c.getenv("HOME"); home != "" {
+		candidate := filepath.Join(home, ".ssh", "k2s", "id_ed25519")
+		if isReadableFile(candidate) {
+			return candidate
+		}
+	}
+	return ""
+}
+
 func (c *winWorkerClient) resolveSSHConfig() sshConfig {
 	cfg := sshConfig{
-		User: defaultWindowsWorkerUser,
-		IP:   defaultWindowsWorkerIP,
+		User:    defaultWindowsWorkerUser,
+		IP:      defaultWindowsWorkerIP,
+		KeyPath: c.resolveSSHKeyPath(),
 	}
 
 	configDir := c.effectiveConfigDir()
@@ -228,34 +268,18 @@ func (c *winWorkerClient) resolveSSHConfig() sshConfig {
 		cfg.IP = strings.TrimSpace(state.IP)
 	}
 
-	if c.installDir != "" {
-		if k2sCfg, err := config.ReadK2sConfig(c.installDir); err == nil {
-			keyPath := k2sCfg.Host().SshConfig().CurrentPrivateKeyPath()
-			if isReadableFile(keyPath) {
-				cfg.KeyPath = keyPath
-			}
-		}
-	}
-	if cfg.KeyPath == "" && isReadableFile(rootK2sSSHKeyPath) {
-		cfg.KeyPath = rootK2sSSHKeyPath
-	}
-	if cfg.KeyPath == "" {
-		if home := c.getenv("HOME"); home != "" {
-			candidate := filepath.Join(home, ".ssh", "k2s", "id_ed25519")
-			if isReadableFile(candidate) {
-				cfg.KeyPath = candidate
-			}
-		}
-	}
-
 	if configDir != "" {
-		khPath := filepath.Join(configDir, filepath.FromSlash(windowsWorkerKnownHostsRel))
-		if isReadableFile(khPath) {
-			cfg.KnownHostsPath = khPath
-		}
+		cfg.KnownHostsPath = filepath.Join(configDir, filepath.FromSlash(windowsWorkerKnownHostsRel))
 	}
 
 	return cfg
+}
+
+func (s sshConfig) validate() error {
+	if s.KnownHostsPath == "" || !isReadableFile(s.KnownHostsPath) {
+		return fmt.Errorf("Windows worker SSH known-hosts file %q is missing or unreadable; refusing unverified SSH connection", s.KnownHostsPath)
+	}
+	return nil
 }
 
 func (s sshConfig) commonArgs() []string {
@@ -268,18 +292,9 @@ func (s sshConfig) commonArgs() []string {
 		"-o", "ConnectTimeout=10",
 		"-o", "ServerAliveInterval=15",
 		"-o", "ServerAliveCountMax=4",
+		"-o", "StrictHostKeyChecking=yes",
+		"-o", "UserKnownHostsFile="+s.KnownHostsPath,
 	)
-	if s.KnownHostsPath != "" {
-		args = append(args,
-			"-o", "StrictHostKeyChecking=yes",
-			"-o", "UserKnownHostsFile="+s.KnownHostsPath,
-		)
-	} else {
-		args = append(args,
-			"-o", "StrictHostKeyChecking=no",
-			"-o", "UserKnownHostsFile=/dev/null",
-		)
-	}
 	return args
 }
 
@@ -340,14 +355,27 @@ func winTempDir(prefix string) string {
 	return fmt.Sprintf(`C:\ProgramData\K2s\tmp\%s-%s`, cleanPrefix, suffix)
 }
 
-// runWindowsPowerShell executes a PowerShell script on the Windows worker VM via SSH
-// using UTF-16LE -EncodedCommand.
-func (c *winWorkerClient) runWindowsPowerShell(ctx context.Context, script string, showOutput bool) (string, error) {
+func (c *winWorkerClient) runCmd(ctx context.Context, name string, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	runner := c.effectiveRunner()
+	if stdin != nil {
+		if sr, ok := runner.(stdinCmdRunner); ok {
+			return sr.RunWithStdin(ctx, name, args, stdin, stdout, stderr)
+		}
+	}
+	return runner.Run(ctx, name, args, stdout, stderr)
+}
+
+// runWindowsPowerShellWithStdin executes a PowerShell script on the Windows worker VM via SSH
+// using UTF-16LE -EncodedCommand, optionally piping stdin to the SSH process.
+func (c *winWorkerClient) runWindowsPowerShellWithStdin(ctx context.Context, script string, stdin io.Reader, showOutput bool) (string, error) {
+	cfg := c.resolveSSHConfig()
+	if err := cfg.validate(); err != nil {
+		return "", err
+	}
+
 	wrapped := "$ErrorActionPreference = 'Stop'\n$ProgressPreference = 'SilentlyContinue'\n" + script
 	b64 := encodePowerShellUTF16LE(wrapped)
 	remoteCmd := "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + b64
-
-	cfg := c.resolveSSHConfig()
 	args := cfg.sshArgs(remoteCmd)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
@@ -358,7 +386,7 @@ func (c *winWorkerClient) runWindowsPowerShell(ctx context.Context, script strin
 		stderrW = io.MultiWriter(&stderrBuf, c.stderr())
 	}
 
-	err := c.effectiveRunner().Run(ctx, "ssh", args, stdoutW, stderrW)
+	err := c.runCmd(ctx, "ssh", args, stdin, stdoutW, stderrW)
 	out := strings.TrimSpace(strings.ReplaceAll(stdoutBuf.String(), "\r", ""))
 	if err != nil {
 		errOut := strings.TrimSpace(strings.ReplaceAll(stderrBuf.String(), "\r", ""))
@@ -373,9 +401,18 @@ func (c *winWorkerClient) runWindowsPowerShell(ctx context.Context, script strin
 	return out, nil
 }
 
+// runWindowsPowerShell executes a PowerShell script on the Windows worker VM via SSH
+// using UTF-16LE -EncodedCommand.
+func (c *winWorkerClient) runWindowsPowerShell(ctx context.Context, script string, showOutput bool) (string, error) {
+	return c.runWindowsPowerShellWithStdin(ctx, script, nil, showOutput)
+}
+
 // scpToWindows copies a local file on the Linux host to a path on the Windows worker VM.
 func (c *winWorkerClient) scpToWindows(ctx context.Context, localPath, remoteWinPath string) error {
 	cfg := c.resolveSSHConfig()
+	if err := cfg.validate(); err != nil {
+		return err
+	}
 	args := cfg.scpToArgs(localPath, remoteWinPath)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
@@ -393,6 +430,9 @@ func (c *winWorkerClient) scpToWindows(ctx context.Context, localPath, remoteWin
 // scpFromWindows copies a file from the Windows worker VM to a local path on the Linux host.
 func (c *winWorkerClient) scpFromWindows(ctx context.Context, remoteWinPath, localPath string) error {
 	cfg := c.resolveSSHConfig()
+	if err := cfg.validate(); err != nil {
+		return err
+	}
 	args := cfg.scpFromArgs(remoteWinPath, localPath)
 
 	var stdoutBuf, stderrBuf bytes.Buffer
@@ -407,6 +447,139 @@ func (c *winWorkerClient) scpFromWindows(ctx context.Context, remoteWinPath, loc
 	return nil
 }
 
+// resolveLinuxNodeSSHConfig resolves SSH connection parameters for an external Linux worker node,
+// failing closed if IP, SSH user, or $HOME/.ssh/known_hosts is missing or unreadable.
+func (c *winWorkerClient) resolveLinuxNodeSSHConfig(node clusterNode) (sshConfig, error) {
+	ip := strings.TrimSpace(node.IP)
+	if ip == "" {
+		return sshConfig{}, fmt.Errorf("Linux worker node %q has no known IP address for SSH", node.Name)
+	}
+	user := strings.TrimSpace(node.SSHUser)
+	if user == "" {
+		return sshConfig{}, fmt.Errorf("Linux worker node %q has no configured SSH user in setup.json", node.Name)
+	}
+	home := strings.TrimSpace(c.getenv("HOME"))
+	if home == "" {
+		return sshConfig{}, fmt.Errorf("Linux worker node %q SSH known-hosts file cannot be located (HOME is unset); refusing unverified SSH connection", node.Name)
+	}
+	khPath := filepath.Join(home, ".ssh", "known_hosts")
+	if !isReadableFile(khPath) {
+		return sshConfig{}, fmt.Errorf("Linux worker node %q SSH known-hosts file %q is missing or unreadable; refusing unverified SSH connection", node.Name, khPath)
+	}
+	return sshConfig{
+		User:           user,
+		IP:             ip,
+		KeyPath:        c.resolveSSHKeyPath(),
+		KnownHostsPath: khPath,
+	}, nil
+}
+
+// runLinuxNodeCmd executes a command on an external Linux worker node via SSH.
+func (c *winWorkerClient) runLinuxNodeCmd(ctx context.Context, node clusterNode, remoteCmd string, stdin io.Reader, showOutput bool) (string, error) {
+	cfg, err := c.resolveLinuxNodeSSHConfig(node)
+	if err != nil {
+		return "", err
+	}
+	args := cfg.sshArgs(remoteCmd)
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	var stdoutW io.Writer = &stdoutBuf
+	var stderrW io.Writer = &stderrBuf
+	if showOutput {
+		stdoutW = io.MultiWriter(&stdoutBuf, c.stdout())
+		stderrW = io.MultiWriter(&stderrBuf, c.stderr())
+	}
+
+	err = c.runCmd(ctx, "ssh", args, stdin, stdoutW, stderrW)
+	out := strings.TrimSpace(stdoutBuf.String())
+	if err != nil {
+		errOut := strings.TrimSpace(stderrBuf.String())
+		if errOut != "" {
+			return out, fmt.Errorf("Linux worker %q SSH command failed: %w: %s", node.Name, err, errOut)
+		}
+		if out != "" {
+			return out, fmt.Errorf("Linux worker %q SSH command failed: %w: %s", node.Name, err, out)
+		}
+		return out, fmt.Errorf("Linux worker %q SSH command failed: %w", node.Name, err)
+	}
+	return out, nil
+}
+
+// scpToLinuxNode copies a local file on the control-plane host to an external Linux worker node.
+func (c *winWorkerClient) scpToLinuxNode(ctx context.Context, node clusterNode, localPath, remotePath string) error {
+	cfg, err := c.resolveLinuxNodeSSHConfig(node)
+	if err != nil {
+		return err
+	}
+	args := append(cfg.commonArgs(), localPath, fmt.Sprintf("%s:%s", cfg.target(), remotePath))
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	err = c.effectiveRunner().Run(ctx, "scp", args, &stdoutBuf, &stderrBuf)
+	if err != nil {
+		errOut := strings.TrimSpace(stderrBuf.String())
+		if errOut != "" {
+			return fmt.Errorf("scp to Linux worker %q failed: %w: %s", node.Name, err, errOut)
+		}
+		return fmt.Errorf("scp to Linux worker %q failed: %w", node.Name, err)
+	}
+	return nil
+}
+
+// scpFromLinuxNode copies a file from an external Linux worker node to a local path.
+func (c *winWorkerClient) scpFromLinuxNode(ctx context.Context, node clusterNode, remotePath, localPath string) error {
+	cfg, err := c.resolveLinuxNodeSSHConfig(node)
+	if err != nil {
+		return err
+	}
+	args := append(cfg.commonArgs(), fmt.Sprintf("%s:%s", cfg.target(), remotePath), localPath)
+
+	var stdoutBuf, stderrBuf bytes.Buffer
+	err = c.effectiveRunner().Run(ctx, "scp", args, &stdoutBuf, &stderrBuf)
+	if err != nil {
+		errOut := strings.TrimSpace(stderrBuf.String())
+		if errOut != "" {
+			return fmt.Errorf("scp from Linux worker %q failed: %w: %s", node.Name, err, errOut)
+		}
+		return fmt.Errorf("scp from Linux worker %q failed: %w", node.Name, err)
+	}
+	return nil
+}
+
+type setupNodeEntry struct {
+	Name      string `json:"Name"`
+	IpAddress string `json:"IpAddress"`
+	Username  string `json:"Username"`
+	OS        string `json:"OS"`
+	Role      string `json:"Role"`
+}
+
+func readSetupNodes(configDir string) map[string]setupNodeEntry {
+	result := make(map[string]setupNodeEntry)
+	if configDir == "" {
+		configDir = host.K2sConfigDir()
+	}
+	if configDir == "" {
+		return result
+	}
+	setupPath := filepath.Join(configDir, definitions.K2sRuntimeConfigFileName)
+	data, err := os.ReadFile(setupPath)
+	if err != nil {
+		return result
+	}
+	var parsed struct {
+		Nodes []setupNodeEntry `json:"nodes"`
+	}
+	if err := json.Unmarshal(data, &parsed); err != nil {
+		return result
+	}
+	for _, n := range parsed.Nodes {
+		if key := strings.ToLower(strings.TrimSpace(n.Name)); key != "" {
+			result[key] = n
+		}
+	}
+	return result
+}
+
 type kubectlNodeList struct {
 	Items []struct {
 		Metadata struct {
@@ -414,6 +587,10 @@ type kubectlNodeList struct {
 			Labels map[string]string `json:"labels"`
 		} `json:"metadata"`
 		Status struct {
+			Addresses []struct {
+				Type    string `json:"type"`
+				Address string `json:"address"`
+			} `json:"addresses"`
 			NodeInfo struct {
 				OperatingSystem string `json:"operatingSystem"`
 			} `json:"nodeInfo"`
@@ -450,7 +627,14 @@ func (c *winWorkerClient) discoverClusterNodes(ctx context.Context) ([]clusterNo
 		return nil, fmt.Errorf("parsing kubectl nodes output: %w", err)
 	}
 
+	localHostname := ""
+	if h, hErr := c.hostname(); hErr == nil {
+		localHostname = strings.TrimSpace(h)
+	}
+	setupNodes := readSetupNodes(c.effectiveConfigDir())
+
 	nodes := make([]clusterNode, 0, len(list.Items))
+	hasLocalLinux := false
 	for _, item := range list.Items {
 		nodeOS := strings.ToLower(strings.TrimSpace(item.Status.NodeInfo.OperatingSystem))
 		if nodeOS == "" {
@@ -460,12 +644,54 @@ func (c *winWorkerClient) discoverClusterNodes(ctx context.Context) ([]clusterNo
 		if !isCP {
 			_, isCP = item.Metadata.Labels["node-role.kubernetes.io/master"]
 		}
+
+		ip := ""
+		for _, addr := range item.Status.Addresses {
+			if addr.Type == "InternalIP" && strings.TrimSpace(addr.Address) != "" {
+				ip = strings.TrimSpace(addr.Address)
+				break
+			}
+		}
+
+		isLocal := false
+		if nodeOS == "linux" {
+			if localHostname != "" {
+				isLocal = strings.EqualFold(item.Metadata.Name, localHostname)
+			} else {
+				isLocal = isCP
+			}
+		}
+		if isLocal {
+			hasLocalLinux = true
+		}
+
+		sshUser := ""
+		if sn, ok := setupNodes[strings.ToLower(strings.TrimSpace(item.Metadata.Name))]; ok {
+			sshUser = strings.TrimSpace(sn.Username)
+			if ip == "" {
+				ip = strings.TrimSpace(sn.IpAddress)
+			}
+		}
+
 		nodes = append(nodes, clusterNode{
 			Name:           item.Metadata.Name,
 			OS:             nodeOS,
 			IsControlPlane: isCP,
+			IsLocal:        isLocal,
+			IP:             ip,
+			SSHUser:        sshUser,
 		})
 	}
+
+	if !hasLocalLinux {
+		for i := range nodes {
+			if nodes[i].OS == "linux" && nodes[i].IsControlPlane {
+				nodes[i].IsLocal = true
+				break
+			}
+		}
+	}
+
 	return nodes, nil
 }
 
@@ -479,7 +705,7 @@ func (c *winWorkerClient) discoverNodes(ctx context.Context) (linuxNodeName stri
 		for _, n := range nodes {
 			switch n.OS {
 			case "linux":
-				if linuxNodeName == "" || n.IsControlPlane {
+				if linuxNodeName == "" || n.IsControlPlane || n.IsLocal {
 					linuxNodeName = n.Name
 				}
 			case "windows":
@@ -512,16 +738,74 @@ func (c *winWorkerClient) discoverNodes(ctx context.Context) (linuxNodeName stri
 	return linuxNodeName, windowsNodeName, nil
 }
 
-// resolveNodeTarget resolves --node/--nodes and --windows flags into concrete node targets.
+// resolveNodeTarget resolves --node/--nodes and --windows flags into concrete node targets,
+// retaining all discovered Linux (control-plane + external workers) and Windows nodes.
 func (c *winWorkerClient) resolveNodeTarget(ctx context.Context, requestedNodes []string, windowsFlag bool, defaultAll bool) (*nodeTarget, error) {
 	linuxOnly := c.isLinuxOnly()
-	linuxName, winName, err := c.discoverNodes(ctx)
-	if err != nil {
-		return nil, err
+
+	var allLinux []clusterNode
+	var allWindows []clusterNode
+
+	discovered, kErr := c.discoverClusterNodes(ctx)
+	if kErr != nil {
+		slog.Debug("[WinWorker] kubectl node discovery failed, using fallbacks", "error", kErr)
+	} else {
+		for _, n := range discovered {
+			switch n.OS {
+			case "linux":
+				allLinux = append(allLinux, n)
+			case "windows":
+				if !linuxOnly {
+					allWindows = append(allWindows, n)
+				}
+			}
+		}
+	}
+
+	if len(allLinux) == 0 {
+		linuxName := "linux"
+		if h, hErr := c.hostname(); hErr == nil && strings.TrimSpace(h) != "" {
+			linuxName = strings.ToLower(strings.TrimSpace(h))
+		}
+		allLinux = []clusterNode{{
+			Name:           linuxName,
+			OS:             "linux",
+			IsControlPlane: true,
+			IsLocal:        true,
+		}}
+	}
+
+	if !linuxOnly && len(allWindows) == 0 {
+		winName := "windows"
+		if out, sshErr := c.runWindowsPowerShell(ctx, "$env:COMPUTERNAME.ToLower()", false); sshErr == nil && out != "" {
+			winName = strings.ToLower(strings.TrimSpace(out))
+		} else if sshErr != nil {
+			slog.Debug("[WinWorker] Windows node name SSH fallback failed", "error", sshErr)
+		}
+		allWindows = []clusterNode{{
+			Name: winName,
+			OS:   "windows",
+		}}
+	}
+
+	localLinux := allLinux[0]
+	for _, n := range allLinux {
+		if n.IsLocal {
+			localLinux = n
+			break
+		}
+		if n.IsControlPlane {
+			localLinux = n
+		}
+	}
+
+	winName := ""
+	if len(allWindows) > 0 {
+		winName = allWindows[0].Name
 	}
 
 	target := &nodeTarget{
-		LinuxNodeName:   linuxName,
+		LinuxNodeName:   localLinux.Name,
 		WindowsNodeName: winName,
 	}
 
@@ -533,27 +817,86 @@ func (c *winWorkerClient) resolveNodeTarget(ctx context.Context, requestedNodes 
 	}
 
 	if len(nonEmptyRequested) > 0 {
+		seenLinux := make(map[string]bool)
+		seenWindows := make(map[string]bool)
+		addLinux := func(n clusterNode) {
+			key := strings.ToLower(n.Name)
+			if !seenLinux[key] {
+				seenLinux[key] = true
+				target.LinuxNodes = append(target.LinuxNodes, n)
+			}
+		}
+		addWindows := func(n clusterNode) {
+			key := strings.ToLower(n.Name)
+			if !seenWindows[key] {
+				seenWindows[key] = true
+				target.WindowsNodes = append(target.WindowsNodes, n)
+			}
+		}
+
 		for _, req := range nonEmptyRequested {
 			lower := strings.ToLower(req)
-			isLinuxMatch := lower == strings.ToLower(linuxName) || lower == "linux" || lower == "kubemaster"
-			isWinAlias := lower == "windows" || lower == "k2s-win-worker"
-			isWinMatch := !linuxOnly && ((winName != "" && lower == strings.ToLower(winName)) || isWinAlias)
+			matched := false
 
-			if linuxOnly && isWinAlias {
-				return nil, fmt.Errorf("Windows node %q is not available in a Linux-only installation", req)
-			}
-			if !isLinuxMatch && !isWinMatch {
-				if linuxOnly {
-					return nil, fmt.Errorf("unknown node %q; available node: %s", req, linuxName)
+			for _, n := range allLinux {
+				if strings.EqualFold(n.Name, req) {
+					addLinux(n)
+					matched = true
+					break
 				}
-				return nil, fmt.Errorf("unknown node %q; available nodes: %s, %s", req, linuxName, winName)
 			}
-			if isLinuxMatch {
-				target.IncludeLinux = true
+			if !matched {
+				for _, n := range allWindows {
+					if strings.EqualFold(n.Name, req) {
+						addWindows(n)
+						matched = true
+						break
+					}
+				}
 			}
-			if isWinMatch {
-				target.IncludeWindows = true
+			if !matched {
+				if lower == "linux" || lower == "kubemaster" {
+					addLinux(localLinux)
+					matched = true
+				} else if lower == "windows" || lower == "k2s-win-worker" {
+					if linuxOnly {
+						return nil, fmt.Errorf("Windows node %q is not available in a Linux-only installation", req)
+					}
+					if len(allWindows) > 0 {
+						addWindows(allWindows[0])
+						matched = true
+					}
+				}
 			}
+
+			if !matched {
+				avail := make([]string, 0, len(allLinux)+len(allWindows))
+				for _, n := range allLinux {
+					avail = append(avail, n.Name)
+				}
+				for _, n := range allWindows {
+					avail = append(avail, n.Name)
+				}
+				if len(avail) == 1 {
+					return nil, fmt.Errorf("unknown node %q; available node: %s", req, avail[0])
+				}
+				return nil, fmt.Errorf("unknown node %q; available nodes: %s", req, strings.Join(avail, ", "))
+			}
+		}
+
+		target.IncludeLinux = len(target.LinuxNodes) > 0
+		target.IncludeWindows = len(target.WindowsNodes) > 0
+		if len(target.LinuxNodes) > 0 {
+			target.LinuxNodeName = target.LinuxNodes[0].Name
+			for _, n := range target.LinuxNodes {
+				if n.IsLocal {
+					target.LinuxNodeName = n.Name
+					break
+				}
+			}
+		}
+		if len(target.WindowsNodes) > 0 {
+			target.WindowsNodeName = target.WindowsNodes[0].Name
 		}
 
 		if windowsFlag {
@@ -564,6 +907,7 @@ func (c *winWorkerClient) resolveNodeTarget(ctx context.Context, requestedNodes 
 				return nil, fmt.Errorf("cannot combine --windows with Linux-only node selection (%s)", strings.Join(nonEmptyRequested, ", "))
 			}
 			target.IncludeLinux = false
+			target.LinuxNodes = nil
 			target.IncludeWindows = true
 		}
 
@@ -576,12 +920,20 @@ func (c *winWorkerClient) resolveNodeTarget(ctx context.Context, requestedNodes 
 		}
 		target.IncludeLinux = false
 		target.IncludeWindows = true
+		target.WindowsNodes = append([]clusterNode(nil), allWindows...)
 		return target, nil
 	}
 
-	target.IncludeLinux = true
 	if defaultAll {
-		target.IncludeWindows = !linuxOnly
+		target.LinuxNodes = append([]clusterNode(nil), allLinux...)
+		target.IncludeLinux = len(target.LinuxNodes) > 0
+		if !linuxOnly {
+			target.WindowsNodes = append([]clusterNode(nil), allWindows...)
+			target.IncludeWindows = len(target.WindowsNodes) > 0
+		}
+	} else {
+		target.LinuxNodes = []clusterNode{localLinux}
+		target.IncludeLinux = true
 	}
 	return target, nil
 }

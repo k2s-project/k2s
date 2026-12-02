@@ -19,7 +19,7 @@ Command handlers in `cmd/k2s/cmd/` call provider interfaces exclusively, elimina
 | `ImageProvider` | List, Pull, Remove, Build, Import, Export, Tag, Push, Clean, Repair, RegistryAdd, RegistryRemove | Container image and registry operations |
 | `NodeProvider` | Add, Remove, Rename, Start, Stop | Worker node management |
 | `SystemProvider` | Dump, Upgrade, Package, Reset, ResetNetwork, Compact, Backup, Restore, CertificateRenew, CertificateAutoRotation, Check | System-level operations and read-only health checks |
-| `AddonProvider` | Enable, Disable, List, Status, Export, Import, RunCommand | Addon lifecycle |
+| `AddonProvider` | Enable, Disable, List, Status, Export, Import, Backup, ValidateRestore, Restore, RunCommand | Addon lifecycle and addon data backup/restore |
 
 ## File Layout
 

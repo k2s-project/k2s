@@ -190,6 +190,25 @@ var _ = Describe("webhook manifests", func() {
 			Verbs:         []string{"get", "update"},
 		}}))
 	})
+
+	It("grant on Services only the verbs that the webhook calls", func() {
+		var account corev1.ServiceAccount
+		var role rbacv1.ClusterRole
+		var binding rbacv1.ClusterRoleBinding
+		loadManifest("rbac.yaml", &account, &role, &binding)
+
+		var serviceRules []rbacv1.PolicyRule
+		for _, rule := range role.Rules {
+			if slices.Contains(rule.Resources, "services") {
+				serviceRules = append(serviceRules, rule)
+			}
+		}
+		Expect(serviceRules).To(Equal([]rbacv1.PolicyRule{{
+			APIGroups: []string{""},
+			Resources: []string{"services"},
+			Verbs:     []string{"list", "delete", "create"},
+		}}))
+	})
 })
 
 // loadManifest decodes the documents of a webhook manifest into the given

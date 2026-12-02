@@ -94,8 +94,8 @@ function Protect-HttpProxySensitiveText {
     }
 
     $sanitized = $Text
-    $sanitized = $sanitized -replace '([a-zA-Z][a-zA-Z0-9+\-.]*://)[^\s/?#"''`,;\r\n]+@', '$1[REDACTED]@'
-    $sanitized = $sanitized -replace '(?<![^\s=:"'',;])[^\s/?#:"''`,;\r\n]+:[^\s/?#"''`,;\r\n]*@', '[REDACTED]@'
+    $sanitized = $sanitized -replace '([a-zA-Z][a-zA-Z0-9+\-.]*://)[^\s/?#"''`\r\n]+@', '$1[REDACTED]@'
+    $sanitized = $sanitized -replace '(?<![^\s=:"'',;])[^\s/?#:"''`\r\n]+:[^\s/?#"''`\r\n]*@', '[REDACTED]@'
     $sanitized = $sanitized -replace '(?i)((?:proxy[-_]?)?(?:password|passwd|pwd|secret|token|apikey|api_key)["'']?\s*[=:]\s*)(?:"[^"\r\n]*"|''[^''\r\n]*''|[^\s,;''"`\r\n]+)', '$1[REDACTED]'
     $sanitized = $sanitized -replace '(?i)((?:Proxy-)?Authorization\s*:\s*)([^\r\n]+)', '$1[REDACTED]'
     return $sanitized
@@ -460,7 +460,7 @@ function Wait-HttpProxyReadiness {
         [ValidateRange(1, 65535)]
         [int]$Port = 8181,
         [Parameter(Mandatory = $false)]
-        [ValidateRange(1, 300)]
+        [ValidateRange(1, 1800)]
         [int]$TimeoutSeconds = 20,
         [Parameter(Mandatory = $false)]
         [ValidateRange(0, 60)]
@@ -1034,8 +1034,9 @@ function Get-HttpProxyFailureDiagnostics {
 .PARAMETER MaxAttempts
     Maximum number of start/recovery attempts. Default: 3.
 .PARAMETER ReadinessTimeoutSeconds
-    Per-attempt readiness polling timeout in seconds. Default: 150 (accounts for Start-System.ps1
-    Test-DefaultSwitch observation up to 120s before httpproxy binds TCP port 8181).
+    Per-attempt readiness polling timeout in seconds. Default: 780 (accounts for Start-System.ps1
+    Test-DefaultSwitch up to 120s plus post-reboot API-server recovery waits up to ~640s before
+    httpproxy binds TCP port 8181).
 .PARAMETER PollIntervalSeconds
     Interval in seconds between readiness checks. Default: 1.
 .PARAMETER RequiredConsecutiveSuccesses
@@ -1045,7 +1046,7 @@ function Get-HttpProxyFailureDiagnostics {
 .PARAMETER ServiceControlTimeoutSeconds
     Timeout in seconds to wait for NSSM/SCM to stop the service during recovery. Default: 15.
 .PARAMETER MaxOverallDurationSeconds
-    Hard overall time budget in seconds enforced across all attempts and recovery steps. Default: 300.
+    Hard overall time budget in seconds enforced across all attempts and recovery steps. Default: 900.
 #>
 function Start-WinHttpProxy {
     param (
@@ -1055,8 +1056,8 @@ function Start-WinHttpProxy {
         [ValidateRange(1, 20)]
         [int]$MaxAttempts = 3,
         [Parameter(Mandatory = $false)]
-        [ValidateRange(1, 300)]
-        [int]$ReadinessTimeoutSeconds = 150,
+        [ValidateRange(1, 1800)]
+        [int]$ReadinessTimeoutSeconds = 780,
         [Parameter(Mandatory = $false)]
         [ValidateRange(0, 60)]
         [int]$PollIntervalSeconds = 1,
@@ -1071,7 +1072,7 @@ function Start-WinHttpProxy {
         [int]$ServiceControlTimeoutSeconds = 15,
         [Parameter(Mandatory = $false)]
         [ValidateRange(1, 3600)]
-        [int]$MaxOverallDurationSeconds = 300
+        [int]$MaxOverallDurationSeconds = 900
     )
 
     $port = if ($httpProxyPort) { [int]$httpProxyPort } else { 8181 }

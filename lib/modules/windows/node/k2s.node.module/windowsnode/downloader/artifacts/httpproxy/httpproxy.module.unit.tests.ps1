@@ -190,6 +190,14 @@ Describe 'Protect-HttpProxySensitiveText' -Tag 'unit', 'ci', 'httpproxy' {
         $result | Should -Not -Match 'svc|p@ss!'
     }
 
+    It 'redacts URL userinfo containing semicolons and commas' {
+        $semi = Protect-HttpProxySensitiveText -Text 'http://alice:p;ss@proxy.example:3128'
+        $comma = Protect-HttpProxySensitiveText -Text 'https://alice:p,ss@proxy.example:3128'
+
+        $semi | Should -Be 'http://[REDACTED]@proxy.example:3128'
+        $comma | Should -Be 'https://[REDACTED]@proxy.example:3128'
+    }
+
     It 'redacts credential key/value pairs and authorization headers' {
         $inputText = "proxy_password=TopSecret1`nProxy-Authorization: Basic dXNlcjpwYXNz"
         $result = Protect-HttpProxySensitiveText -Text $inputText
@@ -619,7 +627,7 @@ Describe 'Start-WinHttpProxy' -Tag 'unit', 'ci', 'httpproxy' {
 
         $thrown = $null
         try {
-            Start-WinHttpProxy -OnlyProxy -MaxAttempts 1 -ReadinessTimeoutSeconds 1 -PollIntervalSeconds 0
+            Start-WinHttpProxy -OnlyProxy -MaxAttempts 1 -ReadinessTimeoutSeconds 1 -PollIntervalSeconds 1
         }
         catch {
             $thrown = $_

@@ -1205,6 +1205,280 @@ var _ = Describe("Service reconciliation", func() {
 			Expect(f.deleted()).To(BeEmpty())
 		})
 	})
+
+	Describe("readiness gate", func() {
+		It("processes no pass before the kube-apiserver reaches the admission server", func() {
+			f := newClusterFixture()
+			rec := f.closeGate()
+			f.windowsScenario()
+			f.clientset.ClearActions()
+
+			rec.start()
+
+			Consistently(f.clientset.Actions).WithTimeout(300 * time.Millisecond).Should(BeEmpty())
+			Expect(rec.queue.Len()).To(Equal(1))
+
+			rec.admissionReached()
+
+			Eventually(f.created).WithTimeout(5 * time.Second).Should(HaveLen(1))
+			Expect(f.deleted()).To(HaveLen(1))
+		})
+
+		It("probes with dry-run creates until the kube-apiserver reaches the admission server, then sweeps", func() {
+			f := newClusterFixture()
+			rec := f.closeGate()
+			rec.probe = readinessProbe{interval: time.Millisecond, fastAttempts: 100, maxInterval: time.Millisecond, timeout: 5 * time.Second}
+			f.windowsScenario()
+			Expect(f.drainQueue()).To(HaveLen(1))
+			f.clientset.ClearActions()
+			logs := captureLogs()
+			// The kube-apiserver is unavailable for 10 probes, then admits them
+			// without the webhook until it reaches the admission server.
+			f.failCreates(slices.Repeat([]error{k8serrors.NewServiceUnavailable("unavailable")}, 10)...)
+			probes := 0
+			rec.clientset = &deadlineClientset{Clientset: f.clientset, beforeCreate: func(sent *corev1.Service) {
+				probes++
+				if probes == 12 {
+					Expect(postReview(f.handler.handleMutate, newReview(true, sent.DeepCopy())).Allowed).To(BeTrue())
+				}
+			}}
+
+			rec.startupSweep()
+
+			Expect(probes).To(Equal(12))
+			for _, action := range f.clientset.Actions() {
+				if create, ok := action.(k8stesting.CreateActionImpl); ok {
+					Expect(create.GetNamespace()).To(Equal(readinessProbeNamespace))
+					Expect(create.GetObject()).To(HaveField("Name", readinessProbeName))
+					Expect(create.GetCreateOptions()).To(Equal(
+						metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}, FieldManager: webhookFieldManager}))
+				}
+			}
+			Expect(f.actions("create", "services")).To(Equal(12))
+			Expect(f.created()).To(BeEmpty())
+			Expect(f.services()).NotTo(HaveKey(readinessProbeNamespace + "/" + readinessProbeName))
+			Expect(f.drainQueue()).To(Equal([]reconcileKey{{namespace: "team-a"}}))
+			Expect(logs.record("[Readiness] Waiting for the kube-apiserver to reach the admission server before the startup sweep")).To(
+				HaveKeyWithValue(slog.LevelKey, "INFO"))
+			warning := logs.record("[Readiness] The kube-apiserver has not reached the admission server yet")
+			Expect(warning).To(HaveKeyWithValue(slog.LevelKey, "WARN"))
+			Expect(warning).To(HaveKeyWithValue("probes", BeNumerically("==", 10)))
+			Expect(warning).To(HaveKeyWithValue("error", ContainSubstring("unavailable")))
+			Expect(logs.record("[Readiness] The kube-apiserver reached the admission server, reconciliation may start")).To(
+				HaveKeyWithValue(slog.LevelKey, "INFO"))
+			Expect(logs.record("[Readiness] Admission server reached, starting the startup sweep")).To(
+				HaveKeyWithValue("probes", BeNumerically("==", 12)))
+			Expect(logs.record("[Reconcile] Startup sweep completed")).To(HaveKeyWithValue("namespaces", BeNumerically("==", 1)))
+		})
+
+		It("stops probing without a sweep on shutdown", func() {
+			f := newClusterFixture()
+			rec := f.closeGate()
+			rec.probe = readinessProbe{interval: time.Hour, fastAttempts: 1, maxInterval: time.Hour, timeout: 5 * time.Second}
+			f.windowsScenario()
+			f.drainQueue()
+			f.clientset.ClearActions()
+			logs := captureLogs()
+			probed := make(chan struct{})
+			rec.clientset = &deadlineClientset{Clientset: f.clientset, beforeCreate: func(*corev1.Service) {
+				close(probed)
+			}}
+			done := make(chan struct{})
+			go func() {
+				defer GinkgoRecover()
+				defer close(done)
+				rec.startupSweep()
+			}()
+			Eventually(probed).Should(BeClosed())
+
+			rec.shutdown(time.Second)
+
+			Eventually(done).Should(BeClosed())
+			Expect(rec.reached()).To(BeFalse())
+			Expect(f.actions("create", "services")).To(Equal(1))
+			Expect(f.actions("list", "services")).To(BeZero())
+			Expect(logs.String()).NotTo(ContainSubstring("Startup sweep completed"))
+		})
+
+		It("skips the startup sweep if the kube-apiserver does not reach the admission server within the reconcile window", func() {
+			f := newClusterFixture()
+			rec := f.closeGate()
+			svc := f.windowsScenario()
+			f.drainQueue()
+			f.clientset.ClearActions()
+			logs := captureLogs()
+			rec.window = 100 * time.Millisecond
+			rec.probe = readinessProbe{interval: 10 * time.Millisecond, fastAttempts: 1000, maxInterval: 10 * time.Millisecond, timeout: 5 * time.Second}
+			started := time.Now()
+
+			rec.startupSweep()
+
+			Expect(time.Since(started)).To(BeNumerically(">=", rec.window))
+			record := logs.record(
+				"[Readiness] The kube-apiserver did not reach the admission server within the reconcile window, skipping the startup sweep")
+			Expect(record).To(HaveKeyWithValue(slog.LevelKey, "WARN"))
+			Expect(record).To(HaveKeyWithValue("probes", BeNumerically("==", f.actions("create", "services"))))
+			Expect(rec.reached()).To(BeFalse())
+			Expect(f.actions("list", "services")).To(BeZero())
+			Expect(f.services()).To(HaveKeyWithValue("team-a/web", HaveField("Spec.ClusterIP", svc.Spec.ClusterIP)))
+			Expect(logs.String()).NotTo(ContainSubstring("Startup sweep completed"))
+		})
+
+		It("opens once and ignores a handler without reconciler", func() {
+			f := newClusterFixture()
+			rec := f.closeGate()
+			logs := captureLogs()
+
+			for range 3 {
+				rec.admissionReached()
+			}
+			var disabled *reconciler
+			Expect(disabled.admissionReached).NotTo(Panic())
+
+			Expect(rec.reachable).To(BeClosed())
+			Expect(logs.records("[Readiness] The kube-apiserver reached the admission server, reconciliation may start")).To(HaveLen(1))
+		})
+
+		DescribeTable("backs off the probes after the first 30",
+			func(attempt int, delay time.Duration) {
+				Expect(defaultReadinessProbe.delay(attempt)).To(Equal(delay))
+			},
+			Entry("after the first probe", 1, time.Second),
+			Entry("after the last fast probe", 30, time.Second),
+			Entry("after the first slower probe", 31, 2*time.Second),
+			Entry("doubling the delay", 34, 16*time.Second),
+			Entry("up to 30s", 35, 30*time.Second),
+			Entry("without growing further", 1_000_000, 30*time.Second),
+		)
+	})
+
+	Describe("validation of a replacement", func() {
+		It("keeps a replacement that gets an IP of the Windows subnet", func() {
+			f := newClusterFixture()
+			f.windowsScenario()
+			logs := captureLogs()
+
+			f.runPasses()
+
+			Expect(f.deleted()).To(HaveLen(1))
+			Expect(f.created()).To(HaveLen(1))
+			Expect(logs.record("[Reconcile] Recreated Service")).To(HaveKeyWithValue("newClusterIP", "172.21.1.254"))
+			Expect(f.services()).To(HaveKeyWithValue("team-a/web", HaveField("Spec.ClusterIP", "172.21.1.254")))
+		})
+
+		DescribeTable("restores the original clusterIP of a Service whose replacement gets an IP outside the Windows subnet",
+			func(assigned string) {
+				f := newClusterFixture()
+				svc := f.windowsScenario()
+				logs := captureLogs()
+				f.admitWith(func(*corev1.Service) string { return assigned })
+				var deletedServices []*corev1.Service
+				f.clientset.PrependReactor("delete", "services", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					deletion := action.(k8stesting.DeleteActionImpl)
+					if stored, err := f.clientset.Tracker().Get(servicesResource, deletion.GetNamespace(), deletion.GetName()); err == nil {
+						deletedServices = append(deletedServices, stored.(*corev1.Service).DeepCopy())
+					}
+					return false, nil, nil
+				})
+
+				f.runPasses()
+
+				Expect(deletedServices).To(HaveLen(2))
+				replacement := deletedServices[1]
+				Expect(replacement.Spec.ClusterIP).To(Equal(assigned))
+				deleted := f.deleted()
+				Expect(deleted).To(HaveLen(2))
+				Expect(deleted[1].preconditions).To(Equal(
+					&metav1.Preconditions{UID: new(replacement.UID), ResourceVersion: new(replacement.ResourceVersion)}))
+				created := f.created()
+				Expect(created).To(HaveLen(2))
+				Expect(created[0].service.Spec.ClusterIP).To(BeEmpty())
+				Expect(created[1].service.Spec.ClusterIP).To(Equal(svc.Spec.ClusterIP))
+				Expect(created[1].service.Spec.ClusterIPs).To(Equal(svc.Spec.ClusterIPs))
+				Expect(created[1].service.Annotations).NotTo(HaveKey(markerAnnotation))
+				Expect(logs.record("[Reconcile] Replacement of Service did not get a clusterIP of the Windows subnet, deleting it")).To(And(
+					HaveKeyWithValue(slog.LevelKey, "WARN"), HaveKeyWithValue("newClusterIP", assigned)))
+				record := logs.record("[Reconcile] Restored Service with its original clusterIP")
+				expectOutcome(record, "WARN", true)
+				Expect(record).To(HaveKeyWithValue("error",
+					fmt.Sprintf("the replacement got clusterIP %s outside the Windows subnet", assigned)))
+				Expect(logs.records("[Reconcile] Recreated Service")).To(BeEmpty())
+				Expect(f.services()).To(HaveKeyWithValue("team-a/web", HaveField("Spec.ClusterIP", svc.Spec.ClusterIP)))
+
+				// The restored Service has no marker, so it is never recreated again.
+				f.clientset.ClearActions()
+				f.reconciler.trigger("team-a")
+				f.runPasses()
+				Expect(f.writes()).To(BeEmpty())
+			},
+			Entry("allocated by the kube-apiserver without the webhook", "172.21.229.180"),
+			Entry("of the Linux subnet", "172.21.0.60"),
+			Entry("reserved in the Windows subnet", "172.21.1.10"),
+		)
+
+		DescribeTable("keeps a replacement with an IP outside the Windows subnet that it cannot delete safely",
+			func(interfere func(f *clusterFixture) error, message, level string, kept bool) {
+				f := newClusterFixture()
+				f.windowsScenario()
+				logs := captureLogs()
+				f.admitWith(func(*corev1.Service) string { return "172.21.229.180" })
+				deletes := 0
+				f.clientset.PrependReactor("delete", "services", func(k8stesting.Action) (bool, runtime.Object, error) {
+					deletes++
+					if deletes == 2 {
+						if err := interfere(f); err != nil {
+							return true, nil, err
+						}
+					}
+					return false, nil, nil
+				})
+
+				f.runPasses()
+
+				Expect(f.actions("delete", "services")).To(Equal(2))
+				Expect(f.deleted()).To(HaveLen(1))
+				Expect(f.created()).To(HaveLen(1))
+				record := logs.record(message)
+				expectOutcome(record, level, false)
+				Expect(record).To(HaveKeyWithValue("newClusterIP", "172.21.229.180"))
+				Expect(logs.String()).NotTo(ContainSubstring("original clusterIP"))
+				if kept {
+					Expect(f.services()).To(HaveKeyWithValue("team-a/web", HaveField("Spec.ClusterIP", "172.21.229.180")))
+				} else {
+					Expect(f.services()).NotTo(HaveKey("team-a/web"))
+				}
+			},
+			Entry("because it changed", func(f *clusterFixture) error {
+				f.updateService(f.services()["team-a/web"])
+				return nil
+			}, "[Reconcile] Replacement of Service changed concurrently, it keeps its clusterIP outside the Windows subnet", "ERROR", true),
+			Entry("because it was deleted", func(f *clusterFixture) error {
+				Expect(f.clientset.Tracker().Delete(servicesResource, "team-a", "web")).To(Succeed())
+				return nil
+			}, "[Reconcile] Replacement of Service was deleted concurrently, skipping the restore", "WARN", false),
+			Entry("because its delete failed", func(*clusterFixture) error {
+				return k8serrors.NewInternalError(errors.New("etcd unavailable"))
+			}, "[Reconcile] Failed to delete the replacement of Service, it keeps its clusterIP outside the Windows subnet", "ERROR", true),
+		)
+
+		DescribeTable("accepts only an IP of the Windows subnet that is not reserved",
+			func(ip string, accepted bool) {
+				allocator, err := NewIPAllocator(defaultLinuxSubnet, defaultWindowsSubnet, defaultReservedIPs)
+				Expect(err).NotTo(HaveOccurred())
+
+				Expect(allocator.IsInWindowsSubnet(ip)).To(Equal(accepted))
+			},
+			Entry(nil, "172.21.1.50", true),
+			Entry(nil, "172.21.1.254", true),
+			Entry(nil, "172.21.1.49", false),
+			Entry(nil, "172.21.1.255", false),
+			Entry(nil, "172.21.0.50", false),
+			Entry(nil, "172.21.229.180", false),
+			Entry(nil, "", false),
+			Entry(nil, "invalid", false),
+			Entry(nil, "fd00::1", false),
+		)
+	})
 })
 
 var (
@@ -1322,6 +1596,8 @@ type clusterFixture struct {
 	creates []createRecord
 	updates []updateRecord
 	uids    int
+	// assign replaces the assignment of a clusterIP to a created Service.
+	assign func(*corev1.Service) string
 }
 
 func newClusterFixture() *clusterFixture {
@@ -1352,9 +1628,11 @@ func (f *clusterFixture) newInstance(publish bool) *webhookInstance {
 		Expect(markers.publish(context.Background())).To(Succeed())
 	}
 	// The worker is not started and every trigger schedules one immediate pass.
+	// The kube-apiserver reached the admission server, so passes may run.
 	rec := newReconciler(f.clientset, allocator, markers, defaultReconcileWindow)
 	rec.now = f.clock.Now
 	rec.passDelays = []time.Duration{0}
+	rec.admissionReached()
 	DeferCleanup(rec.shutdown, 5*time.Second)
 
 	return &webhookInstance{
@@ -1363,6 +1641,21 @@ func (f *clusterFixture) newInstance(publish bool) *webhookInstance {
 		reconciler: rec,
 		handler:    &WebhookHandler{clientset: f.clientset, allocator: allocator, markers: markers, reconciler: rec},
 	}
+}
+
+// closeGate replaces the reconciler of the first replica with one that the
+// kube-apiserver has not reached yet, as main() starts it.
+func (f *clusterFixture) closeGate() *reconciler {
+	GinkgoHelper()
+
+	rec := newReconciler(f.clientset, f.reconciler.allocator, f.markers, defaultReconcileWindow)
+	rec.now = f.clock.Now
+	rec.passDelays = []time.Duration{0}
+	DeferCleanup(rec.shutdown, 5*time.Second)
+	f.reconciler.shutdown(0)
+	f.reconciler = rec
+	f.handler.reconciler = rec
+	return rec
 }
 
 // registerReactors adds the behavior of the kube-apiserver that the tracker of
@@ -1418,7 +1711,19 @@ func (f *clusterFixture) registerReactors() {
 	f.clientset.PrependReactor("create", "services", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		create := action.(k8stesting.CreateActionImpl)
 		sent := create.GetObject().(*corev1.Service).DeepCopy()
+		// A dry-run create is admitted but never persisted.
+		if slices.Contains(create.GetCreateOptions().DryRun, metav1.DryRunAll) {
+			return true, sent, nil
+		}
 		svc := sent.DeepCopy()
+		if svc.Spec.ClusterIP == "" {
+			ip, err := f.assignClusterIP(svc)
+			if err != nil {
+				return true, nil, err
+			}
+			svc.Spec.ClusterIP = ip
+			svc.Spec.ClusterIPs = []string{ip}
+		}
 		svc.UID = f.nextUID()
 		svc.ResourceVersion = "1"
 		svc.CreationTimestamp = metav1.NewTime(f.clock.Now())
@@ -1483,6 +1788,44 @@ func (f *clusterFixture) nextUID() types.UID {
 	defer f.mu.Unlock()
 	f.uids++
 	return types.UID(fmt.Sprintf("uid-%d", f.uids))
+}
+
+// admitWith makes assign choose the clusterIP that the kube-apiserver assigns
+// to a Service created without one, e.g. as it does when it bypasses the
+// webhook. assign runs while the clientset is locked, so it may only use the
+// tracker.
+func (f *clusterFixture) admitWith(assign func(*corev1.Service) string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.assign = assign
+}
+
+// assignClusterIP returns the clusterIP that the kube-apiserver assigns to svc,
+// which is created without one. The fake clientset does not call the webhook,
+// so unless admitWith replaced the assignment, it assigns the highest free IP
+// of the Windows subnet, as if the webhook admitted svc for Windows backends;
+// the lowest IPs remain for the specs that admit Services through the handler.
+func (f *clusterFixture) assignClusterIP(svc *corev1.Service) (string, error) {
+	f.mu.Lock()
+	assign := f.assign
+	f.mu.Unlock()
+	if assign != nil {
+		return assign(svc), nil
+	}
+	list, err := f.clientset.Tracker().List(servicesResource, corev1.SchemeGroupVersion.WithKind("Service"), "")
+	if err != nil {
+		return "", err
+	}
+	used := map[string]bool{}
+	for _, stored := range list.(*corev1.ServiceList).Items {
+		used[stored.Spec.ClusterIP] = true
+	}
+	for host := 254; host >= defaultReservedIPs; host-- {
+		if ip := fmt.Sprintf("172.21.1.%d", host); !used[ip] {
+			return ip, nil
+		}
+	}
+	return "", errors.New("the Windows subnet is exhausted")
 }
 
 // persist stores svc as the kube-apiserver does after its admission.

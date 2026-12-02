@@ -207,6 +207,7 @@ func (h *WebhookHandler) handleMutate(w http.ResponseWriter, r *http.Request) {
 	if request == nil {
 		return
 	}
+	h.reconciler.admissionReached()
 
 	slog.Info("Received admission request",
 		"uid", request.UID,
@@ -378,6 +379,7 @@ func (h *WebhookHandler) handleMutateWorkload(w http.ResponseWriter, r *http.Req
 	if request == nil {
 		return
 	}
+	h.reconciler.admissionReached()
 
 	slog.Info("Received workload admission request",
 		"uid", request.UID,

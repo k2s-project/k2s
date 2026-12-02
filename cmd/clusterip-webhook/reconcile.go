@@ -13,6 +13,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -39,6 +40,12 @@ const (
 
 	reconcilePassTimeout = 30 * time.Second
 	sweepTimeout         = 30 * time.Second
+
+	// readinessProbeName and readinessProbeNamespace name the Service whose
+	// dry-run creates make the kube-apiserver call the webhook until it reaches
+	// the admission server.
+	readinessProbeName      = "clusterip-webhook-readiness-probe"
+	readinessProbeNamespace = metav1.NamespaceDefault
 )
 
 // defaultPassDelays are the delays after a workload admission at which its
@@ -76,6 +83,38 @@ var defaultRecreateBudget = recreateBudget{
 	minAttemptTime:  time.Second,
 }
 
+// readinessProbe paces the dry-run creates that check whether the kube-apiserver
+// reaches the admission server.
+type readinessProbe struct {
+	// interval is the delay after each of the first fastAttempts probes. Later
+	// delays double up to maxInterval.
+	interval     time.Duration
+	fastAttempts int
+	maxInterval  time.Duration
+	// timeout bounds a probe. It exceeds the timeout of the webhook, so that a
+	// probe that the webhook answers slowly still reaches it.
+	timeout time.Duration
+}
+
+// defaultReadinessProbe probes every second for about the first 30s, in which a
+// started Pod usually becomes ready and an endpoint of the webhook Service, and
+// then backs off to every 30s.
+var defaultReadinessProbe = readinessProbe{
+	interval:     time.Second,
+	fastAttempts: 30,
+	maxInterval:  30 * time.Second,
+	timeout:      15 * time.Second,
+}
+
+// delay returns the delay after probe attempt, counted from 1.
+func (p readinessProbe) delay(attempt int) time.Duration {
+	delay := p.interval
+	for i := p.fastAttempts; i < attempt && delay < p.maxInterval; i++ {
+		delay = min(2*delay, p.maxInterval)
+	}
+	return delay
+}
+
 // reconcileKey identifies one pass. The delaying queue keeps only the earliest
 // of equal waiting items, so every pass of a trigger needs its own key.
 type reconcileKey struct {
@@ -101,6 +140,12 @@ type reconciler struct {
 	stop    context.CancelFunc
 	started atomic.Bool
 	done    chan struct{}
+
+	// probe paces the checks whether the kube-apiserver reaches the admission
+	// server. reachable is closed once it did.
+	probe     readinessProbe
+	reachable chan struct{}
+	reachOnce sync.Once
 }
 
 func newReconciler(clientset kubernetes.Interface, allocator *IPAllocator, markers *markerKeys, window time.Duration) *reconciler {
@@ -117,6 +162,112 @@ func newReconciler(clientset kubernetes.Interface, allocator *IPAllocator, marke
 		stopCtx:    stopCtx,
 		stop:       stop,
 		done:       make(chan struct{}),
+		probe:      defaultReadinessProbe,
+		reachable:  make(chan struct{}),
+	}
+}
+
+// admissionReached records that the kube-apiserver, the only client that the
+// admission server accepts, reached it. Until then, the kube-apiserver admits a
+// Service without the webhook, as its failurePolicy is Ignore, and allocates
+// its clusterIP itself, so no Service is recreated before.
+func (r *reconciler) admissionReached() {
+	if r == nil {
+		return
+	}
+	r.reachOnce.Do(func() {
+		slog.Info("[Readiness] The kube-apiserver reached the admission server, reconciliation may start")
+		close(r.reachable)
+	})
+}
+
+// reached reports whether the kube-apiserver reached the admission server.
+func (r *reconciler) reached() bool {
+	select {
+	case <-r.reachable:
+		return true
+	default:
+		return false
+	}
+}
+
+// startupSweep runs the sweep once the kube-apiserver reaches the admission
+// server. The Pod starts before it is ready and an endpoint of the webhook
+// Service, so the replacement of a Service that a sweep recreates any earlier
+// would be admitted without the webhook.
+func (r *reconciler) startupSweep() {
+	if r.awaitAdmission() {
+		r.sweep()
+	}
+}
+
+// awaitAdmission probes the admission until the kube-apiserver reaches the
+// admission server and reports whether it did. A probe does not open the gate
+// itself: the admission handler does, so a probe that the kube-apiserver admits
+// without the webhook leaves it closed. It gives up on shutdown and after the
+// reconcile window, after which no Service that the sweep finds may be recreated.
+func (r *reconciler) awaitAdmission() bool {
+	started := time.Now()
+	for probes := 0; ; probes++ {
+		waited := time.Since(started)
+		if r.reached() {
+			if probes > 0 {
+				slog.Info("[Readiness] Admission server reached, starting the startup sweep",
+					"probes", probes, "waited", waited.String())
+			}
+			return true
+		}
+		if r.stopCtx.Err() != nil {
+			return false
+		}
+		if waited >= r.window {
+			slog.Warn("[Readiness] The kube-apiserver did not reach the admission server within the reconcile window, skipping the startup sweep",
+				"probes", probes, "waited", waited.String())
+			return false
+		}
+		if probes == 0 {
+			slog.Info("[Readiness] Waiting for the kube-apiserver to reach the admission server before the startup sweep")
+		}
+
+		err := r.probeAdmission()
+		retryIn := r.probe.delay(probes + 1)
+		if (probes+1)%10 == 0 && !r.reached() {
+			args := []any{"probes", probes + 1, "waited", time.Since(started).String(), "retryIn", retryIn.String()}
+			if err != nil {
+				args = append(args, "error", err)
+			}
+			slog.Warn("[Readiness] The kube-apiserver has not reached the admission server yet", args...)
+		}
+		timer := time.NewTimer(retryIn)
+		select {
+		case <-r.reachable:
+		case <-r.stopCtx.Done():
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+}
+
+// probeAdmission sends a dry-run create of a Service, which the kube-apiserver
+// admits through the webhook if it reaches the admission server but never
+// persists. Its result does not tell whether the webhook admitted it.
+func (r *reconciler) probeAdmission() error {
+	ctx, cancel := context.WithTimeout(r.stopCtx, r.probe.timeout)
+	defer cancel()
+	_, err := r.clientset.CoreV1().Services(readinessProbeNamespace).Create(ctx, readinessProbeService(),
+		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}, FieldManager: webhookFieldManager})
+	return err
+}
+
+// readinessProbeService returns the Service of a probe. It has no selector, so
+// its admission reads no workloads and issues no marker.
+func readinessProbeService() *corev1.Service {
+	return &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: readinessProbeName, Namespace: readinessProbeNamespace},
+		Spec: corev1.ServiceSpec{
+			Type:  corev1.ServiceTypeClusterIP,
+			Ports: []corev1.ServicePort{{Port: 80, Protocol: corev1.ProtocolTCP}},
+		},
 	}
 }
 
@@ -140,6 +291,12 @@ func (r *reconciler) start() {
 
 func (r *reconciler) work() {
 	defer close(r.done)
+	// No pass runs before the kube-apiserver reaches the admission server.
+	select {
+	case <-r.reachable:
+	case <-r.stopCtx.Done():
+		return
+	}
 	for {
 		key, shutdown := r.queue.Get()
 		if shutdown {
@@ -411,10 +568,12 @@ func within(a, b time.Time, d time.Duration) bool {
 // recreate replaces svc with a copy without clusterIP, so that the admission of
 // the copy assigns an IP of the Windows subnet. All fields but the identity,
 // the status, the clusterIP and the marker are preserved. The delete only
-// succeeds if svc is unchanged; if the copy cannot be created, svc is created
-// again with its original clusterIP, which the webhook assigns to no other
-// Service meanwhile. Only creates follow the delete, so a Service that another
-// client creates with the same name meanwhile is never changed.
+// succeeds if svc is unchanged; if the copy cannot be created or does not get
+// an IP of the Windows subnet, svc is created again with its original
+// clusterIP, which the webhook assigns to no other Service meanwhile. Besides
+// the delete of svc, only a copy that does not get an IP of the Windows subnet
+// is deleted, and only if it is unchanged, so a Service that another client
+// creates or changes meanwhile is never changed.
 func (r *reconciler) recreate(svc *corev1.Service) {
 	if r.stopCtx.Err() != nil {
 		return
@@ -454,9 +613,17 @@ func (r *reconciler) recreate(svc *corev1.Service) {
 	created, err := r.createService(replaceCtx, replacement, "replace")
 	replaceCancel()
 	switch {
-	case err == nil:
+	case err == nil && r.allocator.IsInWindowsSubnet(created.Spec.ClusterIP):
 		slog.Info("[Reconcile] Recreated Service", append(logArgs, "newClusterIP", created.Spec.ClusterIP)...)
 		return
+	case err == nil:
+		// The kube-apiserver admitted the copy without the webhook, as its
+		// failurePolicy is Ignore, e.g. because it could not reach it, and
+		// allocated the clusterIP itself; or the webhook found other backends.
+		if !r.deleteMisallocated(ctx, created, logArgs) {
+			return
+		}
+		err = fmt.Errorf("the replacement got clusterIP %s outside the Windows subnet", created.Spec.ClusterIP)
 	case k8serrors.IsAlreadyExists(err):
 		slog.Warn("[Reconcile] Service was created concurrently, leaving it unchanged",
 			append(logArgs, "error", err, "restored", false)...)
@@ -479,6 +646,33 @@ func (r *reconciler) recreate(svc *corev1.Service) {
 		slog.Error("[Reconcile] Failed to restore Service, it must be recreated manually",
 			append(logArgs, "restoreError", restoreErr, "restored", false)...)
 	}
+}
+
+// deleteMisallocated deletes created, the copy of a Service that did not get an
+// IP of the Windows subnet, unless it changed, and reports whether it did. The
+// original clusterIP of the Service stays reserved for its restore.
+func (r *reconciler) deleteMisallocated(ctx context.Context, created *corev1.Service, logArgs []any) bool {
+	logArgs = append(slices.Clip(logArgs), "newClusterIP", created.Spec.ClusterIP)
+	slog.Warn("[Reconcile] Replacement of Service did not get a clusterIP of the Windows subnet, deleting it", logArgs...)
+
+	uid, resourceVersion := created.UID, created.ResourceVersion
+	err := r.clientset.CoreV1().Services(created.Namespace).Delete(ctx, created.Name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &resourceVersion},
+	})
+	switch {
+	case err == nil:
+		return true
+	case k8serrors.IsNotFound(err):
+		slog.Warn("[Reconcile] Replacement of Service was deleted concurrently, skipping the restore",
+			append(logArgs, "error", err, "restored", false)...)
+	case k8serrors.IsConflict(err):
+		slog.Error("[Reconcile] Replacement of Service changed concurrently, it keeps its clusterIP outside the Windows subnet",
+			append(logArgs, "error", err, "restored", false)...)
+	default:
+		slog.Error("[Reconcile] Failed to delete the replacement of Service, it keeps its clusterIP outside the Windows subnet",
+			append(logArgs, "error", err, "restored", false)...)
+	}
+	return false
 }
 
 // createService creates svc for step of a recreate. It retries transient errors

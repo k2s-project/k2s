@@ -139,6 +139,8 @@ var _ = Describe("admission server", func() {
 			Expect(fixture.clientset.Actions()).To(BeEmpty())
 			Expect(fixture.passes()).To(BeZero())
 			Expect(fixture.reservations()).To(BeEmpty())
+			// A rejected caller does not prove that the kube-apiserver reaches the admission server.
+			Expect(fixture.handler.reconciler.reached()).To(BeFalse())
 		},
 		Entry("without a client certificate", noClientCertificate, "certificate required"),
 		Entry("with a certificate of an untrusted CA", untrustedClient, "unknown certificate authority"),
@@ -159,11 +161,14 @@ var _ = Describe("admission server", func() {
 
 	It("serves both admission endpoints to the client certificate of the kube-apiserver without changing Services", func() {
 		config := fixture.clientConfig(apiServerClient)
+		Expect(fixture.handler.reconciler.reached()).To(BeFalse())
 
 		service, err := fixture.post(config, "/mutate", serviceReview(false))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(assignedClusterIP(service)).To(Equal("172.21.0.50"))
 		Expect(fixture.reservations()).To(HaveKey("172.21.0.50"))
+		// The request of the kube-apiserver lets the reconciler start its passes.
+		Expect(fixture.handler.reconciler.reached()).To(BeTrue())
 
 		workload, err := fixture.post(config, "/mutate-workload", workloadReview(false))
 		Expect(err).NotTo(HaveOccurred())
@@ -194,6 +199,9 @@ var _ = Describe("admission server", func() {
 		Expect(fixture.changes()).To(BeEmpty())
 		Expect(fixture.passes()).To(BeZero())
 		Expect(fixture.reservations()).To(Equal(reservations))
+		// A dry-run create, as the readiness probe of the reconciler sends,
+		// proves that the kube-apiserver reaches the admission server.
+		Expect(fixture.handler.reconciler.reached()).To(BeTrue())
 	})
 
 	// The rotation settlement of clusterip-webhook-auth.sh waits K2S_WA_IDLE_WAIT

@@ -235,7 +235,7 @@ func isDangerousVolumePath(volumePath string) bool {
 	return err != nil
 }
 
-func isMountPoint(volumePath string) (bool, error) {
+func isRestoreMountPoint(volumePath string) (bool, error) {
 	mountInfo, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
 		return false, err
@@ -859,7 +859,7 @@ func restorePersistentVolumesDeferredResume(stagingDir string) ([]*consumerQuies
 			errorsList = append(errorsList, errMsg)
 			continue
 		}
-		mountPoint, err := isMountPoint(targetPath)
+		mountPoint, err := isRestoreMountPoint(targetPath)
 		if err != nil {
 			errorsList = append(errorsList, fmt.Sprintf("failed to inspect PV destination '%s': %v", targetPath, err))
 			continue

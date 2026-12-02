@@ -336,12 +336,12 @@ var _ = Describe("Linux System Restore", func() {
 		})
 	})
 
-	Describe("isMountPoint", func() {
+	Describe("isRestoreMountPoint", func() {
 		It("identifies filesystem roots and ordinary directories", func() {
-			mounted, err := isMountPoint("/")
+			mounted, err := isRestoreMountPoint("/")
 			Expect(err).ToNot(HaveOccurred())
 			Expect(mounted).To(BeTrue())
-			mounted, err = isMountPoint(tempDir)
+			mounted, err = isRestoreMountPoint(tempDir)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(mounted).To(BeFalse())
 		})

@@ -189,7 +189,7 @@ The following operations are **not yet available** on Linux hosts and return an 
 
 | Area | Operation |
 |------|-----------|
-| System | `upgrade`, `restore`, `compact`, full offline `package`, node delta package |
+| System | `upgrade`, `restore`, full offline `package`, node delta package |
 | Addons | `export`, `import` |
 | Nodes | `node rename`; `node add` without `--node-package` |
 | Images | `image repair` (Windows-only) |

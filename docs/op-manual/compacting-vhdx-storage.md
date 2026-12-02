@@ -18,7 +18,7 @@ The Kubemaster VM uses a dynamically expanding VHDX. It grows when data is writt
 1. **fstrim** – Runs inside the VM (if running) to notify Hyper-V which blocks are free.
 2. **Stop** – Cluster is stopped for compaction.
 3. **Optimize-VHD** – Physically shrinks the VHDX file on the Windows host.
-4. **Restart** – Cluster is restarted by default (skip with `--no-restart`).
+4. **Restore state** – By default, the cluster is returned to its previous running or stopped state (skip any restart with `--no-restart`).
 
 ## Usage
 

@@ -311,6 +311,7 @@ k2s_compact_cluster() {
     k2s_log ERROR 'Linux-only setups have no VM disk to compact; the control plane runs natively on the host.'
     return 2
   fi
+  k2s_windows_worker_compact_recover_domain || return $?
   local disk state control_plane_state result=0 cleanup_result
   disk=$(k2s_windows_worker_disk) || return $?
   k2s_log INFO "Windows worker disk: $disk"

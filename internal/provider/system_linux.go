@@ -189,6 +189,7 @@ func (p *linuxSystemProvider) Compact(cfg SystemCompactConfig) error {
 		ConfigDir:      p.configDir,
 		NoRestart:      cfg.NoRestart,
 		StopAuthorized: stopAuthorized,
+		LinuxOnly:      cfg.LinuxOnly,
 	}, p.stdWriter, cfg.ShowOutput)
 }
 

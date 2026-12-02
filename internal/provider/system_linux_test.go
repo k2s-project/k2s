@@ -10,12 +10,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
-	"strings"
-	"testing"
 
 	"github.com/k2s-project/k2s/internal/linux/lifecycle"
 	"github.com/k2s-project/k2s/internal/output"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
 type compactStubs struct {
@@ -31,7 +31,112 @@ type compactStubs struct {
 	virshCalls      int
 }
 
-func stubCompact(t *testing.T, s *compactStubs) {
+var _ = Describe("Linux system compact provider", Label("unit", "ci", "provider"), func() {
+	It("rejects Linux-only setups", func() {
+		s := &compactStubs{}
+		stubCompact(GinkgoT(), s)
+
+		err := newCompactProvider(GinkgoT(), true).Compact(SystemCompactConfig{LinuxOnly: true, Yes: true})
+
+		Expect(errors.Is(err, ErrNotSupported)).To(BeTrue())
+		Expect(s.executed).To(BeFalse())
+	})
+
+	It("rejects setups without a managed Windows worker", func() {
+		s := &compactStubs{}
+		stubCompact(GinkgoT(), s)
+
+		err := newCompactProvider(GinkgoT(), false).Compact(SystemCompactConfig{Yes: true})
+
+		Expect(errors.Is(err, ErrNotSupported)).To(BeTrue())
+		Expect(s.executed).To(BeFalse())
+	})
+
+	It("rejects worker state without a name", func() {
+		s := &compactStubs{}
+		stubCompact(GinkgoT(), s)
+		p := newCompactProvider(GinkgoT(), false)
+		Expect(os.WriteFile(filepath.Join(p.configDir, linuxWindowsWorkerStateFile), []byte(`{"disk":"/tmp/disk.qcow2"}`), 0600)).To(Succeed())
+
+		err := p.Compact(SystemCompactConfig{Yes: true})
+
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, ErrNotSupported)).To(BeFalse())
+		Expect(s.executed).To(BeFalse())
+	})
+
+	It("skips confirmation with --yes and passes no-restart to the lifecycle", func() {
+		s := &compactStubs{domState: "running"}
+		stubCompact(GinkgoT(), s)
+		p := newCompactProvider(GinkgoT(), true)
+
+		Expect(p.Compact(SystemCompactConfig{Yes: true, NoRestart: true})).To(Succeed())
+
+		Expect(s.prompted).To(BeFalse())
+		Expect(s.virshCalls).To(Equal(0))
+		want := lifecycle.Operation{InstallDir: "/opt/k2s", ConfigDir: p.configDir, NoRestart: true, StopAuthorized: true}
+		Expect(s.executed).To(BeTrue())
+		Expect(s.operation).To(Equal("Compact"))
+		Expect(s.input).To(Equal(want))
+	})
+
+	DescribeTable("prompts before stopping a running worker",
+		func(confirm bool) {
+			s := &compactStubs{domState: "running", confirm: confirm}
+			stubCompact(GinkgoT(), s)
+
+			Expect(newCompactProvider(GinkgoT(), true).Compact(SystemCompactConfig{})).To(Succeed())
+
+			Expect(s.prompted).To(BeTrue())
+			Expect(s.executed).To(Equal(confirm))
+			if confirm {
+				Expect(s.input.StopAuthorized).To(BeTrue())
+			}
+		},
+		Entry("when confirmed", true),
+		Entry("when declined", false),
+	)
+
+	It("does not prompt when the worker is shut off", func() {
+		s := &compactStubs{domState: "shut off"}
+		stubCompact(GinkgoT(), s)
+
+		Expect(newCompactProvider(GinkgoT(), true).Compact(SystemCompactConfig{})).To(Succeed())
+
+		Expect(s.prompted).To(BeFalse())
+		Expect(s.executed).To(BeTrue())
+		Expect(s.operation).To(Equal("Compact"))
+		Expect(s.input.StopAuthorized).To(BeFalse())
+	})
+
+	It("propagates worker state query errors", func() {
+		s := &compactStubs{domStateErr: errors.New("virsh unavailable")}
+		stubCompact(GinkgoT(), s)
+
+		err := newCompactProvider(GinkgoT(), true).Compact(SystemCompactConfig{})
+
+		Expect(err).To(MatchError(ContainSubstring("cannot determine the Windows worker state")))
+		Expect(s.executed).To(BeFalse())
+		Expect(s.prompted).To(BeFalse())
+	})
+
+	It("prompts when the control plane is running", func() {
+		s := &compactStubs{
+			domState:      "shut off",
+			serviceStates: map[string]string{"crio": "active"},
+			confirm:       true,
+		}
+		stubCompact(GinkgoT(), s)
+
+		Expect(newCompactProvider(GinkgoT(), true).Compact(SystemCompactConfig{})).To(Succeed())
+
+		Expect(s.prompted).To(BeTrue())
+		Expect(s.executed).To(BeTrue())
+		Expect(s.input.StopAuthorized).To(BeTrue())
+	})
+})
+
+func stubCompact(t GinkgoTInterface, s *compactStubs) {
 	t.Helper()
 	origRun, origConfirm, origExecute := linuxRunCombinedOutput, linuxConfirm, linuxExecuteLifecycle
 	t.Cleanup(func() {
@@ -71,7 +176,7 @@ func stubCompact(t *testing.T, s *compactStubs) {
 	}
 }
 
-func newCompactProvider(t *testing.T, withWorker bool) *linuxSystemProvider {
+func newCompactProvider(t GinkgoTInterface, withWorker bool) *linuxSystemProvider {
 	t.Helper()
 	configDir := t.TempDir()
 	if withWorker {
@@ -81,140 +186,4 @@ func newCompactProvider(t *testing.T, withWorker bool) *linuxSystemProvider {
 		}
 	}
 	return &linuxSystemProvider{installDir: "/opt/k2s", configDir: configDir}
-}
-
-func TestCompact_RejectsLinuxOnlySetup(t *testing.T) {
-	s := &compactStubs{}
-	stubCompact(t, s)
-
-	err := newCompactProvider(t, true).Compact(SystemCompactConfig{LinuxOnly: true, Yes: true})
-
-	if !errors.Is(err, ErrNotSupported) {
-		t.Fatalf("expected ErrNotSupported, got: %v", err)
-	}
-	if s.executed {
-		t.Fatal("lifecycle must not run for a Linux-only setup")
-	}
-}
-
-func TestCompact_RejectsMissingWindowsWorker(t *testing.T) {
-	s := &compactStubs{}
-	stubCompact(t, s)
-
-	err := newCompactProvider(t, false).Compact(SystemCompactConfig{Yes: true})
-
-	if !errors.Is(err, ErrNotSupported) {
-		t.Fatalf("expected ErrNotSupported, got: %v", err)
-	}
-	if s.executed {
-		t.Fatal("lifecycle must not run without a Windows worker")
-	}
-}
-
-func TestCompact_RejectsWorkerStateWithoutName(t *testing.T) {
-	s := &compactStubs{}
-	stubCompact(t, s)
-	p := newCompactProvider(t, false)
-	if err := os.WriteFile(filepath.Join(p.configDir, linuxWindowsWorkerStateFile), []byte(`{"disk":"/tmp/disk.qcow2"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-
-	err := p.Compact(SystemCompactConfig{Yes: true})
-
-	if err == nil || errors.Is(err, ErrNotSupported) {
-		t.Fatalf("expected an invalid state error, got: %v", err)
-	}
-	if s.executed {
-		t.Fatal("lifecycle must not run with an invalid worker state")
-	}
-}
-
-func TestCompact_YesSkipsPromptAndPassesNoRestart(t *testing.T) {
-	s := &compactStubs{domState: "running"}
-	stubCompact(t, s)
-	p := newCompactProvider(t, true)
-
-	if err := p.Compact(SystemCompactConfig{Yes: true, NoRestart: true}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if s.prompted || s.virshCalls != 0 {
-		t.Fatal("--yes must skip the worker state check and the prompt")
-	}
-	want := lifecycle.Operation{InstallDir: "/opt/k2s", ConfigDir: p.configDir, NoRestart: true, StopAuthorized: true}
-	if !s.executed || s.operation != "Compact" || !reflect.DeepEqual(s.input, want) {
-		t.Fatalf("unexpected lifecycle call: executed=%v operation=%q input=%+v", s.executed, s.operation, s.input)
-	}
-}
-
-func TestCompact_PromptsWhenWorkerIsRunning(t *testing.T) {
-	for name, confirm := range map[string]bool{"confirmed": true, "declined": false} {
-		t.Run(name, func(t *testing.T) {
-			s := &compactStubs{domState: "running", confirm: confirm}
-			stubCompact(t, s)
-
-			if err := newCompactProvider(t, true).Compact(SystemCompactConfig{}); err != nil {
-				t.Fatalf("unexpected error: %v", err)
-			}
-
-			if !s.prompted {
-				t.Fatal("expected a confirmation prompt for a running worker")
-			}
-			if s.executed != confirm {
-				t.Fatalf("lifecycle executed = %v, want %v", s.executed, confirm)
-			}
-			if confirm && !s.input.StopAuthorized {
-				t.Fatal("confirmed compaction must authorize stopping under the lifecycle lock")
-			}
-		})
-	}
-}
-
-func TestCompact_DoesNotPromptWhenWorkerIsShutOff(t *testing.T) {
-	s := &compactStubs{domState: "shut off"}
-	stubCompact(t, s)
-
-	if err := newCompactProvider(t, true).Compact(SystemCompactConfig{}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if s.prompted {
-		t.Fatal("a stopped worker must not require confirmation")
-	}
-	if !s.executed || s.operation != "Compact" {
-		t.Fatalf("expected the Compact lifecycle operation, got executed=%v operation=%q", s.executed, s.operation)
-	}
-	if s.input.StopAuthorized {
-		t.Fatal("a stopped worker must not implicitly authorize a later stop")
-	}
-}
-
-func TestCompact_PropagatesWorkerStateQueryErrors(t *testing.T) {
-	s := &compactStubs{domStateErr: errors.New("virsh unavailable")}
-	stubCompact(t, s)
-
-	err := newCompactProvider(t, true).Compact(SystemCompactConfig{})
-
-	if err == nil || !strings.Contains(err.Error(), "cannot determine the Windows worker state") {
-		t.Fatalf("expected worker state query error, got: %v", err)
-	}
-	if s.executed || s.prompted {
-		t.Fatal("lifecycle must not run or prompt when worker state cannot be determined")
-	}
-}
-
-func TestCompact_PromptsWhenControlPlaneIsRunning(t *testing.T) {
-	s := &compactStubs{
-		domState:      "shut off",
-		serviceStates: map[string]string{"crio": "active"},
-		confirm:       true,
-	}
-	stubCompact(t, s)
-
-	if err := newCompactProvider(t, true).Compact(SystemCompactConfig{}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !s.prompted || !s.executed || !s.input.StopAuthorized {
-		t.Fatalf("running control plane must require and carry confirmation: %+v", s)
-	}
 }

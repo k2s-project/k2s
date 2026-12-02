@@ -713,7 +713,7 @@ k2s system certificate autorotation [flags]
 
 ### system compact
 
-Compact the VHDX disk of the control-plane node to reclaim unused space. If the cluster was running before compaction, it restarts afterwards unless `--no-restart` is given; a cluster that was already stopped remains stopped. Supported for the standard and Linux-only setups; not supported for WSL-based and build-only setups. See [Compacting VHDX Storage](../op-manual/compacting-vhdx-storage.md).
+Compact the VM disk to reclaim unused space. On Windows hosts this compacts the control-plane VHDX; on Linux hosts it compacts the managed Windows worker's QCOW2 disk. The cluster is restored to its previous running/stopped state unless `--no-restart` is given. Compaction is not supported for Linux-only, WSL-based, or build-only setups. See [Compacting VHDX Storage](../op-manual/compacting-vhdx-storage.md).
 
 ```console
 k2s system compact [flags]

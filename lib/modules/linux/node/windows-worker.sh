@@ -730,6 +730,7 @@ k2s_windows_worker_provision() {
 }
 
 k2s_windows_worker_start() {
+  k2s_windows_worker_compact_recover_domain || return $?
   virsh net-start "$K2S_WINDOWS_WORKER_NETWORK" 2>/dev/null || true
   virsh start "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null || true
   k2s_windows_worker_wait_for_ssh || return $?
@@ -753,6 +754,36 @@ k2s_windows_worker_stop() {
 }
 
 k2s_windows_worker_domain_state() { LC_ALL=C virsh domstate "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null; }
+
+k2s_windows_worker_compact_domain_file() { printf '%s/windows-worker-domain.compact.xml' "$K2S_CONFIG_DIR"; }
+k2s_windows_worker_compact_autostart_file() { printf '%s/windows-worker-domain.compact.autostart' "$K2S_CONFIG_DIR"; }
+
+k2s_windows_worker_compact_recover_domain() {
+  local domain_file autostart_file autostart
+  domain_file=$(k2s_windows_worker_compact_domain_file)
+  autostart_file=$(k2s_windows_worker_compact_autostart_file)
+  [[ -f "$domain_file" ]] || return 0
+
+  if ! virsh domstate "$K2S_WINDOWS_WORKER_NAME" >/dev/null 2>&1; then
+    virsh define "$domain_file" || {
+      k2s_log ERROR 'Cannot recover the Windows worker domain definition from an interrupted compaction.'
+      return 1
+    }
+  fi
+  autostart=$(cat "$autostart_file" 2>/dev/null || printf 'disable')
+  case "$autostart" in
+    enable) virsh autostart "$K2S_WINDOWS_WORKER_NAME" || return 1 ;;
+    disable) virsh autostart "$K2S_WINDOWS_WORKER_NAME" --disable || return 1 ;;
+    *)
+      k2s_log ERROR 'The saved Windows worker autostart setting is invalid; refusing to discard recovery data.'
+      return 1
+      ;;
+  esac
+  rm -f -- "$domain_file" "$autostart_file" || {
+    k2s_log ERROR 'Cannot remove the recovered Windows worker domain metadata.'
+    return 1
+  }
+}
 
 k2s_windows_worker_disk() {
   local state disk
@@ -795,12 +826,41 @@ k2s_windows_worker_compact_preflight() {
 }
 
 k2s_windows_worker_compact_block_domain() {
-  local active_domains
-  K2S_COMPACT_DOMAIN_XML=$(mktemp) || return 1
-  virsh dumpxml --inactive "$K2S_WINDOWS_WORKER_NAME" > "$K2S_COMPACT_DOMAIN_XML" || {
+  local active_domains domain_file autostart_file domain_temp autostart_temp autostart_info
+  domain_file=$(k2s_windows_worker_compact_domain_file)
+  autostart_file=$(k2s_windows_worker_compact_autostart_file)
+  domain_temp=$(mktemp "$K2S_CONFIG_DIR/.windows-worker-domain.XXXXXX") || return 1
+  autostart_temp=$(mktemp "$K2S_CONFIG_DIR/.windows-worker-autostart.XXXXXX") || {
+    rm -f -- "$domain_temp"
+    return 1
+  }
+  autostart_info=$(LC_ALL=C virsh dominfo "$K2S_WINDOWS_WORKER_NAME") || {
+    rm -f -- "$domain_temp" "$autostart_temp"
+    k2s_log ERROR 'Cannot read the Windows worker autostart setting.'
+    return 1
+  }
+  autostart_info=$(sed -n 's/^Autostart:[[:space:]]*//p' <<< "$autostart_info")
+  [[ "$autostart_info" == enable || "$autostart_info" == disable ]] || {
+    rm -f -- "$domain_temp" "$autostart_temp"
+    k2s_log ERROR 'Cannot determine the Windows worker autostart setting.'
+    return 1
+  }
+  printf '%s\n' "$autostart_info" > "$autostart_temp" &&
+    chmod 600 "$autostart_temp" &&
+    mv -f -- "$autostart_temp" "$autostart_file" || {
+      rm -f -- "$domain_temp" "$autostart_temp"
+      return 1
+    }
+  virsh dumpxml --inactive "$K2S_WINDOWS_WORKER_NAME" > "$domain_temp" || {
+    rm -f -- "$domain_temp"
     k2s_log ERROR "Cannot save the Windows worker domain definition."
     return 1
   }
+  chmod 600 "$domain_temp" && mv -f -- "$domain_temp" "$domain_file" || {
+    rm -f -- "$domain_temp"
+    return 1
+  }
+  K2S_COMPACT_DOMAIN_XML="$domain_file"
   K2S_COMPACT_DOMAIN_UNDEFINED=true
   virsh undefine "$K2S_WINDOWS_WORKER_NAME" --keep-nvram || {
     k2s_log ERROR "Cannot prevent the Windows worker from starting during disk replacement."
@@ -818,13 +878,7 @@ k2s_windows_worker_compact_block_domain() {
 
 k2s_windows_worker_compact_restore_domain() {
   [[ -n "$K2S_COMPACT_DOMAIN_XML" ]] || return 0
-  if [[ "$K2S_COMPACT_DOMAIN_UNDEFINED" == true ]]; then
-    virsh define "$K2S_COMPACT_DOMAIN_XML" || {
-      k2s_log ERROR 'Cannot restore the Windows worker domain definition.'
-      return 1
-    }
-  fi
-  rm -f -- "$K2S_COMPACT_DOMAIN_XML" || return 1
+  k2s_windows_worker_compact_recover_domain || return 1
   K2S_COMPACT_DOMAIN_XML=
   K2S_COMPACT_DOMAIN_UNDEFINED=false
 }
@@ -888,6 +942,7 @@ k2s_windows_worker_remove() {
   virsh destroy "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null || true
   virsh undefine "$K2S_WINDOWS_WORKER_NAME" --remove-all-storage --nvram 2>/dev/null || true
   rm -f "$vm_dir/$K2S_WINDOWS_WORKER_NAME.qcow2" "/var/lib/libvirt/qemu/nvram/${K2S_WINDOWS_WORKER_NAME}_VARS.fd"
+  rm -f -- "$(k2s_windows_worker_compact_domain_file)" "$(k2s_windows_worker_compact_autostart_file)"
   virsh net-destroy "$K2S_WINDOWS_WORKER_NETWORK" 2>/dev/null || true
   virsh net-undefine "$K2S_WINDOWS_WORKER_NETWORK" 2>/dev/null || true
   rm -f "$(k2s_windows_worker_state_file)"

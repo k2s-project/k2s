@@ -8,14 +8,15 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/go-logr/logr"
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
 	"github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/providers/kubeconfig"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v2"
 )
@@ -123,6 +124,10 @@ var _ = Describe("common", func() {
 
 			BeforeEach(func() {
 				kubeConfigDir = GinkgoT().TempDir()
+				originalAdminPath := linuxAdminKubeconfigPath
+				linuxAdminKubeconfigPath = filepath.Join(kubeConfigDir, "admin.conf")
+				DeferCleanup(func() { linuxAdminKubeconfigPath = originalAdminPath })
+				GinkgoT().Setenv("KUBECONFIG", "")
 			})
 
 			writeKubeConfig := func(currentContext, contextName, clusterName string) {
@@ -144,6 +149,9 @@ var _ = Describe("common", func() {
 
 				kubeConfigPath := filepath.Join(kubeConfigDir, kubeconfig.DefaultFileName)
 				Expect(os.WriteFile(kubeConfigPath, bytes, os.ModePerm)).To(Succeed())
+				if runtime.GOOS == "linux" && kubeConfigPath != linuxAdminKubeconfigPath {
+					Expect(os.WriteFile(linuxAdminKubeconfigPath, bytes, 0o600)).To(Succeed())
+				}
 			}
 
 			newSut := func() *CmdContext {
@@ -197,6 +205,35 @@ var _ = Describe("common", func() {
 
 					Expect(err).ToNot(HaveOccurred())
 				})
+			})
+
+			It("binds Linux kubectl to the validated kubeconfig", Label("unit"), func() {
+				if runtime.GOOS != "linux" {
+					Skip("Linux-specific kubeconfig binding")
+				}
+				writeKubeConfig("remote-context", "remote-context", "kubernetes")
+				adminContent := map[string]any{
+					"current-context": "my-context",
+					"contexts": []map[string]any{
+						{
+							"name": "my-context",
+							"context": map[string]any{
+								"cluster": "my-cluster",
+								"user":    "admin",
+							},
+						},
+					},
+				}
+				adminBytes, err := yaml.Marshal(adminContent)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(os.WriteFile(linuxAdminKubeconfigPath, adminBytes, 0o600)).To(Succeed())
+				GinkgoT().Setenv("KUBECONFIG", filepath.Join(kubeConfigDir, "other-config"))
+
+				sut := newSut()
+				err = sut.EnsureK2sK8sContext("my-cluster")
+
+				Expect(err).ToNot(HaveOccurred())
+				Expect(os.Getenv("KUBECONFIG")).To(Equal(linuxAdminKubeconfigPath))
 			})
 
 			When("the cluster context is not the current context", func() {

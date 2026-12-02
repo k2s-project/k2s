@@ -1673,10 +1673,6 @@ func releaseStalePVBindings(stagingDir string) []string {
 
 		stale := false
 		if ref.Name == "" || ref.Namespace == "" {
-			// Applying the backed-up PV (which has no claimRef) server-side removes the name and namespace the
-			// claimRef was created with, leaving only controller-owned fields such as the UID. The claim cannot be
-			// identified anymore, so the binding is released and the PV controller rebinds it to the claim that
-			// references it through spec.volumeName.
 			stale = true
 		} else if uid, err := runRestoreKubectl(defaultKubeTimeout, "get", "pvc", ref.Name, "-n", ref.Namespace, "-o", "jsonpath={.metadata.uid}"); err != nil {
 			if !strings.Contains(err.Error(), "NotFound") {

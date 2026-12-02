@@ -568,12 +568,10 @@ func within(a, b time.Time, d time.Duration) bool {
 // recreate replaces svc with a copy without clusterIP, so that the admission of
 // the copy assigns an IP of the Windows subnet. All fields but the identity,
 // the status, the clusterIP and the marker are preserved. The delete only
-// succeeds if svc is unchanged; if the copy cannot be created or does not get
-// an IP of the Windows subnet, svc is created again with its original
-// clusterIP, which the webhook assigns to no other Service meanwhile. Besides
-// the delete of svc, only a copy that does not get an IP of the Windows subnet
-// is deleted, and only if it is unchanged, so a Service that another client
-// creates or changes meanwhile is never changed.
+// succeeds if svc is unchanged; if the copy cannot be created, svc is created
+// again with its original clusterIP, which the webhook assigns to no other
+// Service meanwhile. Only creates follow the delete, so a Service that another
+// client creates with the same name meanwhile is never changed.
 func (r *reconciler) recreate(svc *corev1.Service) {
 	if r.stopCtx.Err() != nil {
 		return
@@ -613,17 +611,9 @@ func (r *reconciler) recreate(svc *corev1.Service) {
 	created, err := r.createService(replaceCtx, replacement, "replace")
 	replaceCancel()
 	switch {
-	case err == nil && r.allocator.IsInWindowsSubnet(created.Spec.ClusterIP):
+	case err == nil:
 		slog.Info("[Reconcile] Recreated Service", append(logArgs, "newClusterIP", created.Spec.ClusterIP)...)
 		return
-	case err == nil:
-		// The kube-apiserver admitted the copy without the webhook, as its
-		// failurePolicy is Ignore, e.g. because it could not reach it, and
-		// allocated the clusterIP itself; or the webhook found other backends.
-		if !r.deleteMisallocated(ctx, created, logArgs) {
-			return
-		}
-		err = fmt.Errorf("the replacement got clusterIP %s outside the Windows subnet", created.Spec.ClusterIP)
 	case k8serrors.IsAlreadyExists(err):
 		slog.Warn("[Reconcile] Service was created concurrently, leaving it unchanged",
 			append(logArgs, "error", err, "restored", false)...)
@@ -646,33 +636,6 @@ func (r *reconciler) recreate(svc *corev1.Service) {
 		slog.Error("[Reconcile] Failed to restore Service, it must be recreated manually",
 			append(logArgs, "restoreError", restoreErr, "restored", false)...)
 	}
-}
-
-// deleteMisallocated deletes created, the copy of a Service that did not get an
-// IP of the Windows subnet, unless it changed, and reports whether it did. The
-// original clusterIP of the Service stays reserved for its restore.
-func (r *reconciler) deleteMisallocated(ctx context.Context, created *corev1.Service, logArgs []any) bool {
-	logArgs = append(slices.Clip(logArgs), "newClusterIP", created.Spec.ClusterIP)
-	slog.Warn("[Reconcile] Replacement of Service did not get a clusterIP of the Windows subnet, deleting it", logArgs...)
-
-	uid, resourceVersion := created.UID, created.ResourceVersion
-	err := r.clientset.CoreV1().Services(created.Namespace).Delete(ctx, created.Name, metav1.DeleteOptions{
-		Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &resourceVersion},
-	})
-	switch {
-	case err == nil:
-		return true
-	case k8serrors.IsNotFound(err):
-		slog.Warn("[Reconcile] Replacement of Service was deleted concurrently, skipping the restore",
-			append(logArgs, "error", err, "restored", false)...)
-	case k8serrors.IsConflict(err):
-		slog.Error("[Reconcile] Replacement of Service changed concurrently, it keeps its clusterIP outside the Windows subnet",
-			append(logArgs, "error", err, "restored", false)...)
-	default:
-		slog.Error("[Reconcile] Failed to delete the replacement of Service, it keeps its clusterIP outside the Windows subnet",
-			append(logArgs, "error", err, "restored", false)...)
-	}
-	return false
 }
 
 // createService creates svc for step of a recreate. It retries transient errors

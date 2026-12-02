@@ -1351,134 +1351,6 @@ var _ = Describe("Service reconciliation", func() {
 			Entry("without growing further", 1_000_000, 30*time.Second),
 		)
 	})
-
-	Describe("validation of a replacement", func() {
-		It("keeps a replacement that gets an IP of the Windows subnet", func() {
-			f := newClusterFixture()
-			f.windowsScenario()
-			logs := captureLogs()
-
-			f.runPasses()
-
-			Expect(f.deleted()).To(HaveLen(1))
-			Expect(f.created()).To(HaveLen(1))
-			Expect(logs.record("[Reconcile] Recreated Service")).To(HaveKeyWithValue("newClusterIP", "172.21.1.254"))
-			Expect(f.services()).To(HaveKeyWithValue("team-a/web", HaveField("Spec.ClusterIP", "172.21.1.254")))
-		})
-
-		DescribeTable("restores the original clusterIP of a Service whose replacement gets an IP outside the Windows subnet",
-			func(assigned string) {
-				f := newClusterFixture()
-				svc := f.windowsScenario()
-				logs := captureLogs()
-				f.admitWith(func(*corev1.Service) string { return assigned })
-				var deletedServices []*corev1.Service
-				f.clientset.PrependReactor("delete", "services", func(action k8stesting.Action) (bool, runtime.Object, error) {
-					deletion := action.(k8stesting.DeleteActionImpl)
-					if stored, err := f.clientset.Tracker().Get(servicesResource, deletion.GetNamespace(), deletion.GetName()); err == nil {
-						deletedServices = append(deletedServices, stored.(*corev1.Service).DeepCopy())
-					}
-					return false, nil, nil
-				})
-
-				f.runPasses()
-
-				Expect(deletedServices).To(HaveLen(2))
-				replacement := deletedServices[1]
-				Expect(replacement.Spec.ClusterIP).To(Equal(assigned))
-				deleted := f.deleted()
-				Expect(deleted).To(HaveLen(2))
-				Expect(deleted[1].preconditions).To(Equal(
-					&metav1.Preconditions{UID: new(replacement.UID), ResourceVersion: new(replacement.ResourceVersion)}))
-				created := f.created()
-				Expect(created).To(HaveLen(2))
-				Expect(created[0].service.Spec.ClusterIP).To(BeEmpty())
-				Expect(created[1].service.Spec.ClusterIP).To(Equal(svc.Spec.ClusterIP))
-				Expect(created[1].service.Spec.ClusterIPs).To(Equal(svc.Spec.ClusterIPs))
-				Expect(created[1].service.Annotations).NotTo(HaveKey(markerAnnotation))
-				Expect(logs.record("[Reconcile] Replacement of Service did not get a clusterIP of the Windows subnet, deleting it")).To(And(
-					HaveKeyWithValue(slog.LevelKey, "WARN"), HaveKeyWithValue("newClusterIP", assigned)))
-				record := logs.record("[Reconcile] Restored Service with its original clusterIP")
-				expectOutcome(record, "WARN", true)
-				Expect(record).To(HaveKeyWithValue("error",
-					fmt.Sprintf("the replacement got clusterIP %s outside the Windows subnet", assigned)))
-				Expect(logs.records("[Reconcile] Recreated Service")).To(BeEmpty())
-				Expect(f.services()).To(HaveKeyWithValue("team-a/web", HaveField("Spec.ClusterIP", svc.Spec.ClusterIP)))
-
-				// The restored Service has no marker, so it is never recreated again.
-				f.clientset.ClearActions()
-				f.reconciler.trigger("team-a")
-				f.runPasses()
-				Expect(f.writes()).To(BeEmpty())
-			},
-			Entry("allocated by the kube-apiserver without the webhook", "172.21.229.180"),
-			Entry("of the Linux subnet", "172.21.0.60"),
-			Entry("reserved in the Windows subnet", "172.21.1.10"),
-		)
-
-		DescribeTable("keeps a replacement with an IP outside the Windows subnet that it cannot delete safely",
-			func(interfere func(f *clusterFixture) error, message, level string, kept bool) {
-				f := newClusterFixture()
-				f.windowsScenario()
-				logs := captureLogs()
-				f.admitWith(func(*corev1.Service) string { return "172.21.229.180" })
-				deletes := 0
-				f.clientset.PrependReactor("delete", "services", func(k8stesting.Action) (bool, runtime.Object, error) {
-					deletes++
-					if deletes == 2 {
-						if err := interfere(f); err != nil {
-							return true, nil, err
-						}
-					}
-					return false, nil, nil
-				})
-
-				f.runPasses()
-
-				Expect(f.actions("delete", "services")).To(Equal(2))
-				Expect(f.deleted()).To(HaveLen(1))
-				Expect(f.created()).To(HaveLen(1))
-				record := logs.record(message)
-				expectOutcome(record, level, false)
-				Expect(record).To(HaveKeyWithValue("newClusterIP", "172.21.229.180"))
-				Expect(logs.String()).NotTo(ContainSubstring("original clusterIP"))
-				if kept {
-					Expect(f.services()).To(HaveKeyWithValue("team-a/web", HaveField("Spec.ClusterIP", "172.21.229.180")))
-				} else {
-					Expect(f.services()).NotTo(HaveKey("team-a/web"))
-				}
-			},
-			Entry("because it changed", func(f *clusterFixture) error {
-				f.updateService(f.services()["team-a/web"])
-				return nil
-			}, "[Reconcile] Replacement of Service changed concurrently, it keeps its clusterIP outside the Windows subnet", "ERROR", true),
-			Entry("because it was deleted", func(f *clusterFixture) error {
-				Expect(f.clientset.Tracker().Delete(servicesResource, "team-a", "web")).To(Succeed())
-				return nil
-			}, "[Reconcile] Replacement of Service was deleted concurrently, skipping the restore", "WARN", false),
-			Entry("because its delete failed", func(*clusterFixture) error {
-				return k8serrors.NewInternalError(errors.New("etcd unavailable"))
-			}, "[Reconcile] Failed to delete the replacement of Service, it keeps its clusterIP outside the Windows subnet", "ERROR", true),
-		)
-
-		DescribeTable("accepts only an IP of the Windows subnet that is not reserved",
-			func(ip string, accepted bool) {
-				allocator, err := NewIPAllocator(defaultLinuxSubnet, defaultWindowsSubnet, defaultReservedIPs)
-				Expect(err).NotTo(HaveOccurred())
-
-				Expect(allocator.IsInWindowsSubnet(ip)).To(Equal(accepted))
-			},
-			Entry(nil, "172.21.1.50", true),
-			Entry(nil, "172.21.1.254", true),
-			Entry(nil, "172.21.1.49", false),
-			Entry(nil, "172.21.1.255", false),
-			Entry(nil, "172.21.0.50", false),
-			Entry(nil, "172.21.229.180", false),
-			Entry(nil, "", false),
-			Entry(nil, "invalid", false),
-			Entry(nil, "fd00::1", false),
-		)
-	})
 })
 
 var (
@@ -1596,8 +1468,6 @@ type clusterFixture struct {
 	creates []createRecord
 	updates []updateRecord
 	uids    int
-	// assign replaces the assignment of a clusterIP to a created Service.
-	assign func(*corev1.Service) string
 }
 
 func newClusterFixture() *clusterFixture {
@@ -1716,14 +1586,6 @@ func (f *clusterFixture) registerReactors() {
 			return true, sent, nil
 		}
 		svc := sent.DeepCopy()
-		if svc.Spec.ClusterIP == "" {
-			ip, err := f.assignClusterIP(svc)
-			if err != nil {
-				return true, nil, err
-			}
-			svc.Spec.ClusterIP = ip
-			svc.Spec.ClusterIPs = []string{ip}
-		}
 		svc.UID = f.nextUID()
 		svc.ResourceVersion = "1"
 		svc.CreationTimestamp = metav1.NewTime(f.clock.Now())
@@ -1788,44 +1650,6 @@ func (f *clusterFixture) nextUID() types.UID {
 	defer f.mu.Unlock()
 	f.uids++
 	return types.UID(fmt.Sprintf("uid-%d", f.uids))
-}
-
-// admitWith makes assign choose the clusterIP that the kube-apiserver assigns
-// to a Service created without one, e.g. as it does when it bypasses the
-// webhook. assign runs while the clientset is locked, so it may only use the
-// tracker.
-func (f *clusterFixture) admitWith(assign func(*corev1.Service) string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.assign = assign
-}
-
-// assignClusterIP returns the clusterIP that the kube-apiserver assigns to svc,
-// which is created without one. The fake clientset does not call the webhook,
-// so unless admitWith replaced the assignment, it assigns the highest free IP
-// of the Windows subnet, as if the webhook admitted svc for Windows backends;
-// the lowest IPs remain for the specs that admit Services through the handler.
-func (f *clusterFixture) assignClusterIP(svc *corev1.Service) (string, error) {
-	f.mu.Lock()
-	assign := f.assign
-	f.mu.Unlock()
-	if assign != nil {
-		return assign(svc), nil
-	}
-	list, err := f.clientset.Tracker().List(servicesResource, corev1.SchemeGroupVersion.WithKind("Service"), "")
-	if err != nil {
-		return "", err
-	}
-	used := map[string]bool{}
-	for _, stored := range list.(*corev1.ServiceList).Items {
-		used[stored.Spec.ClusterIP] = true
-	}
-	for host := 254; host >= defaultReservedIPs; host-- {
-		if ip := fmt.Sprintf("172.21.1.%d", host); !used[ip] {
-			return ip, nil
-		}
-	}
-	return "", errors.New("the Windows subnet is exhausted")
 }
 
 // persist stores svc as the kube-apiserver does after its admission.

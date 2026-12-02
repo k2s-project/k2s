@@ -384,21 +384,15 @@ func (h *WebhookHandler) detectOSFromPods(ctx context.Context, namespace string,
 
 // IsInLinuxSubnet checks whether the given IP falls within the Linux ClusterIP range.
 func (a *IPAllocator) IsInLinuxSubnet(ip string) bool {
-	return inRange(ip, a.linuxStart, a.linuxEnd)
-}
-
-// IsInWindowsSubnet checks whether the given IP falls within the Windows ClusterIP range.
-func (a *IPAllocator) IsInWindowsSubnet(ip string) bool {
-	return inRange(ip, a.windowsStart, a.windowsEnd)
-}
-
-// inRange reports whether ip is an IPv4 address from start to end.
-func inRange(ip string, start, end net.IP) bool {
-	parsed := net.ParseIP(ip).To4()
+	parsed := net.ParseIP(ip)
 	if parsed == nil {
 		return false
 	}
-	return !bytesGreater(dupIP(start), parsed) && !bytesGreater(parsed, dupIP(end))
+	parsed = parsed.To4()
+	if parsed == nil {
+		return false
+	}
+	return !bytesGreater(dupIP(a.linuxStart), parsed) && !bytesGreater(parsed, dupIP(a.linuxEnd))
 }
 
 // IPAllocator manages IP allocation from Linux and Windows subnets.

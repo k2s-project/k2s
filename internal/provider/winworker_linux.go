@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/k2s-project/k2s/internal/core/clusterconfig"
 	"github.com/k2s-project/k2s/internal/core/config"
 	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/host"
@@ -456,7 +457,7 @@ func (c *winWorkerClient) resolveLinuxNodeSSHConfig(node clusterNode) (sshConfig
 	}
 	user := strings.TrimSpace(node.SSHUser)
 	if user == "" {
-		return sshConfig{}, fmt.Errorf("Linux worker node %q has no configured SSH user in setup.json", node.Name)
+		return sshConfig{}, fmt.Errorf("Linux worker node %q has no configured SSH user in cluster.json", node.Name)
 	}
 	home := strings.TrimSpace(c.getenv("HOME"))
 	if home == "" {
@@ -561,8 +562,8 @@ func readSetupNodes(configDir string) map[string]setupNodeEntry {
 	if configDir == "" {
 		return result
 	}
-	setupPath := filepath.Join(configDir, definitions.K2sRuntimeConfigFileName)
-	data, err := os.ReadFile(setupPath)
+	clusterPath := clusterconfig.ConfigPath(configDir)
+	data, err := os.ReadFile(clusterPath)
 	if err != nil {
 		return result
 	}

@@ -619,14 +619,17 @@ func TestWinWorker_ResolveNodeTarget(t *testing.T) {
 
 func TestWinWorker_MultiNodeDiscoveryAndSelection(t *testing.T) {
 	configDir := t.TempDir()
-	setupJSON := `{
-		"LinuxOnly": false,
+	setupJSON := `{"LinuxOnly": false}`
+	if err := os.WriteFile(filepath.Join(configDir, definitions.K2sRuntimeConfigFileName), []byte(setupJSON), 0644); err != nil {
+		t.Fatal(err)
+	}
+	clusterJSON := `{
 		"nodes": [
 			{"Name": "debian-worker-arm64", "IpAddress": "192.168.50.21", "Username": "k2sworker", "NodeType": "HOST", "Role": "worker", "OS": "linux"},
 			{"Name": "debian-worker-ip-fallback", "IpAddress": "192.168.50.22", "Username": "fallbackuser", "NodeType": "HOST", "Role": "worker", "OS": "linux"}
 		]
 	}`
-	if err := os.WriteFile(filepath.Join(configDir, definitions.K2sRuntimeConfigFileName), []byte(setupJSON), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(configDir, "cluster.json"), []byte(clusterJSON), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -693,7 +696,7 @@ func TestWinWorker_MultiNodeDiscoveryAndSelection(t *testing.T) {
 			t.Fatalf("unexpected external worker node: %+v", nodes[1])
 		}
 		if nodes[2].IP != "192.168.50.22" || nodes[2].SSHUser != "fallbackuser" {
-			t.Fatalf("expected setup.json IP fallback for node 2, got: %+v", nodes[2])
+			t.Fatalf("expected cluster.json IP fallback for node 2, got: %+v", nodes[2])
 		}
 		if nodes[3].OS != "windows" || nodes[3].IsLocal || nodes[3].IP != "172.19.1.101" {
 			t.Fatalf("unexpected windows node: %+v", nodes[3])

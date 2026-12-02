@@ -1100,38 +1100,52 @@ function Test-IsContainerdStorage([string]$ContainerdPath) {
 }
 
 function Remove-WindowsSnapshotterLayers([string]$ContainerdDir) {
-    $snapshotsPath = Join-Path $ContainerdDir 'root\io.containerd.snapshotter.v1.windows\snapshots'
-    if (-not (Test-Path $snapshotsPath)) {
-        return
-    }
-    if (-not (Test-Path $zapExe)) {
-        return
-    }
-    Get-ChildItem -Path $snapshotsPath -Directory -ErrorAction SilentlyContinue |
-        Sort-Object -Property { if ($_.Name -match '^\d+$') { [long]$_.Name } else { -1 } } -Descending |
-        ForEach-Object {
-            & $zapExe -folder $_.FullName *> $null
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $snapshotsPath = Join-Path $ContainerdDir 'root\io.containerd.snapshotter.v1.windows\snapshots'
+        if (-not (Test-Path $snapshotsPath)) {
+            return
         }
+        if (-not (Test-Path $zapExe)) {
+            return
+        }
+        Get-ChildItem -Path $snapshotsPath -Directory -ErrorAction SilentlyContinue |
+            Sort-Object -Property { if ($_.Name -match '^\d+$') { [long]$_.Name } else { -1 } } -Descending |
+            ForEach-Object {
+                & $zapExe -folder $_.FullName *> $null
+            }
+    }
+    finally {
+        $ErrorActionPreference = $prevPref
+    }
 }
 
 function Remove-StorageDir([string]$dir) {
     if (-not $dir -or -not (Test-Path $dir)) { return }
-    for ($attempt = 1; $attempt -le $maxRetry; $attempt++) {
-        takeown /a /r /d Y /F $dir *> $null
-        icacls $dir /grant Administrators:F /t /C *> $null
-        Get-ChildItem -Path $dir -Force -Recurse -Attributes Reparsepoint -ErrorAction SilentlyContinue | ForEach-Object {
-            $n = $_.FullName.Trim('\')
-            fsutil reparsepoint delete "$n" *> $null
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        for ($attempt = 1; $attempt -le $maxRetry; $attempt++) {
+            takeown /a /r /d Y /F $dir *> $null
+            icacls $dir /grant Administrators:F /t /C *> $null
+            Get-ChildItem -Path $dir -Force -Recurse -Attributes Reparsepoint -ErrorAction SilentlyContinue | ForEach-Object {
+                $n = $_.FullName.Trim('\')
+                fsutil reparsepoint delete "$n" *> $null
+            }
+            Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
+            if (-not (Test-Path $dir)) { return }
+            Start-Sleep -Seconds 2
         }
-        Remove-Item -Path $dir -Recurse -Force -ErrorAction SilentlyContinue
-        if (-not (Test-Path $dir)) { return }
-        Start-Sleep -Seconds 2
+        if ((Test-Path $dir) -and $forceZap -and (Test-Path $zapExe)) {
+            & $zapExe -folder $dir
+        }
+        if (Test-Path $dir) {
+            throw "Failed to clean storage directory: $dir"
+        }
     }
-    if ((Test-Path $dir) -and $forceZap -and (Test-Path $zapExe)) {
-        & $zapExe -folder $dir
-    }
-    if (Test-Path $dir) {
-        throw "Failed to clean storage directory: $dir"
+    finally {
+        $ErrorActionPreference = $prevPref
     }
 }
 

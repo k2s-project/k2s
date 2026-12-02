@@ -1734,16 +1734,13 @@ func TestLinuxImageProvider_PR3473Fixes(t *testing.T) {
 			return ""
 		}
 
-		// Write setup.json with external Linux worker SSH username.
-		setupCfg := map[string]any{
-			"SetupType":  "k2s",
-			"LinuxOnly":  true,
-			"Registries": []any{},
+		// Write cluster.json with external Linux worker SSH username.
+		clusterCfg := map[string]any{
 			"nodes": []map[string]any{
 				{"Name": "debian-worker-01", "IpAddress": "10.0.0.20", "Username": "k2sworker", "OS": "linux", "Role": "worker"},
 			},
 		}
-		if err := kjson.ToFile(filepath.Join(configDir, definitions.K2sRuntimeConfigFileName), &setupCfg); err != nil {
+		if err := kjson.ToFile(filepath.Join(configDir, "cluster.json"), &clusterCfg); err != nil {
 			t.Fatal(err)
 		}
 

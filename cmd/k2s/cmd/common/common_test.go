@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/k2s-project/k2s/internal/core/clusterconfig"
 	"github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/providers/kubeconfig"
@@ -69,6 +70,22 @@ var _ = Describe("common", func() {
 			Expect(ValidateNodeSelector("windows", runtimeConfig)).To(HaveOccurred())
 			Expect(ValidateNodeSelector("win-worker", runtimeConfig)).To(HaveOccurred())
 			Expect(ValidateNodeSelector("k2s-win-worker", runtimeConfig)).To(HaveOccurred())
+		})
+
+		It("allows configured external Linux workers and multi-node selectors from cluster.json on Linux-only setups", func() {
+			installConfig := config.NewK2sInstallConfig("k2s", true, "1.0.0", false, false)
+			cpConfig := config.NewK2sControlPlaneConfig("k2s-cp")
+			runtimeConfig := config.NewK2sRuntimeConfig(nil, installConfig, cpConfig)
+			clusterCfg := &clusterconfig.Cluster{
+				Nodes: []clusterconfig.Node{
+					{Name: "debian-worker-01", OS: clusterconfig.OsTypeLinux, Role: clusterconfig.RoleWorker},
+				},
+			}
+
+			Expect(validateNodeSelectorWithClusterConfig("debian-worker-01", runtimeConfig, clusterCfg)).To(Succeed())
+			Expect(validateNodeSelectorWithClusterConfig("k2s-cp,debian-worker-01", runtimeConfig, clusterCfg)).To(Succeed())
+			Expect(validateNodeSelectorWithClusterConfig("unknown-node", runtimeConfig, clusterCfg)).To(HaveOccurred())
+			Expect(validateNodeSelectorWithClusterConfig("k2s-cp,windows", runtimeConfig, clusterCfg)).To(HaveOccurred())
 		})
 	})
 

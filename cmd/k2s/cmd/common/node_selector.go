@@ -11,7 +11,9 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/k2s-project/k2s/cmd/k2s/utils"
+	"github.com/k2s-project/k2s/internal/core/clusterconfig"
 	contracts "github.com/k2s-project/k2s/internal/contracts/config"
+	"github.com/k2s-project/k2s/internal/host"
 )
 
 // ParseNodeSelector reads the nodes/node flags (identified by nodeFlagName and nodesFlagName) and
@@ -56,25 +58,20 @@ func IsNodeSelectorEmpty(selector string) bool {
 	return true
 }
 
-// ValidateNodeSelector validates a node selector against the runtime configuration.
-// On Linux-only installations, it rejects multi-node selectors, Windows-worker selectors,
-// and unknown non-local hostnames.
+// ValidateNodeSelector validates a node selector against the runtime configuration
+// and any external Linux worker nodes recorded in cluster.json.
 func ValidateNodeSelector(nodeSelector string, runtimeConfig *contracts.K2sRuntimeConfig) error {
+	clusterCfg, _ := clusterconfig.Read(host.K2sConfigDir())
+	return validateNodeSelectorWithClusterConfig(nodeSelector, runtimeConfig, clusterCfg)
+}
+
+func validateNodeSelectorWithClusterConfig(nodeSelector string, runtimeConfig *contracts.K2sRuntimeConfig, clusterCfg *clusterconfig.Cluster) error {
 	if IsNodeSelectorEmpty(nodeSelector) {
 		return nil
 	}
 
 	if runtimeConfig == nil || runtimeConfig.InstallConfig() == nil || !runtimeConfig.InstallConfig().LinuxOnly() {
 		return nil
-	}
-
-	if strings.Contains(nodeSelector, ",") {
-		return fmt.Errorf("multi-node selection '%s' is not supported on a Linux-only installation; only the local Linux host is available", nodeSelector)
-	}
-
-	lower := strings.ToLower(strings.TrimSpace(nodeSelector))
-	if isWindowsWorkerSelector(lower) {
-		return fmt.Errorf("node '%s' is a Windows worker node; Linux-only installations do not contain Windows worker nodes", nodeSelector)
 	}
 
 	var cpHostname string
@@ -84,15 +81,45 @@ func ValidateNodeSelector(nodeSelector string, runtimeConfig *contracts.K2sRunti
 	localHost, _ := os.Hostname()
 	localHost = strings.ToLower(localHost)
 
-	if lower != "linux" && (cpHostname == "" || lower != cpHostname) && (localHost == "" || lower != localHost) {
-		hostname := ""
-		if runtimeConfig.ControlPlaneConfig() != nil {
-			hostname = runtimeConfig.ControlPlaneConfig().Hostname()
+	knownLinuxWorkers := make(map[string]bool)
+	if clusterCfg != nil {
+		for _, n := range clusterCfg.Nodes {
+			if strings.EqualFold(string(n.OS), string(clusterconfig.OsTypeLinux)) || n.OS == "" {
+				if name := strings.ToLower(strings.TrimSpace(n.Name)); name != "" {
+					knownLinuxWorkers[name] = true
+				}
+			}
 		}
-		if hostname == "" {
-			hostname = localHost
+	}
+
+	if strings.Contains(nodeSelector, ",") && len(knownLinuxWorkers) == 0 {
+		return fmt.Errorf("multi-node selection '%s' is not supported on a Linux-only installation; only the local Linux host is available", nodeSelector)
+	}
+
+	for _, rawPart := range strings.Split(nodeSelector, ",") {
+		part := strings.TrimSpace(rawPart)
+		if part == "" {
+			continue
 		}
-		return fmt.Errorf("node '%s' is not part of this cluster; Linux-only installation only targets the local host node ('%s')", nodeSelector, hostname)
+		lower := strings.ToLower(part)
+		if isWindowsWorkerSelector(lower) {
+			return fmt.Errorf("node '%s' is a Windows worker node; Linux-only installations do not contain Windows worker nodes", part)
+		}
+
+		isLocal := lower == "linux" || (cpHostname != "" && lower == cpHostname) || (localHost != "" && lower == localHost)
+		if !isLocal && !knownLinuxWorkers[lower] {
+			hostname := ""
+			if runtimeConfig.ControlPlaneConfig() != nil {
+				hostname = runtimeConfig.ControlPlaneConfig().Hostname()
+			}
+			if hostname == "" {
+				hostname = localHost
+			}
+			if len(knownLinuxWorkers) > 0 {
+				return fmt.Errorf("node '%s' is not part of this cluster", part)
+			}
+			return fmt.Errorf("node '%s' is not part of this cluster; Linux-only installation only targets the local host node ('%s')", part, hostname)
+		}
 	}
 
 	return nil

@@ -1324,8 +1324,8 @@ func TestLinuxImageProvider_ReviewFixes(t *testing.T) {
 		if err := p.Build(ImageBuildConfig{InputFolder: ctxDir, ImageName: "winapp", Windows: true}); err != nil {
 			t.Fatalf("Build with custom proxy failed: %v", err)
 		}
-		if !strings.Contains(strings.Join(psScripts, "\n"), "Install-WinDocker -Proxy 'http://10.0.0.1:3128'") {
-			t.Errorf("expected custom proxy in Install-WinDocker call")
+		if !strings.Contains(strings.Join(psScripts, "\n"), "Install-WinDocker -Proxy 'http://10.0.0.1:3128' -AutoStart") {
+			t.Errorf("expected custom proxy and -AutoStart in Install-WinDocker call")
 		}
 
 		// Without proxy in windows-worker.json -> fallback to winDefaultProxy
@@ -1336,8 +1336,8 @@ func TestLinuxImageProvider_ReviewFixes(t *testing.T) {
 		if err := p.Build(ImageBuildConfig{InputFolder: ctxDir, ImageName: "winapp", Windows: true}); err != nil {
 			t.Fatalf("Build with default proxy failed: %v", err)
 		}
-		if !strings.Contains(strings.Join(psScripts, "\n"), "Install-WinDocker -Proxy '"+winDefaultProxy+"'") {
-			t.Errorf("expected default proxy %q in Install-WinDocker call", winDefaultProxy)
+		if !strings.Contains(strings.Join(psScripts, "\n"), "Install-WinDocker -Proxy '"+winDefaultProxy+"' -AutoStart") {
+			t.Errorf("expected default proxy %q and -AutoStart in Install-WinDocker call", winDefaultProxy)
 		}
 	})
 }
@@ -1629,6 +1629,17 @@ func TestLinuxImageProvider_PR3473Fixes(t *testing.T) {
 		genericIdx := strings.Index(psScript, "Remove-StorageDir $containerdDir")
 		if validateIdx == -1 || layersIdx == -1 || genericIdx == -1 || !(validateIdx < layersIdx && layersIdx < genericIdx) {
 			t.Fatalf("expected order validate (%d) < Remove-WindowsSnapshotterLayers (%d) < Remove-StorageDir (%d)", validateIdx, layersIdx, genericIdx)
+		}
+		for _, want := range []string{
+			"function Test-IsDockerStorage",
+			"Test-IsDockerStorage -DockerPath $dockerDir",
+			"finally {",
+			"Start-Service -Name 'containerd'",
+			"failed to restart containerd",
+		} {
+			if !strings.Contains(psScript, want) {
+				t.Errorf("expected Docker validation / finally recovery %q in PS script", want)
+			}
 		}
 	})
 

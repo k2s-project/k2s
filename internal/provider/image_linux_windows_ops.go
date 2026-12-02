@@ -176,7 +176,7 @@ $svc = Get-Service -Name 'docker' -ErrorAction SilentlyContinue
 if ($null -eq $svc) {
     if (Test-Path %s) {
         Import-Module %s -Force
-        Install-WinDocker -Proxy %s
+        Install-WinDocker -Proxy %s -AutoStart
     } else {
         & %s --register-service
         Start-Service -Name 'docker'
@@ -1099,6 +1099,22 @@ function Test-IsContainerdStorage([string]$ContainerdPath) {
     return $false
 }
 
+function Test-IsDockerStorage([string]$DockerPath) {
+    if ([string]::IsNullOrWhiteSpace($DockerPath) -or -not (Test-Path $DockerPath)) {
+        return $false
+    }
+    $children = @(Get-ChildItem -Path $DockerPath -Force -ErrorAction SilentlyContinue)
+    if ($children.Count -eq 0) {
+        return $true
+    }
+    foreach ($marker in @('windowsfilter', 'image', 'containers', 'volumes', 'network', 'tmp', 'swarm', 'plugins')) {
+        if (Test-Path (Join-Path $DockerPath $marker)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Remove-WindowsSnapshotterLayers([string]$ContainerdDir) {
     $prevPref = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
@@ -1153,12 +1169,25 @@ $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($containerdDir)) {
     throw "Containerd storage path is empty. Aborting cleanup."
 }
-if ($containerdDir.Trim().TrimEnd('\') -match '^[A-Za-z]:$') {
+$containerdDir = [System.IO.Path]::GetFullPath($containerdDir.Trim()).TrimEnd('\')
+if ($containerdDir -match '^[A-Za-z]:$') {
     throw "Refusing to clean drive root '$containerdDir'. Aborting cleanup - no ownership changes or deletions were performed."
 }
 if (Test-Path $containerdDir) {
     if (-not (Test-IsContainerdStorage -ContainerdPath $containerdDir)) {
         throw "The specified path '$containerdDir' does not appear to be a valid containerd storage directory (expected 'root' and 'state' subdirectories containing 'io.containerd.*' runtime directories). Aborting cleanup - no ownership changes or deletions were performed."
+    }
+}
+if (-not [string]::IsNullOrWhiteSpace($dockerDir)) {
+    if (-not [System.IO.Path]::IsPathRooted($dockerDir.Trim())) {
+        throw "Docker storage path '$dockerDir' must be an absolute path. Aborting cleanup."
+    }
+    $dockerDir = [System.IO.Path]::GetFullPath($dockerDir.Trim()).TrimEnd('\')
+    if ($dockerDir -match '^[A-Za-z]:$') {
+        throw "Refusing to clean drive root '$dockerDir'. Aborting cleanup - no ownership changes or deletions were performed."
+    }
+    if ((Test-Path $dockerDir) -and -not (Test-IsDockerStorage -DockerPath $dockerDir)) {
+        throw "The specified path '$dockerDir' does not appear to be a valid Docker storage directory. Aborting cleanup - no ownership changes or deletions were performed."
     }
 }
 
@@ -1174,17 +1203,40 @@ Get-Process -Name 'containerd-shim-runhcs-v1' -ErrorAction SilentlyContinue |
     ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
 
 $ErrorActionPreference = 'Stop'
-if (Test-Path $containerdDir) {
-    Remove-WindowsSnapshotterLayers -ContainerdDir $containerdDir
-    Remove-StorageDir $containerdDir
+$cleanupErr = $null
+$restartErr = $null
+try {
+    if (Test-Path $containerdDir) {
+        Remove-WindowsSnapshotterLayers -ContainerdDir $containerdDir
+        Remove-StorageDir $containerdDir
+    }
+    if ($dockerDir -and (Test-Path $dockerDir)) {
+        Remove-StorageDir $dockerDir
+    }
 }
-if ($dockerDir) {
-    Remove-StorageDir $dockerDir
+catch {
+    $cleanupErr = $_
 }
-
-$cSvc = Get-Service -Name 'containerd' -ErrorAction SilentlyContinue
-if ($null -ne $cSvc) {
-    Start-Service -Name 'containerd' -ErrorAction SilentlyContinue
+finally {
+    $cSvc = Get-Service -Name 'containerd' -ErrorAction SilentlyContinue
+    if ($null -ne $cSvc) {
+        try {
+            $ErrorActionPreference = 'Stop'
+            Start-Service -Name 'containerd'
+        }
+        catch {
+            $restartErr = $_
+        }
+    }
+}
+if ($null -ne $cleanupErr -and $null -ne $restartErr) {
+    throw "Cleanup failed ($($cleanupErr.Exception.Message)); additionally failed to restart containerd ($($restartErr.Exception.Message))"
+}
+if ($null -ne $cleanupErr) {
+    throw $cleanupErr
+}
+if ($null -ne $restartErr) {
+    throw "Cleanup succeeded, but failed to restart containerd: $($restartErr.Exception.Message)"
 }
 `, psSingleQuote(cfg.Containerd), psSingleQuote(dockerDir), maxRetry, cfg.ForceZap,
 		psSingleQuote(winZapExe),

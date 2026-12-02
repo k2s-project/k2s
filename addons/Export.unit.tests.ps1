@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 BeforeAll {
-    foreach ($source in @('export.module.psm1', 'oci.module.psm1', 'Export.ps1', 'Import.ps1',
+    foreach ($source in @('addons.module.psm1', 'export.module.psm1', 'oci.module.psm1', 'Export.ps1', 'Import.ps1',
             'common\manifests\addon-sync\base\scripts\Sync-Addons.ps1')) {
         $tokens = $null
         $errors = $null
@@ -12,7 +12,7 @@ BeforeAll {
         foreach ($function in $ast.FindAll({
                     param($node)
                     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-                    $node.Name -in @('Copy-AddonSharedScripts', 'New-TarGzArchive', 'Expand-TarGzArchive', 'Expand-TarGz')
+                    $node.Name -in @('Get-AddonDebianPackageCacheName', 'Copy-AddonSharedScripts', 'New-TarGzArchive', 'Expand-TarGzArchive', 'Expand-TarGz')
                 }, $true)) {
             . ([scriptblock]::Create($function.Extent.Text))
         }
@@ -24,6 +24,12 @@ BeforeAll {
                 }, $true)
             if ($null -eq $block) { throw 'Shared scripts export layer was not found.' }
             $script:exportSharedLayer = [scriptblock]::Create($block.Extent.Text)
+            $block = $ast.Find({
+                    param($node)
+                    $node -is [System.Management.Automation.Language.IfStatementAst] -and
+                    $node.Clauses[0].Item1.Extent.Text -eq '$debianPackages'
+                }, $true)
+            $script:exportDebianPackages = [scriptblock]::Create($block.Extent.Text)
             $ast.Extent.Text | Should -Match 'Copy-AddonSharedScripts -AddonPath \$manifest.dir.path -ImplementationPath \$dirPath -DestinationPath \$sharedScriptsStaging'
         }
         if ($source -eq 'Import.ps1' -or $source -like '*Sync-Addons.ps1') {
@@ -45,6 +51,50 @@ BeforeAll {
     function Write-Log { param($Message, [switch]$Console) }
     function Write-SyncLog { param($Message) }
     function Add-ContentToBlobs { param($BlobsDir, $SourcePath, [switch]$Move) }
+    function Get-DebianPackageAvailableOffline { param($Addon, $Implementation, $Package) }
+    function Invoke-CmdOnControlPlaneViaSSHKey { param($CmdToExecute, $Timeout) }
+    function Copy-FromControlPlaneViaSSHKey { [CmdletBinding()]param($Source, $Target) }
+}
+
+Describe 'Offline Debian package export' -Tag 'unit', 'ci', 'addon' {
+    BeforeEach {
+        $manifest = @{ metadata = @{ name = 'storage' } }
+        $implementation = @{ name = 'smb' }
+        $addonName = 'storage smb'
+        $debianPackages = @('cifs-utils')
+        $packagesStaging = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        Mock Get-DebianPackageAvailableOffline { $true }
+        Mock Invoke-CmdOnControlPlaneViaSSHKey { throw 'Unexpected Debian package download' }
+    }
+
+    It 'copies the cached SMB package without downloading it again' {
+        Mock Copy-FromControlPlaneViaSSHKey {
+            $packageDir = Join-Path $Target 'cifs-utils'
+            New-Item -ItemType Directory -Path $packageDir | Out-Null
+            Set-Content -LiteralPath (Join-Path $packageDir 'cifs-utils_1_amd64.deb') -Value 'test package'
+        }
+        . $script:exportDebianPackages
+
+        Should -Invoke Copy-FromControlPlaneViaSSHKey -Times 1 -Exactly -ParameterFilter { $Source -eq '.storage_smb/*' }
+        Should -Invoke Invoke-CmdOnControlPlaneViaSSHKey -Times 0 -Exactly
+    }
+
+    It 'fails when a successful copy stages only a dependency' {
+        Mock Copy-FromControlPlaneViaSSHKey {
+            $packageDir = Join-Path $Target 'cifs-utils'
+            New-Item -ItemType Directory -Path $packageDir | Out-Null
+            Set-Content -LiteralPath (Join-Path $packageDir 'libtalloc2_1_amd64.deb') -Value 'test dependency'
+        }
+        { . $script:exportDebianPackages } | Should -Throw "*Required Debian package 'cifs-utils' is missing*"
+    }
+
+    It 'fails before copying if downloading the missing package fails' {
+        Mock Get-DebianPackageAvailableOffline { $false }
+        Mock Invoke-CmdOnControlPlaneViaSSHKey { @{ Success = $false; Output = 'apt failed' } }
+        Mock Copy-FromControlPlaneViaSSHKey {}
+        { . $script:exportDebianPackages } | Should -Throw "*Failed to cache Debian package 'cifs-utils'*"
+        Should -Invoke Copy-FromControlPlaneViaSSHKey -Times 0 -Exactly
+    }
 }
 
 Describe 'Shared addon scripts export and import' -Tag 'unit', 'ci', 'addon' {

@@ -110,8 +110,16 @@ if ($Script -and $Script.Contains("-ShowLogs")) {
 
 #Set-PSDebug -Trace 1
 
+$script:terminatingError = $null
+
 & {
-    Invoke-Expression $Script
+    try {
+        Invoke-Expression $Script
+    }
+    catch {
+        $script:terminatingError = $_
+        $_
+    }
 } *>&1 | ForEach-Object {
     if ($_ -is [System.Management.Automation.ErrorRecord] -and -not($_ -match "^\[\d{2}:\d{2}:\d{2}\]")) {
         # if an error occurs during install stop installation immediately
@@ -141,4 +149,9 @@ if ($Script -and $Script.Contains("-ShowLogs")) {
         # Any other message which is not captured from Write-Log or other streams, log it to console and file
         Write-Log $_
     }
+}
+
+if ($null -ne $script:terminatingError -and $Script -match ".*\\Start.*\.ps1") {
+    Write-Log "Startup failed!"
+    exit 1
 }

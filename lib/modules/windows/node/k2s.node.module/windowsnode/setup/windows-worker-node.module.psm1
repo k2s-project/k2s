@@ -211,7 +211,12 @@ function Start-WindowsWorkerNode {
     
     Write-Log 'Starting Kubernetes services on the Windows node' -Console
     Start-ServiceAndSetToAutoStart -Name 'containerd'
-    Start-WinHttpProxy -OnlyProxy
+    if (Get-Service -Name 'httpproxy' -ErrorAction SilentlyContinue) {
+        Start-WinHttpProxy -OnlyProxy
+    }
+    else {
+        Write-Log "[HttpProxy] Service 'httpproxy' is not installed on this Windows worker; skipping local proxy readiness check"
+    }
     Confirm-LoopbackAdapterIP
 
     # Remove broken flannel routes on Loopbackk2s BEFORE starting flanneld.

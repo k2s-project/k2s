@@ -190,12 +190,16 @@ Describe 'Protect-HttpProxySensitiveText' -Tag 'unit', 'ci', 'httpproxy' {
         $result | Should -Not -Match 'svc|p@ss!'
     }
 
-    It 'redacts URL userinfo containing semicolons and commas' {
+    It 'redacts URL userinfo containing semicolons, commas, and apostrophes' {
         $semi = Protect-HttpProxySensitiveText -Text 'http://alice:p;ss@proxy.example:3128'
         $comma = Protect-HttpProxySensitiveText -Text 'https://alice:p,ss@proxy.example:3128'
+        $apostrophe = Protect-HttpProxySensitiveText -Text "http://alice:Secret'Pass@proxy.example:3128"
+        $schemelessApostrophe = Protect-HttpProxySensitiveText -Text "alice:Secret'Pass@proxy.example:3128"
 
         $semi | Should -Be 'http://[REDACTED]@proxy.example:3128'
         $comma | Should -Be 'https://[REDACTED]@proxy.example:3128'
+        $apostrophe | Should -Be 'http://[REDACTED]@proxy.example:3128'
+        $schemelessApostrophe | Should -Be '[REDACTED]@proxy.example:3128'
     }
 
     It 'redacts credential key/value pairs and authorization headers' {
@@ -708,6 +712,48 @@ Describe 'Start-WinHttpProxy' -Tag 'unit', 'ci', 'httpproxy' {
         Should -Invoke Start-ServiceAndSetToAutoStart -Times 2 -Exactly
         Should -Invoke Confirm-LoopbackAdapterIP -Times 0 -Exactly
         Should -Invoke Start-Service -Times 0 -Exactly
+    }
+
+    It 'resets consecutive readiness count when the verified listener PID changes between checks' {
+        $script:svcStatus = 'Running'
+        $script:pidCheck = 0
+        Mock Get-CimInstance {
+            param($ClassName, $Filter)
+            if ($ClassName -eq 'Win32_Service') {
+                return [pscustomobject]@{
+                    Name      = 'httpproxy'
+                    State     = 'Running'
+                    ProcessId = $script:servicePid
+                    PathName  = "`"$TestDrive\nssm.exe`""
+                }
+            }
+            if ($ClassName -eq 'Win32_Process') {
+                return [pscustomobject]@{
+                    ProcessId       = $script:childPid
+                    Name            = $script:childProcessName
+                    ParentProcessId = $script:servicePid
+                    ExecutablePath  = $script:childExePath
+                }
+            }
+            return $null
+        }
+        Mock Get-NetTCPConnection {
+            $script:pidCheck++
+            if ($script:pidCheck -eq 1) {
+                $script:childPid = 4001
+            }
+            else {
+                $script:childPid = 4002
+            }
+            return @([pscustomobject]@{ LocalAddress = '0.0.0.0'; LocalPort = 8181; State = 'Listen'; OwningProcess = $script:childPid })
+        }
+
+        $result = Wait-HttpProxyReadiness -TargetHost '172.19.1.1' -Port 8181 -TimeoutSeconds 5 -PollIntervalSeconds 1 -RequiredConsecutiveSuccesses 2
+
+        $result.Ready | Should -BeTrue
+        $result.ChecksPerformed | Should -Be 3
+        $result.ConsecutiveSuccesses | Should -Be 2
+        $result.Ownership.MatchedPid | Should -Be 4002
     }
 
     It 'rejects an unrelated listener owning port 8181 without killing it or starting flanneld' {

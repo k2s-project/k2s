@@ -94,8 +94,8 @@ function Protect-HttpProxySensitiveText {
     }
 
     $sanitized = $Text
-    $sanitized = $sanitized -replace '([a-zA-Z][a-zA-Z0-9+\-.]*://)[^\s/?#"''`\r\n]+@', '$1[REDACTED]@'
-    $sanitized = $sanitized -replace '(?<![^\s=:"'',;])[^\s/?#:"''`\r\n]+:[^\s/?#"''`\r\n]*@', '[REDACTED]@'
+    $sanitized = $sanitized -replace '([a-zA-Z][a-zA-Z0-9+\-.]*://)[^\s/?#"`\r\n]+@', '$1[REDACTED]@'
+    $sanitized = $sanitized -replace '(?<![^\s=:"'',;])[^\s/?#:"`\r\n]+:[^\s/?#"`\r\n]*@', '[REDACTED]@'
     $sanitized = $sanitized -replace '(?i)((?:proxy[-_]?)?(?:password|passwd|pwd|secret|token|apikey|api_key)["'']?\s*[=:]\s*)(?:"[^"\r\n]*"|''[^''\r\n]*''|[^\s,;''"`\r\n]+)', '$1[REDACTED]'
     $sanitized = $sanitized -replace '(?i)((?:Proxy-)?Authorization\s*:\s*)([^\r\n]+)', '$1[REDACTED]'
     return $sanitized
@@ -489,6 +489,7 @@ function Wait-HttpProxyReadiness {
     }
 
     $consecutiveSuccesses = 0
+    $lastVerifiedPid = 0
     $checksPerformed = 0
     $lastFailure = 'Readiness timeout expired before check could complete'
     $lastOwnership = $null
@@ -508,6 +509,7 @@ function Wait-HttpProxyReadiness {
 
         if (-not $lastOwnership.IsOwned) {
             $consecutiveSuccesses = 0
+            $lastVerifiedPid = 0
             $lastFailure = $lastOwnership.Reason
         }
         else {
@@ -520,6 +522,7 @@ function Wait-HttpProxyReadiness {
                 if ($boundAddresses.Count -eq 0) {
                     $isEndpointLocal = $false
                     $consecutiveSuccesses = 0
+                    $lastVerifiedPid = 0
                     $lastFailure = "Configured proxy endpoint '${TargetHost}:${Port}' is not assigned on any local network interface"
                 }
             }
@@ -527,7 +530,15 @@ function Wait-HttpProxyReadiness {
             if ($isEndpointLocal) {
                 $tcpResult = Test-HttpProxyTcpReadiness -TargetHost $TargetHost -Port $Port -ConnectTimeoutMs $ConnectTimeoutMs
                 if ($tcpResult.Success) {
-                    $consecutiveSuccesses++
+                    if ($lastVerifiedPid -gt 0 -and $lastOwnership.MatchedPid -ne $lastVerifiedPid) {
+                        Write-Log "[HttpProxy] Listener PID changed from $lastVerifiedPid to $($lastOwnership.MatchedPid); resetting consecutive readiness count"
+                        $consecutiveSuccesses = 1
+                    }
+                    else {
+                        $consecutiveSuccesses++
+                    }
+                    $lastVerifiedPid = $lastOwnership.MatchedPid
+
                     if ($consecutiveSuccesses -ge $RequiredConsecutiveSuccesses) {
                         $elapsed = [Math]::Round(((Get-Date).ToUniversalTime() - $startUtc).TotalSeconds, 2)
                         return [pscustomobject]@{
@@ -543,6 +554,7 @@ function Wait-HttpProxyReadiness {
                 }
                 else {
                     $consecutiveSuccesses = 0
+                    $lastVerifiedPid = 0
                     $lastFailure = $tcpResult.Error
                 }
             }

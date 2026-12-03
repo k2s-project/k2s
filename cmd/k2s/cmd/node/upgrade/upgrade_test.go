@@ -10,8 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
+	"runtime"
 	"testing"
 
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/common"
@@ -24,42 +23,17 @@ import (
 	"github.com/k2s-project/k2s/internal/providers/kubeconfig"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func TestUpgradeCommandRequiresNodeAndPath(t *testing.T) {
-	for _, args := range [][]string{nil, {"--node", "k2s-nodepkg-debian13"}, {"--path", "debian13-node.zip"}} {
-		cmd := NewCmd()
-		cmd.SilenceUsage = true
-		cmd.SilenceErrors = true
-		cmd.SetArgs(args)
-		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "required flag(s)") {
-			t.Fatalf("Execute() error = %v for %v, want required flag error", err, args)
-		}
-	}
+func TestUpgrade(t *testing.T) {
+	RegisterFailHandler(Fail)
+	RunSpecs(t, "node upgrade Unit Tests", Label("unit", "ci"))
 }
 
-func TestUpgradeCommandRejectsInvalidInputBeforeLoadingContext(t *testing.T) {
-	nodePackage := writeFile(t, "debian13-node.zip")
-	textFile := writeFile(t, "debian13-node.txt")
-	for _, tt := range []struct {
-		args    []string
-		wantErr string
-	}{
-		{[]string{"--node", "k2s-nodepkg-debian13", "--path", filepath.Join(t.TempDir(), "missing.zip")}, "does not exist"},
-		{[]string{"--node", "k2s-nodepkg-debian13", "--path", textFile}, "must be a .zip file"},
-		{[]string{"--node", "k2s-nodepkg-debian13;hostname", "--path", nodePackage}, "invalid node name"},
-		{[]string{"--node", "k2s-nodepkg-debian13", "--path", nodePackage, "unexpected"}, "unknown command"},
-	} {
-		cmd := NewCmd()
-		cmd.Flags().Bool(common.OutputFlagName, false, "")
-		cmd.SilenceUsage = true
-		cmd.SilenceErrors = true
-		cmd.SetArgs(tt.args)
-		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-			t.Fatalf("Execute() error = %v for %v, want error containing %q", err, tt.args, tt.wantErr)
-		}
-	}
-}
+const nodePackageName = "debian13-node-v1.8.0.zip"
 
 type testNodeProvider struct {
 	provider.NodeProvider
@@ -72,78 +46,101 @@ func (p *testNodeProvider) Upgrade(cfg provider.NodeUpgradeConfig) error {
 	return p.err
 }
 
-func TestUpgradeDispatchesValidatedConfigAndReturnsProviderFailure(t *testing.T) {
-	providerErr := errors.New("node upgrade failed during drain")
-	for _, expectedErr := range []error{nil, providerErr} {
-		name := "success"
-		if expectedErr != nil {
-			name = "provider failure"
+var _ = Describe("node upgrade", func() {
+	var nodePackageDir string
+
+	BeforeEach(func() {
+		nodePackageDir = GinkgoT().TempDir()
+		for _, name := range []string{nodePackageName, "debian13-node.txt"} {
+			Expect(os.WriteFile(filepath.Join(nodePackageDir, name), []byte("zip"), 0o600)).To(Succeed())
 		}
-		t.Run(name, func(t *testing.T) {
-			nodePackage := writeFile(t, "debian13-node-delta-v1.7.0-to-v1.8.0.zip")
-			nodeProvider := &testNodeProvider{err: expectedErr}
+	})
 
-			err := execute(t, NewCmd(), newCmdContext(t, nodeProvider), "--node", "K2S-NODEPKG-DEBIAN13", "--path", nodePackage, "--output")
+	DescribeTable("requires --node and --path",
+		func(args []string) {
+			cmd := NewCmd()
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			cmd.SetArgs(args)
 
-			if !errors.Is(err, expectedErr) {
-				t.Fatalf("Execute() error = %v, want %v", err, expectedErr)
-			}
-			want := provider.NodeUpgradeConfig{NodeName: "k2s-nodepkg-debian13", NodePackagePath: nodePackage, ShowOutput: true}
-			if len(nodeProvider.calls) != 1 || nodeProvider.calls[0] != want {
-				t.Fatalf("Upgrade called with %+v, want once with %+v", nodeProvider.calls, want)
-			}
-		})
-	}
-}
+			Expect(cmd.Execute()).To(MatchError(ContainSubstring("required flag(s)")))
+		},
+		Entry("without flags", []string{}),
+		Entry("without --path", []string{"--node", "k2s-nodepkg-debian13"}),
+		Entry("without --node", []string{"--path", nodePackageName}),
+	)
 
-func TestUpgradeAndSystemUpgradeWithNodeAreEquivalent(t *testing.T) {
-	nodePackage := writeFile(t, "debian13-node-v1.8.0.zip")
-	providerErr := errors.New("node upgrade failed during drain")
-	for _, tt := range []struct {
-		name        string
-		args        []string
-		providerErr error
-	}{
-		{"upgrade", []string{"--node", "k2s-nodepkg-debian13", "--path", nodePackage}, nil},
-		{"upgrade with short flags and output", []string{"-n", "K2S-NODEPKG-DEBIAN13", "--path", nodePackage, "-o"}, nil},
-		{"provider failure", []string{"--node", "k2s-nodepkg-debian13", "--path", nodePackage}, providerErr},
-		{"missing node package", []string{"--node", "k2s-nodepkg-debian13", "--path", filepath.Join(t.TempDir(), "missing.zip")}, nil},
-		{"invalid node name", []string{"--node", "k2s_nodepkg_debian13", "--path", nodePackage}, nil},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			nodeUpgradeProvider := &testNodeProvider{err: tt.providerErr}
-			nodeUpgradeErr := execute(t, NewCmd(), newCmdContext(t, nodeUpgradeProvider), tt.args...)
+	DescribeTable("rejects invalid input before the command context is loaded",
+		func(nodeName string, packageName string, expectedErr string, extraArgs ...string) {
+			cmd := NewCmd()
+			cmd.Flags().Bool(common.OutputFlagName, false, "")
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			cmd.SetArgs(append([]string{"--node", nodeName, "--path", filepath.Join(nodePackageDir, packageName)}, extraArgs...))
 
-			t.Cleanup(func() { resetFlags(systemupgrade.UpgradeCmd) })
-			systemUpgradeProvider := &testNodeProvider{err: tt.providerErr}
-			systemUpgradeErr := execute(t, systemupgrade.UpgradeCmd, newCmdContext(t, systemUpgradeProvider), tt.args...)
+			Expect(cmd.Execute()).To(MatchError(ContainSubstring(expectedErr)))
+		},
+		Entry("missing node package", "k2s-nodepkg-debian13", "missing.zip", "does not exist"),
+		Entry("node package that is not a zip file", "k2s-nodepkg-debian13", "debian13-node.txt", "must be a .zip file"),
+		Entry("invalid node name", "k2s-nodepkg-debian13;hostname", nodePackageName, "invalid node name"),
+		Entry("unexpected argument", "k2s-nodepkg-debian13", nodePackageName, "unknown command", "unexpected"),
+	)
 
-			if fmt.Sprint(nodeUpgradeErr) != fmt.Sprint(systemUpgradeErr) {
-				t.Fatalf("'node upgrade' error = %v, 'system upgrade' error = %v", nodeUpgradeErr, systemUpgradeErr)
-			}
-			if !slices.Equal(nodeUpgradeProvider.calls, systemUpgradeProvider.calls) {
-				t.Fatalf("'node upgrade' calls = %+v, 'system upgrade' calls = %+v", nodeUpgradeProvider.calls, systemUpgradeProvider.calls)
+	When("K2s is installed", func() {
+		BeforeEach(func() {
+			if runtime.GOOS == "linux" {
+				Skip("on Linux, the K8s context check reads the kubeconfig of the local K2s cluster from /etc/kubernetes/admin.conf")
 			}
 		})
-	}
-}
 
-func writeFile(t *testing.T, name string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(path, []byte("zip"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
+		It("upgrades the node with the validated config", func() {
+			nodeProvider := &testNodeProvider{}
+			nodePackage := filepath.Join(nodePackageDir, nodePackageName)
+
+			err := execute(NewCmd(), newCmdContext(nodeProvider), "--node", "K2S-NODEPKG-DEBIAN13", "--path", nodePackage, "--output")
+
+			Expect(err).ToNot(HaveOccurred())
+			Expect(nodeProvider.calls).To(Equal([]provider.NodeUpgradeConfig{{NodeName: "k2s-nodepkg-debian13", NodePackagePath: nodePackage, ShowOutput: true}}))
+		})
+
+		It("returns the provider failure", func() {
+			providerErr := errors.New("node upgrade failed during drain")
+			nodeProvider := &testNodeProvider{err: providerErr}
+
+			err := execute(NewCmd(), newCmdContext(nodeProvider), "--node", "k2s-nodepkg-debian13", "--path", filepath.Join(nodePackageDir, nodePackageName))
+
+			Expect(err).To(MatchError(providerErr))
+			Expect(nodeProvider.calls).To(HaveLen(1))
+		})
+
+		DescribeTable("makes the same provider call and returns the same error as 'k2s system upgrade --node'",
+			func(packageName string, providerErr error, expectedCalls int, flags ...string) {
+				args := append([]string{"--path", filepath.Join(nodePackageDir, packageName)}, flags...)
+
+				nodeUpgradeProvider := &testNodeProvider{err: providerErr}
+				nodeUpgradeErr := execute(NewCmd(), newCmdContext(nodeUpgradeProvider), args...)
+
+				DeferCleanup(resetFlags, systemupgrade.UpgradeCmd)
+				systemUpgradeProvider := &testNodeProvider{err: providerErr}
+				systemUpgradeErr := execute(systemupgrade.UpgradeCmd, newCmdContext(systemUpgradeProvider), args...)
+
+				Expect(nodeUpgradeProvider.calls).To(HaveLen(expectedCalls), "'k2s node upgrade' error: %v", nodeUpgradeErr)
+				Expect(systemUpgradeProvider.calls).To(Equal(nodeUpgradeProvider.calls))
+				Expect(fmt.Sprint(systemUpgradeErr)).To(Equal(fmt.Sprint(nodeUpgradeErr)))
+			},
+			Entry("upgrade", nodePackageName, nil, 1, "--node", "k2s-nodepkg-debian13"),
+			Entry("upgrade with short flags and output", nodePackageName, nil, 1, "-n", "K2S-NODEPKG-DEBIAN13", "-o"),
+			Entry("provider failure", nodePackageName, errors.New("node upgrade failed during drain"), 1, "--node", "k2s-nodepkg-debian13"),
+			Entry("missing node package", "missing.zip", nil, 0, "--node", "k2s-nodepkg-debian13"),
+			Entry("invalid node name", nodePackageName, nil, 0, "--node", "k2s_nodepkg_debian13"),
+		)
+	})
+})
 
 // newCmdContext prepares an installed K2s setup and returns a command context with the given node provider.
-func newCmdContext(t *testing.T, nodeProvider provider.NodeProvider) *common.CmdContext {
-	t.Helper()
-	dir := t.TempDir()
-	if err := coreconfig.WriteRuntimeConfig(dir, "k2s", false, "test", "test-cluster", "kubemaster", false); err != nil {
-		t.Fatal(err)
-	}
+func newCmdContext(nodeProvider provider.NodeProvider) *common.CmdContext {
+	dir := GinkgoT().TempDir()
+	Expect(coreconfig.WriteRuntimeConfig(dir, "k2s", false, "test", "test-cluster", "kubemaster", false)).To(Succeed())
 	kubeConfigPath := filepath.Join(dir, kubeconfig.DefaultFileName)
 	data := `apiVersion: v1
 kind: Config
@@ -154,17 +151,14 @@ contexts:
     cluster: test-cluster
     user: test-user
 `
-	if err := os.WriteFile(kubeConfigPath, []byte(data), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("KUBECONFIG", kubeConfigPath)
+	Expect(os.WriteFile(kubeConfigPath, []byte(data), 0o600)).To(Succeed())
 
 	// The upgrade switches to a dedicated CLI log file and back; keep both log files in the test directory.
-	t.Setenv(bl.LogRootEnvVar, filepath.Join(dir, "logs"))
+	GinkgoT().Setenv(bl.LogRootEnvVar, filepath.Join(dir, "logs"))
 	bl.ResetRootLogDirCache()
 	defaultLogger := slog.Default()
 	logger := logging.NewSlogger()
-	t.Cleanup(func() {
+	DeferCleanup(func() {
 		logger.Close()
 		slog.SetDefault(defaultLogger)
 		bl.ResetRootLogDirCache()
@@ -174,8 +168,7 @@ contexts:
 	return common.NewCmdContext(contracts.NewK2sConfig(host, nil), logger, &provider.Registry{Node: nodeProvider})
 }
 
-func execute(t *testing.T, cmd *cobra.Command, cmdContext *common.CmdContext, args ...string) error {
-	t.Helper()
+func execute(cmd *cobra.Command, cmdContext *common.CmdContext, args ...string) error {
 	if cmd.Flags().Lookup(common.OutputFlagName) == nil {
 		cmd.Flags().BoolP(common.OutputFlagName, common.OutputFlagShorthand, false, common.OutputFlagUsage)
 	}

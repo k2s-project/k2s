@@ -221,6 +221,7 @@ The following operations are **not yet available** on Linux hosts and return an 
 | **yaml2json.exe** | `cmd/yaml2json/` | `bin/` | Converts YAML to JSON. Used internally by scripts that need JSON input from YAML sources. |
 | **zap.exe** | `cmd/zap/` | `bin/` | Forcefully removes directories that Windows file locks prevent from being deleted (used by `k2s image reset-win-storage --force-zap`). |
 | **vfprules.exe** | `cmd/vfprules/` | `bin/cni/` | Manages Virtual Filtering Platform (VFP) rules on the `cbr0` Hyper-V external switch. Routes pod and service traffic between the host and the Linux VM. |
+| **nodereconciler.exe** | `cmd/nodereconciler/` | `bin/` | Watches Kubernetes `Node` objects labeled `k2s.io/managed=true` and reconciles Windows host IPv4 forwarding, `Loopbackk2s` conflict cleanup, static routes, VFP rules, and `cluster.json` cache for self-joined and managed worker nodes. |
 | **bridge.exe** | `cmd/bridge/` | `bin/cni/` | Windows CNI bridge plugin (based on Microsoft's windows-container-networking). Creates the `cbr0` bridge for pod networking on the Windows worker. |
 | **l4proxy.exe** | `cmd/l4proxy/` | `bin/cni/` | Layer 4 (TCP/UDP) proxy used in CNI networking for forwarding traffic between network namespaces. |
 | **cplauncher.exe** | `cmd/cplauncher/` | `bin/cni/` | Compartment Launcher — starts Windows processes inside a specific network compartment, enabling Linkerd service mesh on Windows. Resolves compartments from Kubernetes pod labels and optionally injects a DLL for per-thread compartment switching. |

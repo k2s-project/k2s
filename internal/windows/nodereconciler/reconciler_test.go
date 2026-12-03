@@ -37,12 +37,6 @@ type fakeHostNetworking struct {
 	hnsReconcileCount int
 }
 
-func newFakeHostNetworking() *fakeHostNetworking {
-	return &fakeHostNetworking{
-		addedRoutes: map[string]string{},
-	}
-}
-
 func (f *fakeHostNetworking) EnableIPv4ForwardingForTarget(targetIP string) error {
 	f.forwardedIPs = append(f.forwardedIPs, targetIP)
 	return nil
@@ -178,3 +172,9 @@ var _ = Describe("Reconciler", func() {
 		Expect(fakeNet.hnsReconcileCount).To(Equal(0))
 	})
 })
+
+func newFakeHostNetworking() *fakeHostNetworking {
+	return &fakeHostNetworking{
+		addedRoutes: map[string]string{},
+	}
+}

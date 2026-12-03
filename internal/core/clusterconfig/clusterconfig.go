@@ -110,29 +110,57 @@ func WriteCache(configDir string, cluster *Cluster) error {
 	return nil
 }
 
+// mergeIntoCache upserts API-sourced nodes into cluster.json without erasing cached entries
+// for legacy unmigrated nodes or nodes deleted manually before 'k2s node remove'.
+func mergeIntoCache(configDir string, apiNodes []Node) error {
+	if configDir == "" || len(apiNodes) == 0 {
+		return nil
+	}
+	byName := make(map[string]Node, len(apiNodes))
+	if existing, err := Read(configDir); err == nil && existing != nil {
+		for _, n := range existing.Nodes {
+			byName[n.Name] = n
+		}
+	}
+	for _, n := range apiNodes {
+		byName[n.Name] = n
+	}
+	merged := make([]Node, 0, len(byName))
+	for _, n := range byName {
+		merged = append(merged, n)
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		return merged[i].Name < merged[j].Name
+	})
+	return WriteCache(configDir, &Cluster{Nodes: merged})
+}
+
 // ReadFromClientOrCache queries the Kubernetes API for nodes labeled k2s.io/managed=true,
-// refreshes the local cluster.json cache on success, and falls back to cluster.json if the
-// API is unreachable.
+// merges results into the local cluster.json cache on success, and falls back to cluster.json
+// if the API is unreachable or has no labeled nodes yet (e.g., before legacy migration).
 func ReadFromClientOrCache(ctx context.Context, client kubernetes.Interface, configDir string) (*Cluster, error) {
 	if client != nil {
 		list, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{
 			LabelSelector: ManagedLabelSelector,
 		})
 		if err == nil {
-			nodes := make([]Node, 0, len(list.Items))
-			for _, item := range list.Items {
-				nodes = append(nodes, NodeFromK8s(item))
+			if len(list.Items) > 0 {
+				nodes := make([]Node, 0, len(list.Items))
+				for _, item := range list.Items {
+					nodes = append(nodes, NodeFromK8s(item))
+				}
+				sort.Slice(nodes, func(i, j int) bool {
+					return nodes[i].Name < nodes[j].Name
+				})
+				if cacheErr := mergeIntoCache(configDir, nodes); cacheErr != nil {
+					slog.Warn("[ClusterConfig] Failed to refresh cluster.json cache from Kubernetes API", "err", cacheErr)
+				}
+				return &Cluster{Nodes: nodes}, nil
 			}
-			sort.Slice(nodes, func(i, j int) bool {
-				return nodes[i].Name < nodes[j].Name
-			})
-			cluster := &Cluster{Nodes: nodes}
-			if cacheErr := WriteCache(configDir, cluster); cacheErr != nil {
-				slog.Warn("Failed to refresh cluster.json cache from Kubernetes API", "err", cacheErr)
-			}
-			return cluster, nil
+			// Fall back to cache when no labeled nodes exist yet (preserves unmigrated cluster.json).
+			return Read(configDir)
 		}
-		slog.Warn("Kubernetes API unreachable when reading additional nodes; falling back to cluster.json cache", "err", err)
+		slog.Warn("[ClusterConfig] Kubernetes API unreachable when reading additional nodes; falling back to cluster.json cache", "err", err)
 	}
 
 	return Read(configDir)
@@ -149,9 +177,9 @@ func ReadFromKubeconfigOrCache(ctx context.Context, kubeconfigPath, configDir st
 			if clientErr == nil {
 				return ReadFromClientOrCache(ctx, clientset, configDir)
 			}
-			slog.Warn("Failed to create Kubernetes client; falling back to cluster.json cache", "err", clientErr)
+			slog.Warn("[ClusterConfig] Failed to create Kubernetes client; falling back to cluster.json cache", "err", clientErr)
 		} else {
-			slog.Warn("Failed to load kubeconfig; falling back to cluster.json cache", "path", kubeconfigPath, "err", err)
+			slog.Warn("[ClusterConfig] Failed to load kubeconfig; falling back to cluster.json cache", "path", kubeconfigPath, "err", err)
 		}
 	}
 

@@ -58,7 +58,8 @@ function Add-WindowsWorkerNodeOnWindowsHost {
     try {
         $mirrorJson = (Get-MirrorRegistries | ConvertTo-Json -Compress)
         if ([string]::IsNullOrWhiteSpace($mirrorJson)) { $mirrorJson = '[]' }
-        Publish-K2sClusterInfoConfigMap -ControlPlaneCIDR (Get-ConfiguredControlPlaneCIDR) -ClusterPodCIDR (Get-ConfiguredClusterCIDR) -MirrorRegistriesJson $mirrorJson
+        $hostIp = Get-ConfiguredKubeSwitchIP
+        Publish-K2sClusterInfoConfigMap -HostIp $hostIp -ControlPlaneCIDR (Get-ConfiguredControlPlaneCIDR) -ClusterPodCIDR (Get-ConfiguredClusterCIDR) -MirrorRegistriesJson $mirrorJson
         Start-NodeReconcilerService
     } catch {
         Write-Log "[NodeReconciler] Post-install setup warning: $($_.Exception.Message)"
@@ -95,7 +96,8 @@ function Start-WindowsWorkerNodeOnWindowsHost {
     try {
         $mirrorJson = (Get-MirrorRegistries | ConvertTo-Json -Compress)
         if ([string]::IsNullOrWhiteSpace($mirrorJson)) { $mirrorJson = '[]' }
-        Publish-K2sClusterInfoConfigMap -ControlPlaneCIDR (Get-ConfiguredControlPlaneCIDR) -ClusterPodCIDR (Get-ConfiguredClusterCIDR) -MirrorRegistriesJson $mirrorJson
+        $hostIp = Get-ConfiguredKubeSwitchIP
+        Publish-K2sClusterInfoConfigMap -HostIp $hostIp -ControlPlaneCIDR (Get-ConfiguredControlPlaneCIDR) -ClusterPodCIDR (Get-ConfiguredClusterCIDR) -MirrorRegistriesJson $mirrorJson
         Sync-LegacyClusterConfigToApi
         Start-NodeReconcilerService
     } catch {

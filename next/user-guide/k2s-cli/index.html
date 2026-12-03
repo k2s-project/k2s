@@ -5568,7 +5568,7 @@ implementation-specific READMEs.</p>
 </tbody>
 </table>
 <h3 id="system-compact">system compact</h3>
-<p>Compact the VHDX disk of the control-plane node to reclaim unused space. If the cluster was running before compaction, it restarts afterwards unless <code>--no-restart</code> is given; a cluster that was already stopped remains stopped. Supported for the standard and Linux-only setups; not supported for <abbr title="Windows Subsystem for Linux">WSL</abbr>-based and build-only setups. See <a href="../../op-manual/compacting-vhdx-storage/">Compacting VHDX Storage</a>.</p>
+<p>Compact the <abbr title="Virtual Machine">VM</abbr> disk to reclaim unused space. On Windows hosts this compacts the control-plane VHDX; on Linux hosts it compacts the managed Windows worker's QCOW2 disk. The cluster is restored to its previous running/stopped state unless <code>--no-restart</code> is given. Compaction is not supported for Linux-only, <abbr title="Windows Subsystem for Linux">WSL</abbr>-based, or build-only setups. See <a href="../../op-manual/compacting-vhdx-storage/">Compacting VHDX Storage</a>.</p>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a><span class="go">k2s system compact [flags]</span>
 </code></pre></div>
 <table>

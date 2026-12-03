@@ -3738,7 +3738,7 @@ SPDX-License-Identifier: Apache-2.0
 <tbody>
 <tr>
 <td>System</td>
-<td><code>upgrade</code>, <code>restore</code>, <code>compact</code>, full offline <code>package</code>, node delta package</td>
+<td><code>upgrade</code>, <code>restore</code>, full offline <code>package</code>, node delta package</td>
 </tr>
 <tr>
 <td>Addons</td>
@@ -4169,7 +4169,7 @@ legacy <code>lib/scripts/{k2s,linuxonly,buildonly,worker}/</code> and
 <td>Debian 13</td>
 <td><code>lib/scripts/linux/debian/{host,linuxonly,worker}/</code></td>
 <td><code>lib/modules/linux/{common,infra,cluster,node,networking,services}/</code></td>
-<td>Go providers dispatch lifecycle operations to Bash entry scripts; Bash modules own install, start, stop, and uninstall. <code>k2s status</code> remains Go-native to preserve typed status output. <code>worker/</code> contains worker-node automation (<code>bare-metal/Add.sh</code>).</td>
+<td>Go providers dispatch lifecycle operations to Bash entry scripts; Bash modules own install, start, stop, uninstall, and compact. <code>k2s status</code> remains Go-native to preserve typed status output. <code>worker/</code> contains worker-node automation (<code>bare-metal/Add.sh</code>).</td>
 </tr>
 </tbody>
 </table>

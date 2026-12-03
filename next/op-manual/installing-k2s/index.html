@@ -3462,10 +3462,10 @@ public key has to be authorized on machines that are added later as nodes, see
 <p>The equivalent platform-first lifecycle entry point is
 <code>lib/scripts/linux/debian/linuxonly/Install.sh</code>. It validates root access,
 records the dispatch in <code>/var/log/k2s.log</code>, and invokes the same <code>k2s</code> <abbr title="Command-Line Interface">CLI</abbr>
-implementation. The sibling <code>Start.sh</code>, <code>Stop.sh</code>, <code>Status.sh</code>, and
-<code>Uninstall.sh</code> scripts use that same lifecycle module. The corresponding
-<code>lib/scripts/linux/debian/host/</code> scripts delegate to these entry points; they
-do not maintain a separate native Linux implementation.</p>
+implementation. The sibling <code>Start.sh</code>, <code>Stop.sh</code>, <code>Status.sh</code>,
+<code>Uninstall.sh</code>, and <code>Compact.sh</code> scripts use that same lifecycle module. The
+corresponding <code>lib/scripts/linux/debian/host/</code> scripts delegate to these entry
+points; they do not maintain a separate native Linux implementation.</p>
 <p>The installer downloads the version-pinned Kubernetes and <abbr title="Container Runtime Interface">CRI</abbr>-O Debian
 packages, then starts a local <code>httpproxy</code> service on <code>127.0.0.1:8181</code>. The
 service forwards external traffic through <code>--proxy</code> when supplied. The given

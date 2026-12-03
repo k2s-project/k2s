@@ -1481,6 +1481,17 @@ You're not viewing the latest release version.
 </li>
       
         <li class="md-nav__item">
+  <a href="#linux-host-qcow2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux Host (QCOW2)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#troubleshooting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2888,6 +2899,17 @@ You're not viewing the latest release version.
 </li>
       
         <li class="md-nav__item">
+  <a href="#linux-host-qcow2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux Host (QCOW2)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#troubleshooting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2934,14 +2956,15 @@ SPDX-License-Identifier: Apache-2.0
 <div class="admonition note">
 <p class="admonition-title">Supported setups</p>
 <p><code>k2s system compact</code> works with <strong>standard k2s</strong> and <strong>Linux-only</strong> setups.
-It is <strong>not available</strong> for <abbr title="Windows Subsystem for Linux">WSL</abbr>-based or build-only installations (no Hyper-V VHDX present).</p>
+It is <strong>not available</strong> for <abbr title="Windows Subsystem for Linux">WSL</abbr>-based or build-only installations (no Hyper-V VHDX present).
+On a <a href="#linux-host-qcow2">Linux host</a>, it compacts the QCOW2 disk of the managed <em>Windows</em> worker instead.</p>
 </div>
 <h2 id="how-it-works">How It Works</h2>
 <ol>
 <li><strong>fstrim</strong> – Runs inside the <abbr title="Virtual Machine">VM</abbr> (if running) to notify Hyper-V which blocks are free.</li>
 <li><strong>Stop</strong> – Cluster is stopped for compaction.</li>
 <li><strong>Optimize-VHD</strong> – Physically shrinks the VHDX file on the Windows host.</li>
-<li><strong>Restart</strong> – Cluster is restarted by default (skip with <code>--no-restart</code>).</li>
+<li><strong>Restore state</strong> – By default, the cluster is returned to its previous running or stopped state (skip any restart with <code>--no-restart</code>).</li>
 </ol>
 <h2 id="usage">Usage</h2>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="go">k2s system compact</span>
@@ -2953,11 +2976,27 @@ It is <strong>not available</strong> for <abbr title="Windows Subsystem for Linu
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="go">k2s system compact --no-restart</span>
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="go">k2s start</span>
 </code></pre></div>
+<h2 id="linux-host-qcow2">Linux Host (QCOW2)</h2>
+<p>On a native <em>Linux</em> host, the control plane runs directly on the host, so the only <abbr title="Virtual Machine">VM</abbr> disk is the QCOW2 overlay of the K2s-managed <em>Windows</em> worker (<code>/var/lib/libvirt/images/k2s/k2s-win-worker.qcow2</code>). The overlay grows the same way when data is written inside the worker. Run the same command with elevated privileges:</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="go">sudo k2s system compact</span>
+</code></pre></div>
+<ol>
+<li><strong>Trim</strong> – Runs <code>Optimize-Volume -ReTrim</code> inside the worker (if running), so freed blocks are discarded from the QCOW2 overlay.</li>
+<li><strong>Stop</strong> – Cluster is stopped for compaction.</li>
+<li><strong>qemu-img convert</strong> – Rewrites the overlay without unused clusters. The overlay stays backed by the cached base image (<code>WindowsWorker-Base.qcow2</code>), which is not modified.</li>
+<li><strong>Restart</strong> – Cluster is restarted by default (skip with <code>--no-restart</code>).</li>
+</ol>
+<p>The compacted copy is created next to the original disk and only replaces it after <code>qemu-img check</code> succeeds, so the host needs at least as much free space as the overlay currently uses. Compaction is refused while the worker has libvirt or QCOW2 snapshots, because rewriting the disk would discard them.</p>
+<p><code>k2s system compact</code> is <strong>not available</strong> for <em>Linux-only</em> setups on a <em>Linux</em> host, which have no <abbr title="Virtual Machine">VM</abbr> disk.</p>
 <h2 id="troubleshooting">Troubleshooting</h2>
 <p><strong>VHDX locked / still mounted:</strong></p>
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nb">Dismount-VHD</span> <span class="n">-Path</span> <span class="s2">"C:\ProgramData\Microsoft\Windows\Virtual Hard Disks\KubeMaster.vhdx"</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="nb">Dismount-VHD</span> <span class="n">-Path</span> <span class="s2">"C:\ProgramData\Microsoft\Windows\Virtual Hard Disks\KubeMaster.vhdx"</span>
 </code></pre></div>
 <p><strong>No space saved:</strong> The VHDX may already be compacted or contain mostly active data.</p>
+<p><strong>Snapshots on the Linux-host Windows worker:</strong></p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="go">sudo virsh snapshot-list k2s-win-worker</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="go">sudo virsh snapshot-delete k2s-win-worker &lt;snapshot-name&gt;</span>
+</code></pre></div>
 <!--
 SPDX-FileCopyrightText: © 2026 The K2s Authors
 SPDX-License-Identifier: Apache-2.0

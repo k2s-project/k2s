@@ -226,8 +226,67 @@ function Update-NssmServiceInstallPath {
     return $previousValues
 }
 
+function Install-NodeReconcilerService {
+    $kubePath = Get-KubePath
+    $kubeBinPath = Get-KubeBinPath
+    $exePath = Join-Path $kubeBinPath 'nodereconciler.exe'
+    $nssmPath = Join-Path $kubeBinPath 'nssm.exe'
+    if (-not (Test-Path -LiteralPath $exePath -PathType Leaf) -or -not (Test-Path -LiteralPath $nssmPath -PathType Leaf)) {
+        Write-Log '[NodeReconciler] nodereconciler.exe or nssm.exe not present; skipping service installation.'
+        return
+    }
+
+    $existing = Get-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue
+    if ($null -eq $existing) {
+        & $nssmPath install nodereconciler $exePath | Out-Null
+    }
+
+    $kubeConfigPath = Join-Path $kubePath 'config'
+    $vfpRulesPath = Join-Path $kubeBinPath 'cni\vfprules.json'
+    $vfpRulesExe = Join-Path $kubeBinPath 'cni\vfprules.exe'
+    $configDir = Get-K2sConfigDir
+    $setupConfigRoot = Get-RootConfigk2s
+    $cbr0Gateway = if ($setupConfigRoot -and $setupConfigRoot.psobject.properties['cbr0']) { $setupConfigRoot.psobject.properties['cbr0'].value } else { '172.20.1.2' }
+    $loopbackName = Get-L2BridgeName
+
+    $appParams = "--kubeconfig=`"$kubeConfigPath`" --vfprules=`"$vfpRulesPath`" --vfprules-exe=`"$vfpRulesExe`" --vfp-gateway=`"$cbr0Gateway`" --config-dir=`"$configDir`" --loopback-adapter=`"$loopbackName`""
+    & $nssmPath set nodereconciler AppParameters $appParams | Out-Null
+    & $nssmPath set nodereconciler Start SERVICE_DEMAND_START | Out-Null
+    Write-Log '[NodeReconciler] Installed/updated nodereconciler NSSM service.'
+}
+
+function Start-NodeReconcilerService {
+    Install-NodeReconcilerService
+    $svc = Get-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue
+    if ($null -ne $svc -and $svc.Status -ne 'Running') {
+        Start-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue
+        Write-Log '[NodeReconciler] Started nodereconciler service.'
+    }
+}
+
+function Stop-NodeReconcilerService {
+    $svc = Get-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue
+    if ($null -ne $svc -and $svc.Status -eq 'Running') {
+        Stop-Service -Name 'nodereconciler' -Force -ErrorAction SilentlyContinue
+        Write-Log '[NodeReconciler] Stopped nodereconciler service.'
+    }
+}
+
+function Remove-NodeReconcilerService {
+    Stop-NodeReconcilerService
+    $kubeBinPath = Get-KubeBinPath
+    $nssmPath = Join-Path $kubeBinPath 'nssm.exe'
+    $svc = Get-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue
+    if ($null -ne $svc -and (Test-Path -LiteralPath $nssmPath -PathType Leaf)) {
+        & $nssmPath remove nodereconciler confirm | Out-Null
+        Write-Log '[NodeReconciler] Removed nodereconciler service.'
+    }
+}
+
 Export-ModuleMember -Function Start-NssmService,
 Restart-NssmService, Stop-NssmService,
 Get-IsNssmServiceRunning, Write-NodeServiceStatus,
 Restart-WinService, Start-ServiceProcess, Stop-ServiceProcess, Start-WSL,
-Update-NssmServiceInstallPath
+Update-NssmServiceInstallPath,
+Install-NodeReconcilerService, Start-NodeReconcilerService,
+Stop-NodeReconcilerService, Remove-NodeReconcilerService

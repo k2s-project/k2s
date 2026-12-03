@@ -40,11 +40,6 @@ if ($null -ne $node) {
     }
 }
 
-if ($UserName -eq '' -or $IpAddress -eq '') {
-   Write-Log "[WARN] Cannot remove the node without Username and IpAddress."
-   return
-}
-
 # check if the computer is already part of the cluster
 $k8sFormattedNodeName = $NodeName.ToLower()
 $clusterState = (Invoke-Kubectl -Params @('get', 'nodes', '-o', 'wide')).Output
@@ -52,13 +47,17 @@ if ($clusterState -notmatch $k8sFormattedNodeName) {
     Write-Log "The node '$k8sFormattedNodeName' is not part of the cluster."
 }
 
-$connectionCheck = (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'which ls' -UserName $UserName -IpAddress $IpAddress)
-$isNodeReachable = $connectionCheck.Success
-if (!$isNodeReachable) {
-    Write-Log "[WARN] Cannot connect to the computer with IP address '$IpAddress'. The node/VM may already be deleted. Proceeding with cluster-side cleanup only." -Console
+$isNodeReachable = $false
+if (-not [string]::IsNullOrWhiteSpace($UserName) -and -not [string]::IsNullOrWhiteSpace($IpAddress)) {
+    $connectionCheck = (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'which ls' -UserName $UserName -IpAddress $IpAddress)
+    $isNodeReachable = $connectionCheck.Success
+    if (!$isNodeReachable) {
+        Write-Log "[WARN] Cannot connect to the computer with IP address '$IpAddress'. The node/VM may already be deleted. Proceeding with cluster-side cleanup only." -Console
+    }
+} else {
+    Write-Log "[WARN] SSH Username or IpAddress not available for '$NodeName' (e.g., self-joined node). Proceeding with cluster-side and host-route cleanup only." -Console
 }
 
-$k8sFormattedNodeName = $NodeName.ToLower()
 if ($isNodeReachable) {
     $actualHostname = (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'echo $(hostname)' -UserName $UserName -IpAddress $IpAddress).Output
     if ($k8sFormattedNodeName -ne $actualHostname.ToLower()) {
@@ -67,6 +66,12 @@ if ($isNodeReachable) {
 
     Write-Log 'Stop the worker node'
     & "$PSScriptRoot\Stop.ps1" -AdditionalHooksDir $AdditionalHooksDir -ShowLogs:$ShowLogs -SkipHeaderDisplay:$SkipHeaderDisplay -NodeName $NodeName
+} else {
+    try {
+        Stop-LinuxWorkerNode -NodeName $k8sFormattedNodeName -AdditionalHooksDir $AdditionalHooksDir -SkipHeaderDisplay:$SkipHeaderDisplay
+    } catch {
+        Write-Log "[WARN] Host route/VFP cleanup during remove for '$NodeName' reported: $($_.Exception.Message)"
+    }
 }
 
 $workerNodeParams = @{

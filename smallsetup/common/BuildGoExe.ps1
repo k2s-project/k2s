@@ -59,13 +59,14 @@ $appsOutputMapping = @{
     'httpproxy'           = $binDir;
     'k2s'                 = "$global:KubernetesPath"
     'vfprules'            = $cniBinDir
+    'nodereconciler'      = $binDir
     'yaml2json'           = $binDir
     'zap'                 = $binDir
     'cplauncher'          = $cniBinDir
 }
 
 # Apps that only build for Windows (have //go:build windows constraint)
-$windowsOnlyApps = @('bridge', 'l4proxy', 'devgon', 'vfprules', 'zap', 'cplauncher')
+$windowsOnlyApps = @('bridge', 'l4proxy', 'devgon', 'vfprules', 'nodereconciler', 'zap', 'cplauncher')
 
 if ($ProjectDir -eq '') {
     $ProjectDir = [IO.Path]::Combine($appsDir, 'k2s')

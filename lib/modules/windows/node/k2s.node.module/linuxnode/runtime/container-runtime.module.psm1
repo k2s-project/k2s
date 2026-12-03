@@ -238,9 +238,11 @@ function Get-LinuxContainerRuntimeImageStoreSyncCommand {
 .SYNOPSIS
 Returns the environment assignments that send a registry command of a containerd node through the proxy of the Windows host.
 .DESCRIPTION
-nerdctl contacts a registry itself and reads no proxy setting of the node, so it needs the proxy on its command line.
-Buildah reads the proxy from the configuration of the node: the result is empty for CRI-O.
-It is also empty for the registry of the cluster, which is reached without the proxy.
+nerdctl login and nerdctl build (for registry access tokens) contact a registry from the nerdctl process itself and
+read no proxy setting of the node, so they need the proxy on their command line. For nerdctl pull and push, the
+containerd service contacts the registry using its own proxy drop-in. Buildah reads the proxy from the configuration
+of the node: the result is empty for CRI-O. It is also empty for the registry of the cluster, which is reached
+without the proxy.
 .PARAMETER Reference
 Image or registry that the command addresses.
 .PARAMETER Runtime

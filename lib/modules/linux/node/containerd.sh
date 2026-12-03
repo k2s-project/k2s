@@ -37,7 +37,9 @@ k2s_containerd_proxy_env() {
 }
 
 # Runs nerdctl on the images that the kubelet uses, with the registry credentials of the node and the
-# proxy of its containerd service: nerdctl contacts a registry itself and reads no proxy setting of the node.
+# proxy of its containerd service. nerdctl login and nerdctl build (for registry access tokens) contact
+# a registry from the nerdctl process itself and read no proxy setting of the node; pull and push go
+# through the containerd service, which uses its own proxy drop-in.
 k2s_containerd_nerdctl() (
   while IFS= read -r proxy_assignment; do
     export "$proxy_assignment"

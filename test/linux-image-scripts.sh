@@ -42,7 +42,7 @@ export K2S_CONTAINERS_REGISTRIES_DIR="$NODE_DIR/containers/registries.conf.d"
 export K2S_CONTAINER_AUTH_DIR="$NODE_DIR/auth"
 export K2S_CONTAINER_AUTH_FILE="$NODE_DIR/auth/auth.json"
 # answers of the stand-ins
-export nerdctl_result=0 image_tags='' setup_runtime='' stored_images='' incomplete_images=''
+export nerdctl_result=0 ctr_import_result=0 image_tags='' setup_runtime='' stored_images='' incomplete_images='' ctr_images_before='' ctr_images_after=''
 with_credentials=' (with the registry credentials of the node)'
 
 # Stand-ins that record their calls. The scripts under test run in their own shell and get them from the environment.
@@ -60,7 +60,16 @@ ctr() {
             else
                 printf 'REF TYPE DIGEST STATUS SIZE UNPACKED\n%s index sha256:feed complete (2/2) 2.0 MiB/2.0 MiB true\n' "$image"
             fi ;;
+        *' images ls -q '*)
+            if [[ -e "$CALLS.imported" ]]; then
+                [[ -z "$ctr_images_after" ]] || printf '%s\n' $ctr_images_after
+            else
+                [[ -z "$ctr_images_before" ]] || printf '%s\n' $ctr_images_before
+            fi ;;
         *' images ls '*) printf 'REF TYPE DIGEST SIZE PLATFORMS LABELS\n%s index sha256:feed 2.0 MiB linux/amd64 -\n' "$image" ;;
+        *' images import '*)
+            : > "$CALLS.imported"
+            return "$ctr_import_result" ;;
     esac
 }
 dpkg() { printf 'amd64\n'; }
@@ -265,14 +274,22 @@ pass 'fetches the content that a containerd image lacks by its digest before the
 
 printf 'layer' > "$TEST_DIR/blob"
 tar -cf "$TEST_DIR/oci.tar" -C "$TEST_DIR" blob
+rm -f "$CALLS.imported"
 run_script containerd Import-Image.sh -t "$TEST_DIR/oci.tar"
-expect_calls "ctr -n k8s.io images import --local --sync-fs $TEST_DIR/oci.tar" 'sync'
+expect_calls 'ctr -n k8s.io images ls -q' "ctr -n k8s.io images import --local --sync-fs $TEST_DIR/oci.tar" 'sync'
+rm -f "$CALLS.imported"
+ctr_import_result=1 ctr_images_before='registry.k8s.io/pause:3.10' ctr_images_after='registry.k8s.io/pause:3.10 k2s.local/broken:v1'
+: > "$CALLS"
+must_fail env K2S_LINUX_RUNTIME=containerd bash "$IMAGE_DIR/Import-Image.sh" -t "$TEST_DIR/oci.tar"
+expect_calls 'ctr -n k8s.io images ls -q' "ctr -n k8s.io images import --local --sync-fs $TEST_DIR/oci.tar" 'ctr -n k8s.io images ls -q' 'ctr -n k8s.io images rm k2s.local/broken:v1'
+ctr_import_result=0 ctr_images_before='' ctr_images_after=''
+rm -f "$CALLS.imported"
 printf 'no archive' > "$TEST_DIR/broken.tar"
 : > "$CALLS"
 must_fail env K2S_LINUX_RUNTIME=containerd bash "$IMAGE_DIR/Import-Image.sh" -t "$TEST_DIR/broken.tar"
 grep -Fq 'could not be read as a tar archive' "$TEST_DIR/output"
 [[ ! -s "$CALLS" ]]
-pass 'imports an archive into containerd with one ctr import and writes it to the disk, and no file that is not an archive'
+pass 'imports an archive into containerd with one ctr import, cleans up records on failed unpack, and rejects non-archives'
 
 run_script containerd Remove-Image.sh -n app:1
 expect_calls 'crictl inspecti app:1' 'crictl inspecti localhost/app:1' "nerdctl -n k8s.io rmi app:1$with_credentials"

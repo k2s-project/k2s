@@ -26,6 +26,8 @@ type Operation struct {
 	NoProxy              []string `json:"noProxy"`
 	SkipStart            bool     `json:"skipStart"`
 	SkipPurge            bool     `json:"skipPurge"`
+	NoRestart            bool     `json:"noRestart"`
+	StopAuthorized       bool     `json:"stopAuthorized"`
 	LinuxOnly            bool     `json:"linuxOnly"`
 	LinuxRuntime         string   `json:"linuxRuntime,omitempty"`
 	WorkerCPUCount       string   `json:"workerCPUCount"`

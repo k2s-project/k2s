@@ -1030,24 +1030,51 @@ func (c *Cluster) WaitForAPIServerReady(ctx context.Context) {
 }
 
 func determineFirstPodOfDeployment(deploymentName string, namespace string, client klient.Client, ctx context.Context) (*corev1.Pod, error) {
+	deployment := &appsv1.Deployment{}
+	if err := client.Resources(namespace).Get(ctx, deploymentName, namespace, deployment); err != nil {
+		return nil, err
+	}
+	replicaSets := &appsv1.ReplicaSetList{}
+	if err := client.Resources(namespace).List(ctx, replicaSets); err != nil {
+		return nil, err
+	}
 	pods := &corev1.PodList{}
+	if err := client.Resources(namespace).List(ctx, pods); err != nil {
+		return nil, err
+	}
 
-	err := client.Resources(namespace).List(ctx, pods)
+	pod, err := readyPodOfDeployment(deployment, replicaSets.Items, pods.Items)
 	if err != nil {
 		return nil, err
 	}
-	if pods.Items == nil {
-		return nil, fmt.Errorf("no matching Pod found for Deployment '%s' in namespace '%s'", namespace, deploymentName)
-	}
+	GinkgoWriter.Println("Pod <", pod.Name, "> in namespace <", namespace, "> found for Deployment <", deploymentName, ">")
+	return pod, nil
+}
 
-	for _, pod := range pods.Items {
-		if strings.Contains(pod.Name, deploymentName) {
-			GinkgoWriter.Println("Pod <", pod.Name, "> in namespace <", namespace, "> found for Deployment <", deploymentName, ">")
-			return &pod, nil
+func readyPodOfDeployment(deployment *appsv1.Deployment, replicaSets []appsv1.ReplicaSet, pods []corev1.Pod) (*corev1.Pod, error) {
+	for _, replicaSet := range replicaSets {
+		owner := metav1.GetControllerOf(&replicaSet)
+		if owner == nil || owner.Kind != "Deployment" || owner.UID != deployment.UID {
+			continue
+		}
+		for i := range pods {
+			pod := &pods[i]
+			owner := metav1.GetControllerOf(pod)
+			if owner == nil || owner.Kind != "ReplicaSet" || owner.UID != replicaSet.UID {
+				continue
+			}
+			if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning || pod.Status.PodIP == "" {
+				continue
+			}
+			for _, condition := range pod.Status.Conditions {
+				if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
+					return pod, nil
+				}
+			}
 		}
 	}
 
-	return nil, fmt.Errorf("no matching Pod found for Deployment '%s' in namespace '%s'", namespace, deploymentName)
+	return nil, fmt.Errorf("no ready, non-terminating Pod with an IP found for Deployment '%s' in namespace '%s'", deployment.Name, deployment.Namespace)
 }
 
 func contains(slice []string, item string) bool {

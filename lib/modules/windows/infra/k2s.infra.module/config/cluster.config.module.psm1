@@ -133,9 +133,24 @@ function Sync-NodeConfigCache {
     param (
         [array] $Nodes
     )
+    if ($null -eq $Nodes -or $Nodes.Count -eq 0) { return }
     try {
         $clusterFilePath = Get-ClusterDescriptorFilePath
-        $payload = @{ nodes = @($Nodes) }
+        $byName = @{}
+        $existing = Get-JsonContent -FilePath $clusterFilePath
+        if ($existing -and $existing.nodes) {
+            foreach ($entry in @($existing.nodes)) {
+                if ($entry.Name) {
+                    $byName[([string]$entry.Name).ToLower()] = $entry
+                }
+            }
+        }
+        foreach ($node in @($Nodes)) {
+            if ($node.Name) {
+                $byName[([string]$node.Name).ToLower()] = $node
+            }
+        }
+        $payload = @{ nodes = @($byName.Values) }
         Save-JsonContent -JsonObject $payload -FilePath $clusterFilePath
     }
     catch {
@@ -154,8 +169,10 @@ function Get-AllNodeConfigs {
                     $mapped += ConvertFrom-K8sNodeToNodeConfig -K8sNode $item
                 }
             }
-            Sync-NodeConfigCache -Nodes $mapped
-            return $mapped
+            if ($mapped.Count -gt 0) {
+                Sync-NodeConfigCache -Nodes $mapped
+                return $mapped
+            }
         }
         catch {
             Write-Log "[ClusterConfig] Failed to parse Kubernetes nodes JSON; falling back to cluster.json cache: $($_.Exception.Message)"
@@ -346,15 +363,24 @@ function Get-NodeConfig {
         [string]$NodeName
     )
     $nodes = @(Get-AllNodeConfigs)
-    if ($nodes.Count -eq 0) { return $null }
-
     $node = $nodes | Where-Object { $_.Name -ieq $NodeName } | Select-Object -First 1
-    if (-Not $node) {
-        Write-Log "No node configuration found with the name '$NodeName'."
-        return $null
+    if ($null -ne $node) {
+        return $node
     }
 
-    return $node
+    # Fallback to cluster.json cache when the Node object was already deleted from the API
+    # (e.g., manual 'kubectl delete node' before 'k2s node remove').
+    $clusterFilePath = Get-ClusterDescriptorFilePath
+    $json = Get-JsonContent -FilePath $clusterFilePath
+    if ($json -and $json.nodes) {
+        $cachedNode = @($json.nodes) | Where-Object { $_.Name -ieq $NodeName } | Select-Object -First 1
+        if ($null -ne $cachedNode) {
+            return $cachedNode
+        }
+    }
+
+    Write-Log "[ClusterConfig] No node configuration found with the name '$NodeName'."
+    return $null
 }
 
 <#

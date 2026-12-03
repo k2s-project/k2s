@@ -156,4 +156,24 @@ var _ = Describe("ReadFromClientOrCache", func() {
 			}))
 		})
 	})
+
+	When("the Kubernetes API is reachable but has no labeled nodes yet (unmigrated cluster)", func() {
+		It("preserves and returns legacy cluster.json entries without overwriting the file", func() {
+			cacheContent := `{"nodes":[{"Name":"legacy-node","IpAddress":"192.168.1.60","Username":"remote","NodeType":"HOST","Role":"worker","OS":"linux","PodCIDR":"172.20.5.0/24"}]}`
+			Expect(os.WriteFile(filepath.Join(configDir, clusterconfig.ConfigFileName), []byte(cacheContent), 0644)).To(Succeed())
+
+			client := fake.NewSimpleClientset()
+
+			cluster, err := clusterconfig.ReadFromClientOrCache(ctx, client, configDir)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cluster).NotTo(BeNil())
+			Expect(cluster.Nodes).To(HaveLen(1))
+			Expect(cluster.Nodes[0].Name).To(Equal("legacy-node"))
+
+			cached, cacheErr := clusterconfig.Read(configDir)
+			Expect(cacheErr).NotTo(HaveOccurred())
+			Expect(cached).NotTo(BeNil())
+			Expect(cached.Nodes).To(HaveLen(1))
+		})
+	})
 })

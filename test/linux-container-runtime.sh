@@ -35,6 +35,7 @@ export installed_units='' active_units='' running_containers='' pods='' cri_fail
 
 # Stand-ins that record their calls. Their answers come from the variables above.
 k2s_log() { printf '%s\n' "$*"; }
+k2s_log_output() { cat; }
 systemctl() {
     printf 'systemctl %s\n' "$*" >> "$CALLS"
     case "$1" in
@@ -362,7 +363,7 @@ grep -Fq 'lib/modules/linux/node/runtime.sh' "$add_script"
 pass 'lifecycle, packages and worker scripts name no runtime service or socket of their own'
 
 [[ "$(grep -n '^k2s_node_select_runtime$' "$add_script" | cut -d: -f1)" -gt "$(grep -n '^k2s_node_install_packages ' "$add_script" | cut -d: -f1)" ]]
-[[ "$(grep -n '^k2s_node_select_runtime$' "$add_script" | cut -d: -f1)" -lt "$(grep -n '^k2s_node_import_images$' "$add_script" | cut -d: -f1)" ]]
+[[ "$(grep -n '^k2s_node_select_runtime$' "$add_script" | cut -d: -f1)" -lt "$(grep -n 'k2s_node_import_images$' "$add_script" | cut -d: -f1)" ]]
 pass 'a worker gets its runtime selected after the packages and before the images'
 
 printf 'Passed=%s Failed=0 (command stand-ins; no node validation)\n' "$passed"

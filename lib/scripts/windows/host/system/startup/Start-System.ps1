@@ -65,6 +65,37 @@ function Wait-NetInterfaceAdapterUp {
     return $false
 }
 
+function Restore-StartupL2Bridge {
+    param([string]$AdapterName, [string]$PodSubnetworkNumber)
+
+    Write-Log "[$logUseCase] Stopping kubeproxy, kubelet and flanneld services..."
+    Stop-StartupNetworkingServices
+    Start-Sleep -Seconds 2
+
+    # A retained switch can own the IP interface via vEthernet, leaving the base adapter without one.
+    Write-Log "[$logUseCase] Removing the external switch before checking the base adapter"
+    Remove-ExternalSwitch
+    $remainingBridge = Invoke-HNSCommand -Command {
+        param($Name)
+        Get-HNSNetwork | Where-Object Name -EQ $Name
+    } -ArgumentList (Get-L2BridgeSwitchName)
+    if ($remainingBridge) {
+        throw "[$logUseCase] Could not repair K2s networking: the old L2 bridge still exists."
+    }
+
+    Enable-NetAdapter -Name $AdapterName -Confirm:$false -ErrorAction SilentlyContinue
+    if (-not (Wait-NetInterfaceAdapterUp -AdapterName $AdapterName)) {
+        throw "[$logUseCase] Could not repair K2s networking: adapter '$AdapterName' did not regain an IP interface."
+    }
+
+    $dnsServers = Get-DnsIpAddressesFromActivePhysicalNetworkInterfacesOnWindowsHost -ExcludeNetworkInterfaceName $AdapterName
+    Enable-LoopbackAdapter
+    New-ExternalSwitch -AdapterName $AdapterName -PodSubnetworkNumber $PodSubnetworkNumber
+    Set-LoopbackAdapterExtendedProperties -AdapterName $AdapterName -DnsServers $dnsServers
+    Start-K8sNetworkingServices
+    Repair-KubeSwitch
+}
+
 function Select-K2sIsRunning {
     $processName = 'k2s.exe'
     # Get the process information using Get-CimInstance (recommended over Get-WmiObject for modern PowerShell)
@@ -604,38 +635,7 @@ try {
             else {
                 # Adapter is enabled, must be after a reboot where no stop was done before
                 Write-Log "[$logUseCase] Loopback Adapter is not disabled, must be a start of windows after no stop was done"
-                $adapterName = Get-L2BridgeName
-
-                # Stop k8s networking services to prevent race condition with L2 bridge recreation.
-                # All NSSM-managed services auto-started after unclean reboot and may have programmed
-                # HNS policies against a transient cbr0 that flannel created before Start-System ran.
-                # We must stop and restart them so they reprogram policies against the proper cbr0.
-                Write-Log "[$logUseCase] Stopping kubeproxy, kubelet and flanneld services..."
-                Stop-StartupNetworkingServices
-
-                # Additional delay to ensure flanneld releases all L2 bridge resources
-                Start-Sleep -Seconds 2
-
-                Enable-NetAdapter -Name $adapterName -Confirm:$false -ErrorAction SilentlyContinue
-                $return = Wait-NetInterfaceAdapterUp -AdapterName $adapterName
-                if ($return -eq $true) {
-                    $DnsServers = Get-DnsIpAddressesFromActivePhysicalNetworkInterfacesOnWindowsHost -ExcludeNetworkInterfaceName $adapterName
-                    Enable-LoopbackAdapter
-                    Write-Log "[$logUseCase] Remove and recreate external switch"
-                    Remove-ExternalSwitch
-                    New-ExternalSwitch -adapterName $adapterName -PodSubnetworkNumber $PodSubnetworkNumber
-                    Set-LoopbackAdapterExtendedProperties -AdapterName $adapterName -DnsServers $DnsServers
-                    Write-Log "[$logUseCase] External switch recreated successfully, restart networking services"
-                    Start-K8sNetworkingServices
-
-                    Write-Log "[$logUseCase] Attempt to repair kubeswitch"
-                    Repair-KubeSwitch
-                    # Set-PrivateNetworkProfileForLoopbackAdapter
-                }
-                else {
-                    Write-Log "[$logUseCase] ERROR: Could not repair k8s network !"
-                    Disable-NetAdapter -Name $adapterName -Confirm:$false -ErrorAction SilentlyContinue
-                }
+                Restore-StartupL2Bridge -AdapterName $adapterName -PodSubnetworkNumber $PodSubnetworkNumber
             }
         }
     }

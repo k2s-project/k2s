@@ -838,6 +838,18 @@ function Remove-AddonFromSetupJson {
 	$parsedSetupJson | ConvertTo-Json -Depth 100 | Set-Content -Force $filePath -Confirm:$false
 }
 
+function Get-AddonDebianPackageCacheName {
+	param (
+		[string] $Addon,
+		[string] $Implementation
+	)
+
+	if (-not [string]::IsNullOrWhiteSpace($Implementation) -and $Implementation -ne $Addon) {
+		return "${Addon}_$Implementation"
+	}
+	return $Addon
+}
+
 function Install-DebianPackages {
 	param (
 		[parameter()]
@@ -848,10 +860,7 @@ function Install-DebianPackages {
 		[string[]]$packages
 	)
 
-	$dirName = $addon
-	if (($implementation -ne '') -and ($implementation -ne $addon)) {
-		$dirName += "_$implementation"
-	}
+	$dirName = Get-AddonDebianPackageCacheName -Addon $addon -Implementation $implementation
 
 	foreach ($package in $packages) {
 		if (!(Get-DebianPackageAvailableOffline -addon $addon -implementation $implementation -package $package)) {
@@ -884,10 +893,7 @@ function Get-DebianPackageAvailableOffline {
 		[string]$package
 	)
 
-	$dirName = $addon
-	if (($implementation -ne '') -and ($implementation -ne $addon)) {
-		$dirName += "_$implementation"
-	}
+	$dirName = Get-AddonDebianPackageCacheName -Addon $addon -Implementation $implementation
 
 	# TODO: NOTE: DO NOT USE `ExecCmdMaster` here to get the return value.
 	# An existing but empty directory (e.g. left over from an aborted download) must not count as available.
@@ -3213,7 +3219,7 @@ function Get-AddonSetupJsonProperty {
 
 Export-ModuleMember -Function Assert-AddonStoragePlacement, Assert-SharedInfrastructurePlacement, Set-SharedInfrastructurePlacement, Invoke-AddonOwnedApply, Set-AddonPlacementIntent, Enable-AddonFromConfig, Get-EnabledAddons, Add-AddonToSetupJson, Remove-AddonFromSetupJson, Set-AddonSetupJsonProperty, Get-AddonSetupJsonProperty,
 Get-AddonPlacementOwnerOptions, New-AddonPlacementInput, Assert-AddonPlacementHost, New-AddonPlacementManifest, Test-AddonPlacementIntent, Test-AddonHasIncompleteInstallationIntent, Get-AddonEffectiveInfrastructureSelector, Get-AddonInfrastructurePlacementStatus, Invoke-AddonEnableTransaction, Get-AddonPlacementSelectorConflictMessage, Get-AddonBackupInfrastructureSelector, Test-AddonInfrastructureSelectorOnCluster,
-Install-DebianPackages, Get-DebianPackageAvailableOffline, Test-IsAddonEnabled, Invoke-AddonsHooks, Copy-ScriptsToHooksDir,
+Install-DebianPackages, Get-DebianPackageAvailableOffline, Get-AddonDebianPackageCacheName, Test-IsAddonEnabled, Invoke-AddonsHooks, Copy-ScriptsToHooksDir,
 Remove-ScriptsFromHooksDir, Get-AddonConfig, Backup-Addons, Restore-Addons, Get-AddonStatus, Find-AddonManifests,
 Get-ErrCodeAddonAlreadyDisabled, Get-ErrCodeAddonAlreadyEnabled, Get-ErrCodeAddonEnableFailed, Get-ErrCodeAddonNotFound, Get-ErrCodeInvalidParameter,
 Add-HostEntries, Add-CoreDNSHostEntry, Remove-CoreDNSHostEntry, Get-AddonsConfig, Update-Addons, Update-IngressForAddon, Test-NginxIngressControllerAvailability, Test-TraefikIngressControllerAvailability,

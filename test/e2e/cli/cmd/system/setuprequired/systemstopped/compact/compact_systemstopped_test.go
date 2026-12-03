@@ -5,6 +5,7 @@ package compact
 
 import (
 	"context"
+	"runtime"
 	"os"
 	"testing"
 	"time"
@@ -38,6 +39,9 @@ var _ = AfterSuite(func(ctx context.Context) {
 })
 
 func skipIfUnsupportedSetup() {
+	if runtime.GOOS == "linux" {
+		Skip("skipped: compact expectations in this suite are for Windows-host VHDX compaction")
+	}
 	ic := suite.SetupInfo().RuntimeConfig.InstallConfig()
 	if ic.WslEnabled() {
 		Skip("skipped: compact is not available for WSL-based setup")
@@ -109,4 +113,3 @@ var _ = Describe("system compact", Ordered, func() {
 		})
 	})
 })
-

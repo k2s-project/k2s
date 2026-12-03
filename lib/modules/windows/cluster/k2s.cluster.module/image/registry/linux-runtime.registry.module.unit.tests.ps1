@@ -11,7 +11,7 @@ BeforeAll {
     }
 
     $functionNames = @(
-        'Set-Registry', 'Remove-Registry', 'Connect-Buildah', 'Connect-LinuxRegistry', 'Disconnect-Buildah', 'Disconnect-LinuxRegistry',
+        'Set-Registry', 'Set-ContainerdRegistry', 'Remove-Registry', 'Connect-Buildah', 'Connect-LinuxRegistry', 'Disconnect-Buildah', 'Disconnect-LinuxRegistry',
         'Get-RegistryAuthJson', 'Get-RegistryAuthEntry', 'Add-RegistryAuthToContainerdConfigToml', 'Remove-RegistryAuthToContainerdConfigToml'
     )
     foreach ($name in $functionNames) {

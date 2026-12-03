@@ -399,22 +399,12 @@ function Set-Registry {
         $Server
     )
 
-    if ($Https) {
-        $protocol = 'https'
-    }
-    else {
-        $protocol = 'http'
+    if (!$Https -or $LocalRegistry) {
         $SkipVerify = $true
     }
 
-    #################
-    # Linux (cri-o) #
-    #################
+    # Control-plane CRI-O, reached via SSH from the Windows host
     $fileName = $Name -replace ':', ''
-
-    if ($LocalRegistry) {
-        $SkipVerify = $true
-    }
 
     $linuxRuntime = Get-ConfigLinuxContainerRuntime
     if ($linuxRuntime -ne 'containerd') {
@@ -429,9 +419,68 @@ function Set-Registry {
         (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'sudo systemctl restart crio').Output | Write-Log
     }
 
-    ########################
-    # Windows (containerd) #
-    ########################
+    Set-ContainerdRegistry -Name $Name -Https:$Https -SkipVerify:$SkipVerify -LocalRegistry:$LocalRegistry -Mirror $Mirror -Server $Server
+
+    ######################
+    # Linux (containerd) #
+    ######################
+    if ($linuxRuntime -eq 'containerd') {
+        # the Linux node gets the hosts.toml of the Windows node; BuildKit has its own registry settings
+        $folderName = $Name -replace ':', ''
+        $hostsTomlContent = Get-Content -Path "$(Get-SystemDriveLetter):\etc\containerd\certs.d\$folderName\hosts.toml" -Raw
+        $commands = @(Get-ContainerdRegistryConfigCommands -Registry $Name -HostsToml ($hostsTomlContent -replace "`r", ''))
+        if ($Mirror -and $Server) {
+            $commands += Get-BuildKitRegistryConfigCommands -Registry $Name -Mirror $Mirror -SkipVerify:$SkipVerify
+        }
+        else {
+            $commands += Get-BuildKitRegistryConfigCommands -Registry $Name -PlainHttp:(!$Https) -SkipVerify:$SkipVerify
+        }
+        foreach ($command in $commands) {
+            $result = Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute $command
+            $result.Output | Write-Log
+            if (!$result.Success) {
+                throw "The registry '$Name' could not be configured on the Linux control plane"
+            }
+        }
+    }
+}
+
+<#
+.DESCRIPTION
+Configures the registry for the containerd of the local Windows node only.
+#>
+function Set-ContainerdRegistry {
+    param(
+        [Parameter()]
+        [String]
+        $Name,
+        [Parameter()]
+        [switch]
+        $Https,
+        [Parameter()]
+        [switch] $SkipVerify,
+        [Parameter()]
+        [switch] $LocalRegistry,
+        [Parameter(Mandatory = $false)]
+        [String]
+        $Mirror,
+        [Parameter(Mandatory = $false)]
+        [String]
+        $Server
+    )
+
+    if ($Https) {
+        $protocol = 'https'
+    }
+    else {
+        $protocol = 'http'
+        $SkipVerify = $true
+    }
+
+    if ($LocalRegistry) {
+        $SkipVerify = $true
+    }
+
     $folderName = $Name -replace ':', ''
 
     New-Item -Path "$(Get-SystemDriveLetter):\etc\containerd\certs.d\$folderName" -ItemType Directory -Force | Out-Null
@@ -469,27 +518,6 @@ server = "${protocol}://$Server"  # default after trying hosts
     }
     
     $content | Set-Content -Path "$(Get-SystemDriveLetter):\etc\containerd\certs.d\$folderName\hosts.toml"
-
-    ######################
-    # Linux (containerd) #
-    ######################
-    if ($linuxRuntime -eq 'containerd') {
-        # the Linux node gets the hosts.toml of the Windows node; BuildKit has its own registry settings
-        $commands = @(Get-ContainerdRegistryConfigCommands -Registry $Name -HostsToml ($content -replace "`r", ''))
-        if ($Mirror -and $Server) {
-            $commands += Get-BuildKitRegistryConfigCommands -Registry $Name -Mirror $Mirror -SkipVerify:$SkipVerify
-        }
-        else {
-            $commands += Get-BuildKitRegistryConfigCommands -Registry $Name -PlainHttp:(!$Https) -SkipVerify:$SkipVerify
-        }
-        foreach ($command in $commands) {
-            $result = Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute $command
-            $result.Output | Write-Log
-            if (!$result.Success) {
-                throw "The registry '$Name' could not be configured on the Linux control plane"
-            }
-        }
-    }
 }
 
 function Remove-Registry {
@@ -534,4 +562,5 @@ Connect-Nerdctl,
 Disconnect-Nerdctl,
 Get-ConfiguredRegistryFromImageName,
 Set-Registry,
+Set-ContainerdRegistry,
 Remove-Registry

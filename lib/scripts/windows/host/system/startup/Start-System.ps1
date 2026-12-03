@@ -579,6 +579,9 @@ try {
     if ($k2sRunning) {
         Write-Log "[$logUseCase] k2s is running, no need todo anything"
         Write-Log "[$logUseCase] finished"
+        if ($EncodeStructuredOutput -eq $true) {
+            Send-ToCli -MessageType $MessageType -Message @{Error = $null }
+        }
         return
     }
 

@@ -433,6 +433,12 @@ try {
     if (Test-Path $zipTarget) { Remove-Item $zipTarget -Force }
 
     $zipContents = @($packagesDir, $imagesDir)
+    $joinScriptSource = Join-Path $PSScriptRoot 'scripts\join-k2s-node.sh'
+    if (Test-Path -LiteralPath $joinScriptSource -PathType Leaf) {
+        $stagedJoinScript = Join-Path $stagingDir 'join-k2s-node.sh'
+        Copy-Item -Path $joinScriptSource -Destination $stagedJoinScript -Force
+        $zipContents += $stagedJoinScript
+    }
     $gpuIncludedMsg = ''
     if ($IncludeGpu) {
         $gpuIncludedMsg = ' (with GPU support)'

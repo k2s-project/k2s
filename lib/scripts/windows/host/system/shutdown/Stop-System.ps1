@@ -48,6 +48,7 @@ try {
     # Stop services before removing cbr0 to avoid them recreating it or holding
     # HNS resources that block removal.
     Write-Log "[$logUseCase] Stopping flanneld, kubeproxy and kubelet services"
+    Stop-Service -Name 'nodereconciler' -Force -ErrorAction SilentlyContinue
     Stop-Service -Name 'flanneld' -Force -ErrorAction SilentlyContinue
     Stop-Service -Name 'kubeproxy' -Force -ErrorAction SilentlyContinue
     Stop-Service -Name 'kubelet' -Force -ErrorAction SilentlyContinue

@@ -4,11 +4,14 @@
 package stop
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
@@ -20,6 +23,7 @@ import (
 	cconfig "github.com/k2s-project/k2s/internal/contracts/config"
 	cc "github.com/k2s-project/k2s/internal/core/clusterconfig"
 	"github.com/k2s-project/k2s/internal/core/config"
+	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/provider"
 )
 
@@ -111,13 +115,20 @@ func stopk8s(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func stopNodeByName(context *common.CmdContext, flags *pflag.FlagSet, nodeName string) error {
-	clusterConfig, err := cc.Read(context.Config().Host().K2sSetupConfigDir())
+func readClusterConfig(cmdCtx *common.CmdContext) (*cc.Cluster, error) {
+	kubeconfigPath := filepath.Join(cmdCtx.Config().Host().KubeConfig().CurrentDir(), definitions.KubeconfigName)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return cc.ReadFromKubeconfigOrCache(ctx, kubeconfigPath, cmdCtx.Config().Host().K2sSetupConfigDir())
+}
+
+func stopNodeByName(cmdCtx *common.CmdContext, flags *pflag.FlagSet, nodeName string) error {
+	clusterConfig, err := readClusterConfig(cmdCtx)
 	if err != nil {
 		return err
 	}
 
-	if clusterConfig == nil {
+	if clusterConfig == nil || len(clusterConfig.Nodes) == 0 {
 		return fmt.Errorf("node %q not found: no additional nodes configured", nodeName)
 	}
 
@@ -126,7 +137,7 @@ func stopNodeByName(context *common.CmdContext, flags *pflag.FlagSet, nodeName s
 		return fmt.Errorf("node %q not found in additional node configuration", nodeName)
 	}
 
-	return context.Providers().Node.Stop(nodeStopConfig(flags, node, true))
+	return cmdCtx.Providers().Node.Stop(nodeStopConfig(flags, node, true))
 }
 
 func findNodeByName(nodes []cc.Node, nodeName string) (cc.Node, bool) {
@@ -139,14 +150,14 @@ func findNodeByName(nodes []cc.Node, nodeName string) (cc.Node, bool) {
 	return cc.Node{}, false
 }
 
-func stopAdditionalNodes(context *common.CmdContext, flags *pflag.FlagSet) error {
-	systemStatus, err := status.LoadStatus(context)
+func stopAdditionalNodes(cmdCtx *common.CmdContext, flags *pflag.FlagSet) error {
+	systemStatus, err := status.LoadStatus(cmdCtx)
 	if err != nil || !systemStatus.RunningState.IsRunning {
 		// Nothing to do if system is not running
 		return nil
 	}
 
-	clusterConfig, err := cc.Read(context.Config().Host().K2sSetupConfigDir())
+	clusterConfig, err := readClusterConfig(cmdCtx)
 	if err != nil {
 		return err
 	}
@@ -156,7 +167,7 @@ func stopAdditionalNodes(context *common.CmdContext, flags *pflag.FlagSet) error
 	}
 
 	for _, node := range clusterConfig.Nodes {
-		err = context.Providers().Node.Stop(nodeStopConfig(flags, node, false))
+		err = cmdCtx.Providers().Node.Stop(nodeStopConfig(flags, node, false))
 		if err != nil {
 			slog.Warn("Failure during stop of node", "node", node.Name, "err", err)
 		}

@@ -18,16 +18,20 @@ source "$K2S_INSTALL_DIR/lib/modules/linux/infra/ssh.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh"
 
 node_name=''
+ip_address=''
+user_name=''
 config_dir='/var/lib/k2s'
 
 usage() {
-  echo "Usage: sudo $0 --name <node> [--install-dir <dir>] [--config-dir <dir>]" >&2
+  echo "Usage: sudo $0 --name <node> [--ip-address <ip>] [--user <name>] [--install-dir <dir>] [--config-dir <dir>]" >&2
   exit 2
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --name) node_name="${2:-}"; shift 2 ;;
+    --ip-address) ip_address="${2:-}"; shift 2 ;;
+    --user) user_name="${2:-}"; shift 2 ;;
     --install-dir) K2S_INSTALL_DIR="${2:-}"; shift 2 ;;
     --config-dir) config_dir="${2:-}"; shift 2 ;;
     -h|--help) usage ;;
@@ -43,19 +47,28 @@ done
 
 node_name="${node_name,,}"
 cluster_config="$config_dir/cluster.json"
-k2s_node_configure_from_config "$cluster_config" "$node_name"
-k2s_log INFO "[NodeRemove] Removing worker node $node_name ($K2S_NODE_USER@$K2S_NODE_IP)."
+entry="$(k2s_node_config_get "$cluster_config" "$node_name" || true)"
+read -r cfg_ip cfg_user <<< "$entry"
+ip_address="${ip_address:-${cfg_ip:-}}"
+user_name="${user_name:-${cfg_user:-}}"
 
 reachable=false
-if k2s_node_ssh true 2>/dev/null; then
-  reachable=true
-  actual_name="$(k2s_node_hostname)"
-  if [[ $actual_name != "$node_name" ]]; then
-    k2s_log ERROR "The node with IP address $K2S_NODE_IP is $actual_name, not $node_name."
-    exit 1
+if [[ -n $ip_address && -n $user_name ]]; then
+  k2s_ssh_require_key || exit 1
+  k2s_node_configure "$user_name" "$ip_address" "$(k2s_ssh_private_key)"
+  k2s_log INFO "[NodeRemove] Removing worker node $node_name ($K2S_NODE_USER@$K2S_NODE_IP)."
+  if k2s_node_ssh true 2>/dev/null; then
+    reachable=true
+    actual_name="$(k2s_node_hostname)"
+    if [[ $actual_name != "$node_name" ]]; then
+      k2s_log ERROR "The node with IP address $K2S_NODE_IP is $actual_name, not $node_name."
+      exit 1
+    fi
+  else
+    k2s_log WARN "Cannot reach $K2S_NODE_USER@$K2S_NODE_IP. Removing $node_name from the cluster and the configuration only."
   fi
 else
-  k2s_log WARN "Cannot reach $K2S_NODE_USER@$K2S_NODE_IP. Removing $node_name from the cluster and the configuration only."
+  k2s_log INFO "[NodeRemove] Removing worker node $node_name without SSH credentials (cluster-side cleanup only)."
 fi
 
 k2s_node_remove_from_cluster "$node_name"
@@ -64,7 +77,9 @@ if [[ $reachable == true ]]; then
   k2s_node_reset || { cleanup_complete=false; k2s_log WARN "Removing Kubernetes from $K2S_NODE_IP did not complete; see $K2S_LOG_FILE."; }
 fi
 k2s_node_config_remove "$cluster_config" "$node_name"
-k2s_node_forget_host
+if [[ -n ${K2S_NODE_IP:-} ]]; then
+  k2s_node_forget_host
+fi
 
 if [[ $cleanup_complete == true ]]; then
   k2s_log INFO "[NodeRemove] Worker node $node_name ($K2S_NODE_IP) removed from the cluster."

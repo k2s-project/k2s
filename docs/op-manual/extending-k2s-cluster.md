@@ -424,3 +424,32 @@ k2s node add --ip-addr <NewIpAddress> --username <UserNameForRemoteConnection>
 ```
 
 If you use offline installation, include `--node-package <PathToNodePackageZip>` again during the re-add operation.
+
+## Self-Joining Linux Worker Nodes
+
+Instead of running `k2s node add` over SSH from the K2s host, a Linux worker node can join the cluster directly with a `kubeadm` join token using the `join-k2s-node.sh` script bundled inside a K2s node package (`k2s system package --node-package`).
+
+1. On the K2s control plane, generate a join token and CA certificate hash:
+
+```console
+kubeadm token create --print-join-command
+```
+
+2. Extract the node package on the Linux target and run `join-k2s-node.sh` as root:
+
+```console
+sudo ./join-k2s-node.sh \
+  --api-server <ControlPlaneIP>:6443 \
+  --token <Token> \
+  --discovery-token-ca-cert-hash sha256:<Hash> \
+  --host-ip <K2sHostIP>
+```
+
+The script installs the offline packages and container images, configures persistent routes via `k2s-routes.service`, joins the cluster with `k2s.io/managed=true` and `k2s.io/node-type=HOST`, and applies optional annotations (`--ssh-user`, `--proxy`). On a Windows K2s host, the `nodereconciler` service detects the new Node automatically and configures host routing and VFP rules without running any `k2s` command.
+
+To remove a self-joined node later (or an orphaned node whose Kubernetes `Node` object was already deleted), run:
+
+```console
+k2s node remove --name <NodeName> [--ip-addr <IpAddress> --username <UserName>]
+```
+

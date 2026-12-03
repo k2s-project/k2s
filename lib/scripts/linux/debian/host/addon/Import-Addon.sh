@@ -301,7 +301,22 @@ addon_import_resolve_targets() {
       fi
 
       descriptor=""
-      if [[ -f "$config_dir/cluster.json" ]]; then
+      if command -v kubectl >/dev/null 2>&1; then
+        local api_node_json=""
+        if api_node_json="$(kubectl get node "$node" -o json 2>/dev/null)"; then
+          descriptor="$(jq -c '
+            if (.metadata.labels["k2s.io/managed"] // "") == "true" then
+              {
+                Name: .metadata.name,
+                OS: (.metadata.labels["kubernetes.io/os"] // "linux"),
+                IpAddress: ([(.status.addresses // [])[] | select(.type == "InternalIP") | .address] | first // ""),
+                Username: (.metadata.annotations["k2s.io/ssh-user"] // "")
+              }
+            else empty end
+          ' <<<"$api_node_json" 2>/dev/null || true)"
+        fi
+      fi
+      if [[ -z $descriptor && -f "$config_dir/cluster.json" ]]; then
         if ! descriptor="$(jq -c --arg node "$node" '[(.nodes // [])[] | select(((.Name // "") | ascii_downcase) == $node)] | last // empty' "$config_dir/cluster.json" 2>/dev/null)"; then
           addon_import_error "error occurred while loading cluster config file $config_dir/cluster.json"
           return 1

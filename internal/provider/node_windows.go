@@ -94,6 +94,12 @@ func (p *windowsNodeProvider) Remove(cfg NodeRemoveConfig) error {
 	if cfg.NodeName != "" {
 		params += " -NodeName " + cfg.NodeName
 	}
+	if cfg.IpAddress != "" {
+		params += " -IpAddress " + cfg.IpAddress
+	}
+	if cfg.UserName != "" {
+		params += " -UserName " + cfg.UserName
+	}
 	if cfg.ShowOutput {
 		params += " -ShowLogs"
 	}

@@ -126,31 +126,44 @@ The effective snapshot is stored next to `setup.json` as `effective-install-conf
 
 ---
 
-## Cluster Configuration (cluster.json)
+## Cluster Configuration (Kubernetes API & cluster.json cache)
 
-Multi-node cluster topology is stored in `cluster.json` in the K2s configuration directory: `C:\ProgramData\K2s\cluster.json` on a Windows host, `/var/lib/k2s/cluster.json` on a Linux host *(experimental)*. This file tracks the nodes added with `k2s node add`.
+The Kubernetes API is the source of truth for additional K2s-managed worker nodes. Additional nodes are identified by the label `k2s.io/managed=true` and store K2s-specific metadata on their `Node` object:
 
-### Node Properties
+| Key | Kind | Values | Description |
+|-----|------|--------|-------------|
+| `k2s.io/managed` | Label | `true` | Marks an additional K2s-managed node (excludes control plane and local Windows worker) |
+| `k2s.io/node-type` | Label | `HOST`, `VM-EXISTING` | How the node is provisioned |
+| `k2s.io/ssh-user` | Annotation | | Optional SSH username for host-initiated operations |
+| `k2s.io/vm-name` | Annotation | | Optional Hyper-V VM name (`VM-EXISTING` only) |
+| `k2s.io/proxy` | Annotation | | Optional per-node HTTP proxy |
+
+Standard fields (`Name`, `IpAddress`, `PodCIDR`, `OS`, `Role`) are read directly from the `Node` object (`metadata.name`, `status.addresses[InternalIP]`, `spec.podCIDR`, `kubernetes.io/os`, `node-role.kubernetes.io/*`).
+
+`cluster.json` (`C:\ProgramData\K2s\cluster.json` on Windows, `/var/lib/k2s/cluster.json` on Linux *(experimental)*) is kept as an automatically refreshed **read-only fallback cache** used only when the API server is unreachable or after a manual `kubectl delete node`. Existing installations with a legacy `cluster.json` are migrated to Node labels and annotations automatically on start/upgrade.
+
+### Cached Node Properties (`cluster.json`)
 
 | Property | Type | Values | Description |
 |----------|------|--------|-------------|
 | `Name` | string | | Hostname of the node |
 | `IpAddress` | string | | IP address for SSH/API access |
-| `Username` | string | | SSH username |
+| `Username` | string | | Optional SSH username |
 | `NodeType` | string | `HOST`, `VM-EXISTING` | How the node is provisioned |
 | `Role` | string | `worker`, `control-plane` | Kubernetes role |
 | `OS` | string | `windows`, `linux` | Node operating system |
 | `Proxy` | string | | Per-node HTTP proxy |
 | `PodCIDR` | string | | Per-node pod network CIDR |
+| `VmName` | string | | Optional Hyper-V VM name (`VM-EXISTING` only) |
 
 **Node types:**
 
-- `HOST` — a physical machine or a VM outside of K2s (bare-metal target), reached over SSH
+- `HOST` — a physical machine or a VM outside of K2s (bare-metal target)
 - `VM-EXISTING` — an existing Hyper-V VM on the Windows host, attached to KubeSwitch (Windows host only)
 
 On a Linux host, added nodes are always of type `HOST`, role `worker` and OS `linux`.
 
-Use `k2s node add` / `k2s node remove` to manage nodes rather than editing this file directly.
+Use `k2s node add` / `k2s node remove` or self-joining node packages rather than editing `cluster.json` directly.
 
 ---
 

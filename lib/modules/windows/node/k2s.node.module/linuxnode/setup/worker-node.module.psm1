@@ -409,8 +409,8 @@ function Add-LinuxWorkerNode {
 function Remove-LinuxWorkerNode {
     Param(
         [string] $NodeName = $(throw 'Argument missing: NodeName'),
-        [string] $UserName = $(throw 'Argument missing: UserName'),
-        [string] $IpAddress = $(throw 'Argument missing: IpAddress'),
+        [string] $UserName = '',
+        [string] $IpAddress = '',
         [string] $AdditionalHooksDir = '',
         [switch] $SkipRemoteCleanup
     )
@@ -419,7 +419,7 @@ function Remove-LinuxWorkerNode {
     # Remove persistent routes service only for bare-metal (HOST) nodes.
     # Skipped when the node/VM is unreachable (SkipRemoteCleanup).
     $nodeConfig = Get-NodeConfig -NodeName $NodeName
-    if (-not $SkipRemoteCleanup -and $null -ne $nodeConfig -and $nodeConfig.NodeType -eq 'HOST') {
+    if (-not $SkipRemoteCleanup -and $null -ne $nodeConfig -and $nodeConfig.NodeType -eq 'HOST' -and -not [string]::IsNullOrWhiteSpace($UserName) -and -not [string]::IsNullOrWhiteSpace($IpAddress)) {
         Remove-PersistentLinuxWorkerNodeRoutes -UserName $UserName -IpAddress $IpAddress
     }
 
@@ -430,7 +430,18 @@ function Remove-LinuxWorkerNode {
     $k8sFormattedNodeName = $NodeName.ToLower()
     # Best-effort: an orphaned/unreachable node must not block config removal (#2789).
     if ($SkipRemoteCleanup) {
-        Write-Log "SkipRemoteCleanup set (node/VM unreachable) - performing cluster-side config cleanup only for '$NodeName'" -Console
+        Write-Log "[NodeRemove] SkipRemoteCleanup set (node/VM unreachable or no SSH credentials) - performing cluster-side cleanup only for '$NodeName'" -Console
+        try {
+            $clusterState = (Invoke-Kubectl -Params @('get', 'nodes', '-o', 'wide')).Output
+            if ($clusterState -match $k8sFormattedNodeName) {
+                (Invoke-Kubectl -Params @('drain', $k8sFormattedNodeName, '--ignore-daemonsets', '--delete-emptydir-data', '--force', '--timeout=30s')).Output | Write-Log
+                (Invoke-Kubectl -Params @('delete', 'node', $k8sFormattedNodeName, '--ignore-not-found')).Output | Write-Log
+                Write-Log "[NodeRemove] Removed node '$k8sFormattedNodeName' from Kubernetes API" -Console
+            }
+        }
+        catch {
+            Write-Log "[NodeRemove] Cluster-side node delete for '$k8sFormattedNodeName' reported: $($_.Exception.Message)" -Console
+        }
     }
     else {
         try {

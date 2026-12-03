@@ -115,9 +115,9 @@ if ($StorageNode -eq $controlPlaneHostname) {
     }
     $sysctlResult.Output | Write-Log
 } else {
-    $clusterDescriptor = Get-JsonContent -FilePath (Get-ClusterDescriptorFilePath)
-    $workerNode = @($clusterDescriptor.nodes) | Where-Object { $_.Name -eq $StorageNode } | Select-Object -First 1
+    $workerNode = Get-NodeConfig -NodeName $StorageNode
     if (-not $workerNode) { throw "Storage node '$StorageNode' not found in cluster descriptor" }
+    if ([string]::IsNullOrWhiteSpace($workerNode.Username)) { throw "Storage node '$StorageNode' does not have an SSH username configured (k2s.io/ssh-user)" }
     (Invoke-CmdOnVmViaSSHKey -IpAddress $workerNode.IpAddress -UserName $workerNode.Username -Timeout 2 -CmdToExecute 'sudo mkdir -m 777 -p /logging').Output | Write-Log
 
     # OpenSearch requires vm.max_map_count >= 262144; set it persistently so it survives reboots

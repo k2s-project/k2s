@@ -1126,8 +1126,9 @@ function Invoke-LinuxNodeContainerdImageImport {
     }
 
     try {
-        # an archive without a Docker manifest is checked by the image names that its import adds
-        $imageNamesBefore = if ($null -eq $archiveReport) { & $getImageNames } else { $null }
+        # Record image names before the import: needed both to verify OCI archives without a Docker manifest
+        # and to remove records that 'ctr images import --local' registers before a failing unpack.
+        $imageNamesBefore = & $getImageNames
 
         if ($NodeInfo.Kind -eq 'ControlPlane') {
             Copy-ToControlPlaneViaSSHKey $ImagePath $remoteImagePath
@@ -1142,6 +1143,20 @@ function Invoke-LinuxNodeContainerdImageImport {
         }
         if (-not (Test-ImageImportSuccess -Result $importResult)) {
             Write-Log "[Import] Image import failed on $target" -Error
+            if ($null -ne $imageNamesBefore) {
+                $imageNamesAfter = & $getImageNames
+                if ($null -ne $imageNamesAfter) {
+                    $addedNames = @($imageNamesAfter | Where-Object { $_ -notin $imageNamesBefore })
+                    if ($addedNames.Count -gt 0) {
+                        $quotedNames = ($addedNames | ForEach-Object { "'" + ($_ -replace "'", "'\''") + "'" }) -join ' '
+                        Write-Log "[Import] Removing $($addedNames.Count) image record(s) left by the failed import on $target"
+                        $rollbackResult = & $invokeRemote "sudo ctr -n k8s.io images rm $quotedNames 2>&1"
+                        if ($rollbackResult.Output) {
+                            $rollbackResult.Output | Write-Log
+                        }
+                    }
+                }
+            }
         }
         else {
             $imageNames = & $getImageNames

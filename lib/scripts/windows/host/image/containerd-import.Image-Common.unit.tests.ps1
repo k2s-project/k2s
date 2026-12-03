@@ -82,7 +82,7 @@ Describe 'Image import on a Linux node with containerd' -Tag 'unit', 'ci', 'imag
         $result = Invoke-LinuxNodeImageImport -ImagePath 'C:\images\two.tar' -NodeInfo $controlPlane -DockerArchive
 
         $result | Should -BeTrue
-        @($script:commands) | Should -Be @($importCommand, $listCommand, $cleanupCommand)
+        @($script:commands) | Should -Be @($listCommand, $importCommand, $listCommand, $cleanupCommand)
         $script:copyTargets.Count | Should -Be 1
         $script:copyTargets[0] | Should -Match "^$archivePattern$"
         ($script:logMessages -join "`n") | Should -Match 'Verified 2 image name\(s\) of 2 archive entries'
@@ -95,7 +95,7 @@ Describe 'Image import on a Linux node with containerd' -Tag 'unit', 'ci', 'imag
         $result = Invoke-LinuxNodeImageImport -ImagePath 'C:\images\two.tar' -NodeInfo $controlPlane -DockerArchive
 
         $result | Should -BeFalse
-        @($script:commands) | Should -Be @($importCommand, $listCommand, $cleanupCommand)
+        @($script:commands) | Should -Be @($listCommand, $importCommand, $listCommand, $cleanupCommand)
         ($script:logMessages -join "`n") | Should -Match "Image 'example.local/app:1' from 'C:\\images\\two.tar' was not found on Linux node 'kubemaster'"
     }
 
@@ -140,14 +140,34 @@ Describe 'Image import on a Linux node with containerd' -Tag 'unit', 'ci', 'imag
         ($script:logMessages -join "`n") | Should -Match 'manifest.json is not a JSON array'
     }
 
-    It 'fails without reading the image names when ctr rejects the archive' {
+    It 'removes only image records added by a failed ctr import and keeps pre-existing images' {
         $script:manifestInfo = [pscustomobject]@{ State = 'Valid'; Entries = $twoImages; Reason = '' }
+        $script:storeNamesBefore = @('registry.k8s.io/pause:3.10')
+        $script:storeNames = @('registry.k8s.io/pause:3.10', 'docker.io/library/nginx:1.29', 'example.local/app:1')
         $script:failingCommand = $importCommand
 
         $result = Invoke-LinuxNodeImageImport -ImagePath 'C:\images\two.tar' -NodeInfo $controlPlane -DockerArchive
 
         $result | Should -BeFalse
-        @($script:commands) | Should -Be @($importCommand, $cleanupCommand)
+        @($script:commands) | Should -Be @(
+            $listCommand,
+            $importCommand,
+            $listCommand,
+            "sudo ctr -n k8s.io images rm 'docker.io/library/nginx:1.29' 'example.local/app:1' 2>&1",
+            $cleanupCommand
+        )
+    }
+
+    It 'skips image record rollback when a failed ctr import added no image names' {
+        $script:manifestInfo = [pscustomobject]@{ State = 'Valid'; Entries = $twoImages; Reason = '' }
+        $script:storeNamesBefore = @('registry.k8s.io/pause:3.10')
+        $script:storeNames = @('registry.k8s.io/pause:3.10')
+        $script:failingCommand = $importCommand
+
+        $result = Invoke-LinuxNodeImageImport -ImagePath 'C:\images\two.tar' -NodeInfo $controlPlane -DockerArchive
+
+        $result | Should -BeFalse
+        @($script:commands) | Should -Be @($listCommand, $importCommand, $listCommand, $cleanupCommand)
     }
 
     It 'fails when the archive cannot be removed from the node' {

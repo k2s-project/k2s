@@ -38,7 +38,7 @@ var _ = BeforeSuite(func(ctx context.Context) {
 })
 
 var _ = AfterSuite(func(ctx context.Context) {
-	if monitoringEnable.running() {
+	if monitoringEnable.Running() {
 		GinkgoWriter.Println("Skipping suite teardown: monitoring enable is still running")
 		return
 	}
@@ -248,7 +248,7 @@ var _ = Describe("Windows Exporter as HostProcess Container", Ordered, func() {
 				suite.K2sCli().MustExec(ctx, "addons", "enable", "metrics", "-o")
 
 				DeferCleanup(func(ctx context.Context) {
-					if monitoringEnable.running() {
+					if monitoringEnable.Running() {
 						GinkgoWriter.Println("Skipping addon cleanup: monitoring enable is still running")
 						return
 					}

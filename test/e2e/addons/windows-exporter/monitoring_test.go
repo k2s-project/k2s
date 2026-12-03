@@ -6,13 +6,12 @@ package windowsexporter
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
-	"testing"
 	"time"
 
+	"github.com/k2s-project/k2s/test/e2e/addons/windows-exporter/monitoringcommand"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/gexec"
@@ -21,53 +20,7 @@ import (
 // Monitoring has multiple readiness waits followed by updates and addon registration.
 const monitoringEnableTimeout = 20 * time.Minute
 
-var monitoringEnable monitoringCommand
-
-func TestMonitoringTimeoutDoesNotMarkCommandExited(t *testing.T) {
-	exited := make(chan struct{})
-	command := monitoringCommand{exited: exited}
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-
-	if err := command.wait(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("wait returned %v, want deadline exceeded", err)
-	}
-	if !command.running() {
-		t.Fatal("cleanup must not run while the timed-out command is still active")
-	}
-	close(exited)
-	if command.running() {
-		t.Fatal("cleanup should be allowed once the command exits")
-	}
-	if err := command.wait(context.Background()); err != nil {
-		t.Fatalf("wait failed after the command exited: %v", err)
-	}
-}
-
-type monitoringCommand struct {
-	exited <-chan struct{}
-}
-
-func (c monitoringCommand) wait(ctx context.Context) error {
-	select {
-	case <-c.exited:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (c monitoringCommand) running() bool {
-	if c.exited == nil {
-		return false
-	}
-	select {
-	case <-c.exited:
-		return false
-	default:
-		return true
-	}
-}
+var monitoringEnable monitoringcommand.Command
 
 func enableMonitoring(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, monitoringEnableTimeout)
@@ -78,9 +31,9 @@ func enableMonitoring(ctx context.Context) {
 	GinkgoWriter.Printf(">>> EXEC: %s (timeout: %s)\n", command, monitoringEnableTimeout)
 	session, err := gexec.Start(command, GinkgoWriter, GinkgoWriter)
 	Expect(err).NotTo(HaveOccurred())
-	monitoringEnable = monitoringCommand{exited: session.Exited}
+	monitoringEnable = monitoringcommand.New(session.Exited)
 
-	if err := monitoringEnable.wait(ctx); err != nil {
+	if err := monitoringEnable.Wait(ctx); err != nil {
 		collectMonitoringRolloutDiagnostics(context.WithoutCancel(ctx))
 		// Killing the CLI alone may leave its PowerShell child changing the cluster.
 		AbortSuite(fmt.Sprintf("Monitoring enable did not complete within the test budget: %v", err))
@@ -92,7 +45,7 @@ func enableMonitoring(ctx context.Context) {
 }
 
 func disableMonitoring(ctx context.Context) bool {
-	if monitoringEnable.running() {
+	if monitoringEnable.Running() {
 		GinkgoWriter.Println("Skipping monitoring cleanup: monitoring enable is still running")
 		return false
 	}

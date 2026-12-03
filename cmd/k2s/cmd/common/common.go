@@ -62,6 +62,8 @@ type CmdSession struct {
 	cmdDisplayName string
 }
 
+var linuxAdminKubeconfigPath = "/etc/kubernetes/admin.conf"
+
 const (
 	ErrSystemNotInstalledMsg     = "You have not installed K2s setup yet, please start the installation with command 'k2s.exe install' first"
 	ErrSystemInCorruptedStateMsg = "Errors occurred during K2s setup. K2s cluster is in corrupted state. Please uninstall and reinstall K2s cluster."
@@ -253,16 +255,10 @@ func (c *CmdContext) EnsureK2sK8sContext(clusterName string) error {
 
 	kubeConfigPath := filepath.Join(c.config.Host().KubeConfig().CurrentDir(), kubeconfig.DefaultFileName)
 	if runtime.GOOS == "linux" {
-		if _, err := os.Stat(kubeConfigPath); errors.Is(err, os.ErrNotExist) {
-			const adminConfig = "/etc/kubernetes/admin.conf"
-			if _, adminErr := os.Stat(adminConfig); adminErr == nil {
-				slog.Debug("Falling back to admin kubeconfig", "path", adminConfig)
-				kubeConfigPath = adminConfig
-			}
+		if _, err := os.Stat(linuxAdminKubeconfigPath); err != nil {
+			return fmt.Errorf("could not read kubeconfig for the local K2s cluster: %w", err)
 		}
-		if os.Getenv("KUBECONFIG") == "" {
-			_ = os.Setenv("KUBECONFIG", kubeConfigPath)
-		}
+		kubeConfigPath = linuxAdminKubeconfigPath
 	}
 
 	kubeConfig, err := kubeconfig.FromFile(kubeConfigPath)
@@ -283,6 +279,11 @@ func (c *CmdContext) EnsureK2sK8sContext(clusterName string) error {
 	}
 
 	if context.Name == kubeConfig.CurrentContext {
+		if runtime.GOOS == "linux" {
+			if err := os.Setenv("KUBECONFIG", kubeConfigPath); err != nil {
+				return fmt.Errorf("setting KUBECONFIG to validated kubeconfig failed: %w", err)
+			}
+		}
 		slog.Debug("K2s K8s context set as current context")
 		return nil
 	}

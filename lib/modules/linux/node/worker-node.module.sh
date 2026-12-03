@@ -137,13 +137,44 @@ k2s_node_config_add() {
   k2s_log INFO "Node $node_name added to $cluster_config."
 }
 
-# Prints "<ip> <user>" of the node's entry; nothing if there is none.
+# Prints "<ip> <user>" of the node's entry; queries the Kubernetes API first (for nodes labeled k2s.io/managed=true)
+# and falls back to cluster.json when the API is unreachable or does not have the node.
 k2s_node_config_get() {
-  local cluster_config="$1" node_name="$2"
+  local cluster_config="$1" node_name="$2" api_json="" api_entry=""
+  if command -v kubectl >/dev/null 2>&1; then
+    if api_json=$(KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl get node "$node_name" -o json 2>/dev/null); then
+      api_entry=$(jq -r '
+        if (.metadata.labels["k2s.io/managed"] // "") == "true" then
+          ([(.status.addresses // [])[] | select(.type == "InternalIP") | .address] | first // "") as $ip
+          | (.metadata.annotations["k2s.io/ssh-user"] // "") as $user
+          | if $ip != "" then "\($ip) \($user)" else empty end
+        else empty end
+      ' <<< "$api_json" 2>/dev/null || true)
+      if [[ -n $api_entry ]]; then
+        printf '%s\n' "$api_entry"
+        return 0
+      fi
+    fi
+  fi
+
   [[ -f $cluster_config ]] || return 0
   jq -r --arg name "$node_name" \
     '[(.nodes // [])[] | select((.Name // "" | ascii_downcase) == $name)] | last // empty | "\(.IpAddress // "") \(.Username // "")"' \
     "$cluster_config" || { k2s_log ERROR "Could not read $cluster_config."; return 1; }
+}
+
+# Applies k2s.io labels and annotations to a joined Node so the Kubernetes API is the source of truth.
+k2s_node_set_metadata() {
+  local node_name="$1" node_type="${2:-HOST}" ssh_user="${3:-}" proxy="${4:-}"
+  KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl label node "$node_name" \
+    "k2s.io/managed=true" "k2s.io/node-type=$node_type" --overwrite >/dev/null 2>&1 || true
+  local annotate_args=()
+  [[ -n $ssh_user ]] && annotate_args+=("k2s.io/ssh-user=$ssh_user")
+  [[ -n $proxy ]] && annotate_args+=("k2s.io/proxy=$proxy")
+  if [[ ${#annotate_args[@]} -gt 0 ]]; then
+    KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl annotate node "$node_name" \
+      "${annotate_args[@]}" --overwrite >/dev/null 2>&1 || true
+  fi
 }
 
 k2s_node_config_remove() {

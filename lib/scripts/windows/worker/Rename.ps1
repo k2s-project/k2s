@@ -298,10 +298,15 @@ function Get-NodeRenameLocalIPs {
 function Resolve-NodeRenameTarget {
     Param([string] $OldName, [string] $NewName, $Old, $Replacement)
     $managed = @()
-    $descriptorPath = Get-ClusterDescriptorFilePath
-    if ($descriptorPath -and (Test-Path -LiteralPath $descriptorPath -PathType Leaf)) {
-        $descriptor = Get-Content -LiteralPath $descriptorPath -Raw | ConvertFrom-Json
-        $managed = @($descriptor.nodes | Where-Object { $_.Name -in @($OldName, $NewName) })
+    if (Get-Command -Name Get-AllNodeConfigs -ErrorAction SilentlyContinue) {
+        $managed = @(Get-AllNodeConfigs | Where-Object { $_.Name -in @($OldName, $NewName) })
+    }
+    if ($managed.Count -eq 0) {
+        $descriptorPath = Get-ClusterDescriptorFilePath
+        if ($descriptorPath -and (Test-Path -LiteralPath $descriptorPath -PathType Leaf)) {
+            $descriptor = Get-Content -LiteralPath $descriptorPath -Raw | ConvertFrom-Json
+            $managed = @($descriptor.nodes | Where-Object { $_.Name -in @($OldName, $NewName) })
+        }
     }
     if ($managed.Count -gt 1) { throw '[NodeRename] Both the old and the new name are registered as managed workers' }
     if ($managed.Count -eq 1) {

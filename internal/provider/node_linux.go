@@ -67,7 +67,14 @@ func (p *linuxNodeProvider) Remove(cfg NodeRemoveConfig) error {
 	}
 
 	slog.Info("[Node] Removing node", "name", cfg.NodeName)
-	return p.runNodeScript("Remove.sh", "removing node "+cfg.NodeName, cfg.ShowOutput, "--name", cfg.NodeName)
+	args := []string{"--name", cfg.NodeName}
+	if cfg.IpAddress != "" {
+		args = append(args, "--ip-address", cfg.IpAddress)
+	}
+	if cfg.UserName != "" {
+		args = append(args, "--user", cfg.UserName)
+	}
+	return p.runNodeScript("Remove.sh", "removing node "+cfg.NodeName, cfg.ShowOutput, args...)
 }
 
 func (p *linuxNodeProvider) Start(cfg NodeStartConfig) error {

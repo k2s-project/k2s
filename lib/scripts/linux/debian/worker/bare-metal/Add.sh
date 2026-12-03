@@ -127,6 +127,7 @@ fi
 k2s_node_join
 k2s_node_wait_registered "$node_name"
 k2s_node_label_worker "$node_name"
+k2s_node_set_metadata "$node_name" "HOST" "$user_name" "$proxy"
 k2s_node_wait_ready "$node_name"
 k2s_node_remove_staging
 

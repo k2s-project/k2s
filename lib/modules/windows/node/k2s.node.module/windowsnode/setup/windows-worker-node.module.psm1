@@ -54,6 +54,15 @@ function Add-WindowsWorkerNodeOnWindowsHost {
     Write-Log "Preparing Kubernetes $KubernetesVersion by joining nodes" -Console
 
     Initialize-KubernetesCluster -AdditionalHooksDir $AdditionalHooksDir -PodSubnetworkNumber $PodSubnetworkNumber -JoinCommand $JoinCommand
+
+    try {
+        $mirrorJson = (Get-MirrorRegistries | ConvertTo-Json -Compress)
+        if ([string]::IsNullOrWhiteSpace($mirrorJson)) { $mirrorJson = '[]' }
+        Publish-K2sClusterInfoConfigMap -ControlPlaneCIDR (Get-ConfiguredControlPlaneCIDR) -ClusterPodCIDR (Get-ConfiguredClusterCIDR) -MirrorRegistriesJson $mirrorJson
+        Start-NodeReconcilerService
+    } catch {
+        Write-Log "[NodeReconciler] Post-install setup warning: $($_.Exception.Message)"
+    }
 }
 
 function Start-WindowsWorkerNodeOnWindowsHost {
@@ -82,6 +91,16 @@ function Start-WindowsWorkerNodeOnWindowsHost {
     Add-WinDnsProxyListenAddress -IpAddress $clusterCIDRNextHop
 
     Update-NodeLabelsAndTaints -WorkerMachineName $env:computername
+
+    try {
+        $mirrorJson = (Get-MirrorRegistries | ConvertTo-Json -Compress)
+        if ([string]::IsNullOrWhiteSpace($mirrorJson)) { $mirrorJson = '[]' }
+        Publish-K2sClusterInfoConfigMap -ControlPlaneCIDR (Get-ConfiguredControlPlaneCIDR) -ClusterPodCIDR (Get-ConfiguredClusterCIDR) -MirrorRegistriesJson $mirrorJson
+        Sync-LegacyClusterConfigToApi
+        Start-NodeReconcilerService
+    } catch {
+        Write-Log "[NodeReconciler] Post-start setup warning: $($_.Exception.Message)"
+    }
 }
 
 function Stop-WindowsWorkerNodeOnWindowsHost {

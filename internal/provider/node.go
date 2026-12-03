@@ -43,6 +43,8 @@ type NodeAddConfig struct {
 // NodeRemoveConfig holds parameters for removing a node.
 type NodeRemoveConfig struct {
 	NodeName   string
+	IpAddress  string
+	UserName   string
 	ShowOutput bool
 }
 

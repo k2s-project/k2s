@@ -233,7 +233,7 @@ Describe 'Container runtime of a Linux node' -Tag 'unit', 'ci', 'container-runti
             $script:cachePath = Join-Path $TestDrive ([guid]::NewGuid().ToString())
             $artifactsPath = Join-Path $script:cachePath 'containerd'
             New-Item -Path $artifactsPath -ItemType Directory -Force | Out-Null
-            foreach ($file in @('SHA256SUMS', 'containerd-2.4.2-linux-amd64.tar.gz', 'runc.amd64')) {
+            foreach ($file in @('SHA256SUMS', 'containerd-2.4.3-linux-amd64.tar.gz', 'runc.amd64')) {
                 Set-Content -Path (Join-Path $artifactsPath $file) -Value 'x'
             }
             $script:workerArtifacts = @{ SourcePath = $script:cachePath; TargetPath = '/home/worker/apt-offline-k2s/containerd'; InstalledDistribution = 'debian12' }

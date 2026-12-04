@@ -1928,3 +1928,153 @@ func TestLinuxImageProvider_PR3473Fixes(t *testing.T) {
 		}
 	})
 }
+
+func TestLinuxImageProvider_ContainerdMultiNode(t *testing.T) {
+	homeDir := t.TempDir()
+	khPath := filepath.Join(homeDir, ".ssh", "known_hosts")
+	if err := os.MkdirAll(filepath.Dir(khPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(khPath, []byte("10.0.0.20 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var localCommands []string
+	var remoteSSHCommands []string
+	var remoteSSHStdins []string
+	remoteCrictlJSON := `{"images":[{"id":"sha256:fedcba9876543210","repoTags":["myrepo/worker-app:v1"],"size":"200"}]}`
+
+	runner := &stdinMockCmdRunner{
+		fn: func(ctx context.Context, name string, args []string, stdin string, stdout, stderr io.Writer) error {
+			switch name {
+			case "kubectl":
+				_, _ = io.WriteString(stdout, testKubectlNodesMultiLinuxJSON)
+			case "ssh":
+				remoteCmd := args[len(args)-1]
+				remoteSSHCommands = append(remoteSSHCommands, remoteCmd)
+				remoteSSHStdins = append(remoteSSHStdins, stdin)
+				switch {
+				case strings.Contains(remoteCmd, "crictl images -o json"):
+					_, _ = io.WriteString(stdout, remoteCrictlJSON)
+				case strings.HasPrefix(remoteCmd, "mktemp -d"):
+					_, _ = io.WriteString(stdout, "/tmp/k2s-test-dir\n")
+				case strings.Contains(remoteCmd, "/etc/containerd/certs.d/*/hosts.toml"):
+					_, _ = io.WriteString(stdout, "remote.reg:5000\n")
+				}
+			case "scp":
+				return nil
+			default:
+				localCommands = append(localCommands, name+" "+strings.Join(args, " "))
+			}
+			return nil
+		},
+	}
+
+	p, _, configDir := setupTestProvider(t, true, nil)
+	setupCfg := map[string]any{
+		"LinuxOnly":             true,
+		"LinuxContainerRuntime": "containerd",
+	}
+	if err := kjson.ToFile(filepath.Join(configDir, "setup.json"), &setupCfg); err != nil {
+		t.Fatal(err)
+	}
+	clusterCfg := map[string]any{
+		"nodes": []map[string]any{
+			{"Name": "debian-worker-01", "IpAddress": "10.0.0.20", "Username": "k2sworker", "OS": "linux", "Role": "worker"},
+		},
+	}
+	if err := kjson.ToFile(filepath.Join(configDir, "cluster.json"), &clusterCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	p.winWorker.runner = runner
+	p.localRunner = runner
+	p.winWorker.getenvFn = func(k string) string {
+		if k == "HOME" {
+			return homeDir
+		}
+		return ""
+	}
+	p.runScriptFn = func(script string, showOutput bool, args ...string) error { return nil }
+	p.linuxImagesFn = func(nodeName string) ([]ContainerImage, error) {
+		return []ContainerImage{{ImageId: "111122223333", Repository: "myrepo/local-app", Tag: "v1", Node: nodeName}}, nil
+	}
+	cdRegDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cdRegDir, "local.reg:5000"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cdRegDir, "local.reg:5000", "hosts.toml"), []byte("[host.\"https://local.reg:5000\"]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p.containerdRegistriesDir = cdRegDir
+
+	tarPath := filepath.Join(t.TempDir(), "img.tar")
+	if err := os.WriteFile(tarPath, []byte("tar-data"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Import(ImageImportConfig{TarPath: tarPath, Nodes: "debian-worker-01"}); err != nil {
+		t.Fatalf("Import(remote containerd) failed: %v", err)
+	}
+	exportOut := filepath.Join(t.TempDir(), "exported.tar")
+	if err := p.Export(ImageExportConfig{ImageName: "myrepo/worker-app:v1", OutputPath: exportOut}); err != nil {
+		t.Fatalf("Export(remote containerd) failed: %v", err)
+	}
+	if err := p.Tag(ImageTagConfig{ImageName: "myrepo/worker-app:v1", TargetImageName: "myrepo/worker-app:v2"}); err != nil {
+		t.Fatalf("Tag(remote containerd) failed: %v", err)
+	}
+	if err := p.Push(ImagePushConfig{ImageName: "myrepo/worker-app:v1"}); err != nil {
+		t.Fatalf("Push(remote containerd) failed: %v", err)
+	}
+	if err := p.RegistryAdd(ImageRegistryAddConfig{
+		RegistryName: "remote.reg:5000",
+		Username:     "bob",
+		Password:     "remote-secret",
+		SkipVerify:   true,
+	}); err != nil {
+		t.Fatalf("RegistryAdd(remote containerd) failed: %v", err)
+	}
+	regs, err := p.RegistryList(context.Background(), ImageRegistryListConfig{Nodes: []string{"debian-host", "debian-worker-01"}})
+	if err != nil {
+		t.Fatalf("RegistryList(containerd) failed: %v", err)
+	}
+	if !reflect.DeepEqual(regs, []string{"local.reg:5000", "remote.reg:5000"}) {
+		t.Fatalf("RegistryList(containerd) = %v, want [local.reg:5000 remote.reg:5000]", regs)
+	}
+	if err := p.RegistryRemove(ImageRegistryRemoveConfig{RegistryName: "remote.reg:5000"}); err != nil {
+		t.Fatalf("RegistryRemove(remote containerd) failed: %v", err)
+	}
+	if err := p.Repair(ImageRepairConfig{}); err != nil {
+		t.Fatalf("Repair(containerd) failed: %v", err)
+	}
+
+	allLocal := strings.Join(localCommands, "\n")
+	if !strings.Contains(allLocal, "systemctl is-active --quiet containerd") {
+		t.Errorf("expected local CheckStorage to check containerd, got:\n%s", allLocal)
+	}
+	if strings.Contains(allLocal, "crio") {
+		t.Errorf("local CheckStorage must not check crio on containerd, got:\n%s", allLocal)
+	}
+
+	allRemote := strings.Join(remoteSSHCommands, "\n")
+	for _, want := range []string{
+		"ctr -n k8s.io images import --local --sync-fs '/tmp/k2s-test-dir/image.tar'",
+		"ctr -n k8s.io images export --platform",
+		"nerdctl -n k8s.io tag 'myrepo/worker-app:v1' 'myrepo/worker-app:v2'",
+		"nerdctl -n k8s.io push -q 'myrepo/worker-app:v1'",
+		"/etc/containerd/certs.d/remote.reg:5000/hosts.toml",
+		"nerdctl -n k8s.io ${flag:+$flag} login",
+		"sudo systemctl is-active --quiet containerd",
+	} {
+		if !strings.Contains(allRemote, want) {
+			t.Errorf("expected remote containerd SSH commands to contain %q", want)
+		}
+	}
+	for _, forbidden := range []string{"buildah", "systemctl restart crio", "is-active --quiet crio", "remote-secret"} {
+		if strings.Contains(allRemote, forbidden) {
+			t.Errorf("remote containerd SSH commands must NOT contain %q", forbidden)
+		}
+	}
+	if !strings.Contains(strings.Join(remoteSSHStdins, "\n"), "remote-secret\n") {
+		t.Error("expected remote registry password to be piped via stdin")
+	}
+}

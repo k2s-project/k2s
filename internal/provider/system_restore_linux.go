@@ -76,8 +76,6 @@ var orderedNamespacedResourceTypes = []string{
 	"ingresses",
 }
 
-var restoreKubeconfig string
-
 var trustedVolumeRoots = []string{"/mnt", "/srv", "/var/lib/k2s/volumes", "/registry"}
 
 var protectedVolumeRoots = []string{
@@ -254,8 +252,8 @@ func isRestoreMountPoint(volumePath string) (bool, error) {
 	return false, nil
 }
 
-func getLivePVClaim(pvName, fallbackNamespace, fallbackName string) (string, string, error) {
-	out, err := runRestoreKubectl(defaultKubeTimeout, "get", "pv", pvName, "-o", "json")
+func getLivePVClaim(kc *kubectlClient, pvName, fallbackNamespace, fallbackName string) (string, string, error) {
+	out, err := kc.output(defaultKubeTimeout, "get", "pv", pvName, "-o", "json")
 	if err != nil {
 		if strings.Contains(err.Error(), "NotFound") {
 			return fallbackNamespace, fallbackName, nil
@@ -363,46 +361,6 @@ func readJSONFile(file string) ([]byte, error) {
 	return bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF}), nil
 }
 
-func restoreKubectlCmd(ctx context.Context, args ...string) *exec.Cmd {
-	if restoreKubeconfig != "" {
-		args = append([]string{"--kubeconfig", restoreKubeconfig}, args...)
-	}
-	return exec.CommandContext(ctx, "kubectl", args...)
-}
-
-// runRestoreKubectl returns the standard output of kubectl; standard error is part of the returned error.
-var restoreKubectlRunner = func(timeout time.Duration, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
-	var stdout, stderr bytes.Buffer
-	cmd := restoreKubectlCmd(ctx, args...)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("kubectl %s failed: %w: %s", args[0], err, strings.TrimSpace(stderr.String()+stdout.String()))
-	}
-	return stdout.String(), nil
-}
-
-func runRestoreKubectl(timeout time.Duration, args ...string) (string, error) {
-	return restoreKubectlRunner(timeout, args...)
-}
-
-func selectLocalKubeconfig() error {
-	if _, err := os.Stat(linuxAdminKubeconfig); err != nil {
-		return fmt.Errorf("kubeconfig of the local K2s cluster '%s' not found: %w", linuxAdminKubeconfig, err)
-	}
-	restoreKubeconfig = linuxAdminKubeconfig
-
-	ctx, cancel := context.WithTimeout(context.Background(), clusterReachableTimeout)
-	defer cancel()
-	if out, err := restoreKubectlCmd(ctx, "cluster-info", "--request-timeout=5s").CombinedOutput(); err != nil {
-		return fmt.Errorf("local K2s cluster is not reachable using '%s': %w: %s", linuxAdminKubeconfig, err, string(out))
-	}
-	return nil
-}
-
 func runLinuxSystemRestore(installDir string, cfg SystemRestoreConfig) error {
 	return runLinuxSystemRestoreWithProviderConfig(installDir, ProviderConfig{InstallDir: installDir}, cfg)
 }
@@ -428,12 +386,13 @@ func runLinuxSystemRestoreWithProviderConfig(installDir string, providerCfg Prov
 		return fmt.Errorf("K2s is not installed or Kubernetes configuration not found. Please run 'k2s install' first")
 	}
 
-	if err := selectLocalKubeconfig(); err != nil {
+	kc, err := newLocalKubectlClient()
+	if err != nil {
 		return fmt.Errorf("Kubernetes cluster is not running or reachable: %w", err)
 	}
 
 	previousKubeconfig, hadKubeconfig := os.LookupEnv("KUBECONFIG")
-	_ = os.Setenv("KUBECONFIG", restoreKubeconfig)
+	_ = os.Setenv("KUBECONFIG", kc.kubeconfig)
 	defer func() {
 		if hadKubeconfig {
 			_ = os.Setenv("KUBECONFIG", previousKubeconfig)
@@ -479,7 +438,7 @@ func runLinuxSystemRestoreWithProviderConfig(installDir string, providerCfg Prov
 	}
 
 	// Step 5: Execute restore hooks
-	if errs := executeRestoreHooks(installDir, stagingDir, cfg.AdditionalHooksDir); len(errs) > 0 {
+	if errs := executeRestoreHooks(kc, installDir, stagingDir, cfg.AdditionalHooksDir); len(errs) > 0 {
 		allErrors = append(allErrors, errs...)
 		if cfg.ErrorOnFailure {
 			return fmt.Errorf("restore hooks failed: %s", strings.Join(errs, "; "))
@@ -487,7 +446,7 @@ func runLinuxSystemRestoreWithProviderConfig(installDir string, providerCfg Prov
 	}
 
 	// Step 6: Restore persistent volumes
-	quiescedConsumers, pvErrs := restorePersistentVolumesDeferredResume(stagingDir)
+	quiescedConsumers, pvErrs := restorePersistentVolumesDeferredResume(kc, stagingDir)
 	consumersResumed := false
 	defer func() {
 		if !consumersResumed {
@@ -506,7 +465,7 @@ func runLinuxSystemRestoreWithProviderConfig(installDir string, providerCfg Prov
 	}
 
 	// Step 7: Restore cluster-scoped resources
-	if errs := restoreClusterResources(stagingDir); len(errs) > 0 {
+	if errs := restoreClusterResources(kc, stagingDir); len(errs) > 0 {
 		allErrors = append(allErrors, errs...)
 		if cfg.ErrorOnFailure {
 			return fmt.Errorf("cluster resource restore failed: %s", strings.Join(errs, "; "))
@@ -514,14 +473,14 @@ func runLinuxSystemRestoreWithProviderConfig(installDir string, providerCfg Prov
 	}
 
 	// Step 8: Release stale volume bindings and restore namespaced resources
-	if errs := releaseStalePVBindings(stagingDir); len(errs) > 0 {
+	if errs := releaseStalePVBindings(kc, stagingDir); len(errs) > 0 {
 		allErrors = append(allErrors, errs...)
 		if cfg.ErrorOnFailure {
 			return fmt.Errorf("persistent volume binding reconciliation failed: %s", strings.Join(errs, "; "))
 		}
 	}
 
-	if errs := restoreNamespacedResources(stagingDir); len(errs) > 0 {
+	if errs := restoreNamespacedResources(kc, stagingDir); len(errs) > 0 {
 		allErrors = append(allErrors, errs...)
 		if cfg.ErrorOnFailure {
 			return fmt.Errorf("namespaced resource restore failed: %s", strings.Join(errs, "; "))
@@ -547,7 +506,7 @@ func runLinuxSystemRestoreWithProviderConfig(installDir string, providerCfg Prov
 	}
 
 	// Step 9: Restore admission webhooks once their backing services have ready endpoints
-	if errs := restoreDeferredClusterResources(stagingDir); len(errs) > 0 {
+	if errs := restoreDeferredClusterResources(kc, stagingDir); len(errs) > 0 {
 		allErrors = append(allErrors, errs...)
 		if cfg.ErrorOnFailure {
 			return fmt.Errorf("webhook configuration restore failed: %s", strings.Join(errs, "; "))
@@ -693,7 +652,7 @@ func findManifestImageArchive(stagingDir, imagesDir, tarFile string) (string, bo
 }
 
 // Hooks are never executed from the backup archive itself; it only provides the data directory for them.
-func executeRestoreHooks(installDir, stagingDir, additionalHooksDir string) []string {
+func executeRestoreHooks(kc *kubectlClient, installDir, stagingDir, additionalHooksDir string) []string {
 	hooksDir := filepath.Join(stagingDir, "hooks")
 	if err := os.MkdirAll(hooksDir, 0755); err != nil {
 		return []string{fmt.Sprintf("failed to create hooks data directory: %v", err)}
@@ -721,13 +680,13 @@ func executeRestoreHooks(installDir, stagingDir, additionalHooksDir string) []st
 				parts := strings.Split(filepath.ToSlash(relPath), "/")
 				if len(parts) > 1 {
 					addonName := parts[len(parts)-2]
-					if !isAddonDeployedWithKubeconfig(addonName, restoreKubeconfig) {
+					if !isAddonDeployedWithKubeconfig(addonName, kc.kubeconfig) {
 						slog.Debug("[System Restore] Skipping restore hook for disabled addon", "addon", addonName, "path", p)
 						return nil
 					}
 				}
 			}
-			if err := runRestoreHook(p, hooksDir); err != nil {
+			if err := runRestoreHook(kc, p, hooksDir); err != nil {
 				errorsList = append(errorsList, err.Error())
 			}
 			return nil
@@ -743,7 +702,7 @@ func executeRestoreHooks(installDir, stagingDir, additionalHooksDir string) []st
 			if d.IsDir() || !isHook(d.Name()) {
 				return nil
 			}
-			if err := runRestoreHook(p, hooksDir); err != nil {
+			if err := runRestoreHook(kc, p, hooksDir); err != nil {
 				errorsList = append(errorsList, err.Error())
 			}
 			return nil
@@ -756,13 +715,13 @@ func executeRestoreHooks(installDir, stagingDir, additionalHooksDir string) []st
 	return errorsList
 }
 
-func runRestoreHook(scriptPath, hooksDir string) error {
+func runRestoreHook(kc *kubectlClient, scriptPath, hooksDir string) error {
 	slog.Info("[System Restore] Running hook", "path", scriptPath)
 	ctx, cancel := context.WithTimeout(context.Background(), defaultHookTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "bash", scriptPath, "--backup-dir", hooksDir)
-	cmd.Env = withKubeconfigEnv(os.Environ(), restoreKubeconfig)
+	cmd.Env = kc.env(os.Environ())
 	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -799,15 +758,15 @@ func (s *stagedVolume) cleanup() {
 	}
 }
 
-func restorePersistentVolumes(stagingDir string) []string {
-	quiesced, errs := restorePersistentVolumesDeferredResume(stagingDir)
+func restorePersistentVolumes(kc *kubectlClient, stagingDir string) []string {
+	quiesced, errs := restorePersistentVolumesDeferredResume(kc, stagingDir)
 	for i := len(quiesced) - 1; i >= 0; i-- {
 		errs = append(errs, quiesced[i].resume()...)
 	}
 	return errs
 }
 
-func restorePersistentVolumesDeferredResume(stagingDir string) ([]*consumerQuiesce, []string) {
+func restorePersistentVolumesDeferredResume(kc *kubectlClient, stagingDir string) ([]*consumerQuiesce, []string) {
 	pvDir := filepath.Join(stagingDir, "pv")
 	stat, err := os.Stat(pvDir)
 	if err != nil || !stat.IsDir() {
@@ -880,7 +839,7 @@ func restorePersistentVolumesDeferredResume(stagingDir string) ([]*consumerQuies
 			errorsList = append(errorsList, fmt.Sprintf("failed to determine volume type for PV '%s': %v", meta.PVName, kindErr))
 			continue
 		}
-		claimNamespace, claimName, err := getLivePVClaim(meta.PVName, meta.ClaimNamespace, meta.ClaimName)
+		claimNamespace, claimName, err := getLivePVClaim(kc, meta.PVName, meta.ClaimNamespace, meta.ClaimName)
 		if err != nil {
 			errorsList = append(errorsList, fmt.Sprintf("failed to inspect live claim binding for PV '%s': %v", meta.PVName, err))
 			continue
@@ -944,7 +903,7 @@ func restorePersistentVolumesDeferredResume(stagingDir string) ([]*consumerQuies
 		}
 		seenClaims[claimKey] = true
 
-		quiesced, qErr := quiescePVCConsumers(plan.claimNamespace, plan.claimName)
+		quiesced, qErr := quiescePVCConsumers(kc, plan.claimNamespace, plan.claimName)
 		quiescedConsumers = append(quiescedConsumers, quiesced)
 		if qErr != nil {
 			errMsg := fmt.Sprintf("failed to stop consumers of PVC '%s/%s' for PV '%s': %v", plan.claimNamespace, plan.claimName, plan.meta.PVName, qErr)
@@ -1163,6 +1122,7 @@ type quiescedWorkload struct {
 }
 
 type consumerQuiesce struct {
+	kc        *kubectlClient
 	namespace string
 	workloads []quiescedWorkload
 }
@@ -1172,8 +1132,8 @@ type consumerPod struct {
 	owner *k8sOwnerReference
 }
 
-func listPVCConsumerPods(namespace, claimName string) ([]consumerPod, error) {
-	out, err := runRestoreKubectl(defaultKubeTimeout, "get", "pods", "-n", namespace, "-o", "json")
+func listPVCConsumerPods(kc *kubectlClient, namespace, claimName string) ([]consumerPod, error) {
+	out, err := kc.output(defaultKubeTimeout, "get", "pods", "-n", namespace, "-o", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -1206,12 +1166,12 @@ func listPVCConsumerPods(namespace, claimName string) ([]consumerPod, error) {
 	return pods, nil
 }
 
-func resolveTopLevelWorkload(namespace string, owner k8sOwnerReference) (kind, name string, err error) {
+func resolveTopLevelWorkload(kc *kubectlClient, namespace string, owner k8sOwnerReference) (kind, name string, err error) {
 	switch owner.Kind {
 	case "Deployment", "StatefulSet", "Job":
 		return strings.ToLower(owner.Kind), owner.Name, nil
 	case "ReplicaSet":
-		out, err := runRestoreKubectl(defaultKubeTimeout, "get", "replicaset", owner.Name, "-n", namespace, "-o", "json")
+		out, err := kc.output(defaultKubeTimeout, "get", "replicaset", owner.Name, "-n", namespace, "-o", "json")
 		if err != nil {
 			return "", "", err
 		}
@@ -1236,10 +1196,10 @@ func resolveTopLevelWorkload(namespace string, owner k8sOwnerReference) (kind, n
 
 // quiescePVCConsumers stops all pods using the claim, prevents their controllers from recreating them and waits until
 // they are gone. The returned state must always be resumed, even when an error is returned.
-func quiescePVCConsumers(namespace, claimName string) (*consumerQuiesce, error) {
-	q := &consumerQuiesce{namespace: namespace}
+func quiescePVCConsumers(kc *kubectlClient, namespace, claimName string) (*consumerQuiesce, error) {
+	q := &consumerQuiesce{kc: kc, namespace: namespace}
 
-	pods, err := listPVCConsumerPods(namespace, claimName)
+	pods, err := listPVCConsumerPods(kc, namespace, claimName)
 	if err != nil {
 		return q, err
 	}
@@ -1255,7 +1215,7 @@ func quiescePVCConsumers(namespace, claimName string) (*consumerQuiesce, error) 
 
 	seen := make(map[string]bool)
 	for _, pod := range pods {
-		kind, name, err := resolveTopLevelWorkload(namespace, *pod.owner)
+		kind, name, err := resolveTopLevelWorkload(kc, namespace, *pod.owner)
 		if err != nil {
 			return q, err
 		}
@@ -1267,13 +1227,13 @@ func quiescePVCConsumers(namespace, claimName string) (*consumerQuiesce, error) 
 
 		w := quiescedWorkload{kind: kind, name: name}
 		if kind == "job" {
-			out, err := runRestoreKubectl(defaultKubeTimeout, "get", "job", name, "-n", namespace, "-o", "jsonpath={.spec.suspend}")
+			out, err := kc.output(defaultKubeTimeout, "get", "job", name, "-n", namespace, "-o", "jsonpath={.spec.suspend}")
 			if err != nil {
 				return q, err
 			}
 			w.wasSuspended = strings.TrimSpace(out) == "true"
 			slog.Info("[System Restore] Suspending job using PVC", "namespace", namespace, "job", name)
-			if _, err := runRestoreKubectl(defaultKubeTimeout, "patch", "job", name, "-n", namespace, "--type=merge", "-p", `{"spec":{"suspend":true}}`); err != nil {
+			if _, err := kc.output(defaultKubeTimeout, "patch", "job", name, "-n", namespace, "--type=merge", "-p", `{"spec":{"suspend":true}}`); err != nil {
 				return q, err
 			}
 			q.workloads = append(q.workloads, w)
@@ -1281,7 +1241,7 @@ func quiescePVCConsumers(namespace, claimName string) (*consumerQuiesce, error) 
 		}
 
 		if kind == "statefulset" {
-			retention, err := runRestoreKubectl(defaultKubeTimeout, "get", "statefulset", name, "-n", namespace, "-o", "jsonpath={.spec.persistentVolumeClaimRetentionPolicy.whenScaled}")
+			retention, err := kc.output(defaultKubeTimeout, "get", "statefulset", name, "-n", namespace, "-o", "jsonpath={.spec.persistentVolumeClaimRetentionPolicy.whenScaled}")
 			if err != nil {
 				return q, err
 			}
@@ -1290,7 +1250,7 @@ func quiescePVCConsumers(namespace, claimName string) (*consumerQuiesce, error) 
 			}
 		}
 
-		out, err := runRestoreKubectl(defaultKubeTimeout, "get", kind, name, "-n", namespace, "-o", "jsonpath={.spec.replicas}")
+		out, err := kc.output(defaultKubeTimeout, "get", kind, name, "-n", namespace, "-o", "jsonpath={.spec.replicas}")
 		if err != nil {
 			return q, err
 		}
@@ -1302,14 +1262,14 @@ func quiescePVCConsumers(namespace, claimName string) (*consumerQuiesce, error) 
 		}
 		slog.Info("[System Restore] Scaling down workload using PVC", "namespace", namespace, "workload", key)
 		q.workloads = append(q.workloads, w)
-		if _, err := runRestoreKubectl(defaultKubeTimeout, "scale", kind, name, "-n", namespace, "--replicas=0"); err != nil {
+		if _, err := kc.output(defaultKubeTimeout, "scale", kind, name, "-n", namespace, "--replicas=0"); err != nil {
 			return q, err
 		}
 	}
 
 	deadline := time.Now().Add(consumerStopTimeout)
 	for {
-		remaining, err := listPVCConsumerPods(namespace, claimName)
+		remaining, err := listPVCConsumerPods(kc, namespace, claimName)
 		if err != nil {
 			return q, err
 		}
@@ -1334,14 +1294,14 @@ func (q *consumerQuiesce) scaleUp() []string {
 			if w.wasSuspended {
 				continue
 			}
-			if _, err := runRestoreKubectl(defaultKubeTimeout, "patch", "job", w.name, "-n", q.namespace, "--type=merge", "-p", `{"spec":{"suspend":false}}`); err != nil {
+			if _, err := q.kc.output(defaultKubeTimeout, "patch", "job", w.name, "-n", q.namespace, "--type=merge", "-p", `{"spec":{"suspend":false}}`); err != nil {
 				errorsList = append(errorsList, fmt.Sprintf("failed to resume %s in namespace '%s': %v", ref, q.namespace, err))
 			}
 			continue
 		}
 
 		slog.Info("[System Restore] Scaling workload back up", "namespace", q.namespace, "workload", ref, "replicas", w.replicas)
-		if _, err := runRestoreKubectl(defaultKubeTimeout, "scale", w.kind, w.name, "-n", q.namespace, fmt.Sprintf("--replicas=%d", w.replicas)); err != nil {
+		if _, err := q.kc.output(defaultKubeTimeout, "scale", w.kind, w.name, "-n", q.namespace, fmt.Sprintf("--replicas=%d", w.replicas)); err != nil {
 			errorsList = append(errorsList, fmt.Sprintf("failed to scale %s in namespace '%s' back to %d replicas: %v", ref, q.namespace, w.replicas, err))
 		}
 	}
@@ -1359,7 +1319,7 @@ func (q *consumerQuiesce) waitReady() []string {
 		}
 		ref := w.kind + "/" + w.name
 		timeout := fmt.Sprintf("--timeout=%ds", int(consumerRolloutTimeout.Seconds()))
-		if _, err := runRestoreKubectl(consumerRolloutTimeout+30*time.Second, "rollout", "status", ref, "-n", q.namespace, timeout); err != nil {
+		if _, err := q.kc.output(consumerRolloutTimeout+30*time.Second, "rollout", "status", ref, "-n", q.namespace, timeout); err != nil {
 			errorsList = append(errorsList, fmt.Sprintf("%s in namespace '%s' did not become ready after restore: %v", ref, q.namespace, err))
 		}
 	}
@@ -1377,7 +1337,7 @@ func (q *consumerQuiesce) resume() []string {
 	return q.waitReady()
 }
 
-func restoreClusterResources(stagingDir string) []string {
+func restoreClusterResources(kc *kubectlClient, stagingDir string) []string {
 	notNamespacedDir := filepath.Join(stagingDir, "NotNamespaced")
 	stat, err := os.Stat(notNamespacedDir)
 	if err != nil || !stat.IsDir() {
@@ -1397,10 +1357,10 @@ func restoreClusterResources(stagingDir string) []string {
 		file := filepath.Join(notNamespacedDir, resType+".yaml")
 		if fileExists(file) {
 			slog.Info("[System Restore] Applying cluster resource", "type", resType)
-			if err := applyResourceYaml(file, ""); err != nil {
+			if err := applyResourceYaml(kc, file, ""); err != nil {
 				errorsList = append(errorsList, err.Error())
 			} else if resType == "customresourcedefinitions" {
-				if err := waitForCRDsEstablished(file); err != nil {
+				if err := waitForCRDsEstablished(kc, file); err != nil {
 					errorsList = append(errorsList, err.Error())
 				}
 			}
@@ -1418,7 +1378,7 @@ func restoreClusterResources(stagingDir string) []string {
 			if !applied[file] {
 				resName := strings.TrimSuffix(entry.Name(), ".yaml")
 				slog.Info("[System Restore] Applying cluster resource", "type", resName)
-				if err := applyResourceYaml(file, ""); err != nil {
+				if err := applyResourceYaml(kc, file, ""); err != nil {
 					errorsList = append(errorsList, err.Error())
 				}
 			}
@@ -1494,8 +1454,8 @@ func extractWebhookBackingServices(yamlFile string) ([]webhookServiceRef, error)
 	return refs, nil
 }
 
-func webhookServiceHasReadyEndpoints(namespace, serviceName string) (bool, error) {
-	out, err := runRestoreKubectl(defaultKubeTimeout, "get", "endpointslices", "-n", namespace,
+func webhookServiceHasReadyEndpoints(kc *kubectlClient, namespace, serviceName string) (bool, error) {
+	out, err := kc.output(defaultKubeTimeout, "get", "endpointslices", "-n", namespace,
 		"-l", "kubernetes.io/service-name="+serviceName, "-o", "json")
 	if err == nil {
 		var sliceList struct {
@@ -1519,7 +1479,7 @@ func webhookServiceHasReadyEndpoints(namespace, serviceName string) (bool, error
 		}
 	}
 
-	epOut, epErr := runRestoreKubectl(defaultKubeTimeout, "get", "endpoints", serviceName, "-n", namespace, "-o", "json")
+	epOut, epErr := kc.output(defaultKubeTimeout, "get", "endpoints", serviceName, "-n", namespace, "-o", "json")
 	if epErr != nil {
 		if err != nil {
 			return false, epErr
@@ -1544,12 +1504,12 @@ func webhookServiceHasReadyEndpoints(namespace, serviceName string) (bool, error
 	return false, nil
 }
 
-func waitForWebhookServiceEndpoints(namespace, serviceName string) error {
+func waitForWebhookServiceEndpoints(kc *kubectlClient, namespace, serviceName string) error {
 	slog.Info("[System Restore] Waiting for webhook backing service endpoints to become ready", "namespace", namespace, "service", serviceName)
 	deadline := time.Now().Add(webhookEndpointsReadyTimeout)
 	var lastErr error
 	for {
-		ready, err := webhookServiceHasReadyEndpoints(namespace, serviceName)
+		ready, err := webhookServiceHasReadyEndpoints(kc, namespace, serviceName)
 		if err == nil && ready {
 			return nil
 		}
@@ -1564,7 +1524,7 @@ func waitForWebhookServiceEndpoints(namespace, serviceName string) error {
 	}
 }
 
-func restoreDeferredClusterResources(stagingDir string) []string {
+func restoreDeferredClusterResources(kc *kubectlClient, stagingDir string) []string {
 	var errorsList []string
 	for _, resType := range deferredClusterResourceTypes {
 		file := filepath.Join(stagingDir, "NotNamespaced", resType+".yaml")
@@ -1576,7 +1536,7 @@ func restoreDeferredClusterResources(stagingDir string) []string {
 			}
 			ready := true
 			for _, svc := range services {
-				if err := waitForWebhookServiceEndpoints(svc.namespace, svc.name); err != nil {
+				if err := waitForWebhookServiceEndpoints(kc, svc.namespace, svc.name); err != nil {
 					errorsList = append(errorsList, err.Error())
 					ready = false
 				}
@@ -1585,7 +1545,7 @@ func restoreDeferredClusterResources(stagingDir string) []string {
 				continue
 			}
 			slog.Info("[System Restore] Applying cluster resource", "type", resType)
-			if err := applyResourceYaml(file, ""); err != nil {
+			if err := applyResourceYaml(kc, file, ""); err != nil {
 				errorsList = append(errorsList, err.Error())
 			}
 		}
@@ -1593,9 +1553,9 @@ func restoreDeferredClusterResources(stagingDir string) []string {
 	return errorsList
 }
 
-func waitForCRDsEstablished(crdFile string) error {
+func waitForCRDsEstablished(kc *kubectlClient, crdFile string) error {
 	slog.Info("[System Restore] Waiting for restored CustomResourceDefinitions to be established")
-	if _, err := runRestoreKubectl(crdEstablishedTimeout+30*time.Second, "wait", "--for=condition=Established",
+	if _, err := kc.output(crdEstablishedTimeout+30*time.Second, "wait", "--for=condition=Established",
 		fmt.Sprintf("--timeout=%ds", int(crdEstablishedTimeout.Seconds())), "-f", crdFile); err != nil {
 		return fmt.Errorf("restored CustomResourceDefinitions did not become established: %w", err)
 	}
@@ -1604,7 +1564,7 @@ func waitForCRDsEstablished(crdFile string) error {
 
 // releaseStalePVBindings clears the claimRef of restored PVs whose claim no longer exists (or was replaced by a claim
 // with another UID), so that the restored PVC can bind to them. PVs used by valid claims are left untouched.
-func releaseStalePVBindings(stagingDir string) []string {
+func releaseStalePVBindings(kc *kubectlClient, stagingDir string) []string {
 	pvFile := filepath.Join(stagingDir, "NotNamespaced", "persistentvolumes.yaml")
 	data, err := os.ReadFile(pvFile)
 	if err != nil {
@@ -1629,7 +1589,7 @@ func releaseStalePVBindings(stagingDir string) []string {
 			continue
 		}
 
-		out, err := runRestoreKubectl(defaultKubeTimeout, "get", "pv", pvName, "-o", "json")
+		out, err := kc.output(defaultKubeTimeout, "get", "pv", pvName, "-o", "json")
 		if err != nil {
 			errorsList = append(errorsList, fmt.Sprintf("failed to inspect PV '%s': %v", pvName, err))
 			continue
@@ -1655,7 +1615,7 @@ func releaseStalePVBindings(stagingDir string) []string {
 		stale := false
 		if ref.Name == "" || ref.Namespace == "" {
 			stale = true
-		} else if uid, err := runRestoreKubectl(defaultKubeTimeout, "get", "pvc", ref.Name, "-n", ref.Namespace, "-o", "jsonpath={.metadata.uid}"); err != nil {
+		} else if uid, err := kc.output(defaultKubeTimeout, "get", "pvc", ref.Name, "-n", ref.Namespace, "-o", "jsonpath={.metadata.uid}"); err != nil {
 			if !strings.Contains(err.Error(), "NotFound") {
 				errorsList = append(errorsList, fmt.Sprintf("failed to inspect claim '%s/%s' of PV '%s': %v", ref.Namespace, ref.Name, pvName, err))
 				continue
@@ -1669,14 +1629,14 @@ func releaseStalePVBindings(stagingDir string) []string {
 		}
 
 		slog.Info("[System Restore] Clearing stale claim binding of PV", "pv", pvName, "claim", ref.Namespace+"/"+ref.Name)
-		if _, err := runRestoreKubectl(defaultKubeTimeout, "patch", "pv", pvName, "--type=json", "-p", `[{"op":"remove","path":"/spec/claimRef"}]`); err != nil {
+		if _, err := kc.output(defaultKubeTimeout, "patch", "pv", pvName, "--type=json", "-p", `[{"op":"remove","path":"/spec/claimRef"}]`); err != nil {
 			errorsList = append(errorsList, fmt.Sprintf("failed to clear stale claim binding of PV '%s': %v", pvName, err))
 		}
 	}
 	return errorsList
 }
 
-func restoreNamespacedResources(stagingDir string) []string {
+func restoreNamespacedResources(kc *kubectlClient, stagingDir string) []string {
 	namespacedDir := filepath.Join(stagingDir, "Namespaced")
 	stat, err := os.Stat(namespacedDir)
 	if err != nil || !stat.IsDir() {
@@ -1702,7 +1662,7 @@ func restoreNamespacedResources(stagingDir string) []string {
 		nsDir := filepath.Join(namespacedDir, ns)
 		slog.Info("[System Restore] Restoring namespace", "namespace", ns)
 
-		if err := ensureNamespaceExists(ns); err != nil {
+		if err := ensureNamespaceExists(kc, ns); err != nil {
 			errorsList = append(errorsList, fmt.Sprintf("failed to ensure namespace '%s' exists: %v", ns, err))
 			continue
 		}
@@ -1716,7 +1676,7 @@ func restoreNamespacedResources(stagingDir string) []string {
 				targetFile := file
 				var cleanup func()
 				if resType == "jobs" {
-					prepared, cleanupFn, prepErr := prepareJobsYamlForRestore(file, ns)
+					prepared, cleanupFn, prepErr := prepareJobsYamlForRestore(kc, file, ns)
 					if prepErr != nil {
 						errorsList = append(errorsList, fmt.Sprintf("failed to prepare jobs manifest in namespace '%s': %v", ns, prepErr))
 						applied[file] = true
@@ -1725,7 +1685,7 @@ func restoreNamespacedResources(stagingDir string) []string {
 					targetFile = prepared
 					cleanup = cleanupFn
 				}
-				if err := applyResourceYaml(targetFile, ns); err != nil {
+				if err := applyResourceYaml(kc, targetFile, ns); err != nil {
 					errorsList = append(errorsList, err.Error())
 				}
 				if cleanup != nil {
@@ -1745,7 +1705,7 @@ func restoreNamespacedResources(stagingDir string) []string {
 				if !applied[file] {
 					resName := strings.TrimSuffix(nsEntry.Name(), ".yaml")
 					slog.Info("[System Restore] Applying namespaced resource", "namespace", ns, "type", resName)
-					if err := applyResourceYaml(file, ns); err != nil {
+					if err := applyResourceYaml(kc, file, ns); err != nil {
 						errorsList = append(errorsList, err.Error())
 					}
 				}
@@ -1756,8 +1716,8 @@ func restoreNamespacedResources(stagingDir string) []string {
 	return errorsList
 }
 
-func getLiveJobNames(namespace string) (map[string]bool, error) {
-	out, err := runRestoreKubectl(defaultKubeTimeout, "get", "jobs", "-n", namespace, "-o", "json")
+func getLiveJobNames(kc *kubectlClient, namespace string) (map[string]bool, error) {
+	out, err := kc.output(defaultKubeTimeout, "get", "jobs", "-n", namespace, "-o", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -1838,7 +1798,7 @@ func sanitizeMissingJob(job map[string]any) bool {
 	return changed
 }
 
-func prepareJobsYamlForRestore(file, namespace string) (string, func(), error) {
+func prepareJobsYamlForRestore(kc *kubectlClient, file, namespace string) (string, func(), error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return "", nil, err
@@ -1852,7 +1812,7 @@ func prepareJobsYamlForRestore(file, namespace string) (string, func(), error) {
 		return file, nil, nil
 	}
 
-	liveJobs, err := getLiveJobNames(namespace)
+	liveJobs, err := getLiveJobNames(kc, namespace)
 	if err != nil {
 		slog.Warn("[System Restore] Could not list live jobs; proceeding with raw jobs manifest", "namespace", namespace, "error", err)
 		return file, nil, nil
@@ -1906,22 +1866,22 @@ func prepareJobsYamlForRestore(file, namespace string) (string, func(), error) {
 	return tmpPath, func() { _ = os.Remove(tmpPath) }, nil
 }
 
-func ensureNamespaceExists(ns string) error {
-	if _, err := runRestoreKubectl(defaultKubeTimeout, "get", "namespace", ns); err == nil {
+func ensureNamespaceExists(kc *kubectlClient, ns string) error {
+	if _, err := kc.output(defaultKubeTimeout, "get", "namespace", ns); err == nil {
 		return nil
 	} else if !strings.Contains(err.Error(), "NotFound") {
 		return err
 	}
 
 	slog.Info("[System Restore] Creating namespace", "namespace", ns)
-	out, err := runRestoreKubectl(defaultKubeTimeout, "create", "namespace", ns)
+	out, err := kc.output(defaultKubeTimeout, "create", "namespace", ns)
 	if err != nil && !strings.Contains(err.Error(), "AlreadyExists") {
 		return fmt.Errorf("%w: %s", err, out)
 	}
 	return nil
 }
 
-func applyResourceYaml(yamlFile, namespace string) error {
+func applyResourceYaml(kc *kubectlClient, yamlFile, namespace string) error {
 	args := []string{"apply", "--server-side", "--force-conflicts", "-f", yamlFile}
 	if namespace != "" {
 		args = append(args, "-n", namespace)
@@ -1930,7 +1890,7 @@ func applyResourceYaml(yamlFile, namespace string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeTimeout)
 	defer cancel()
 
-	cmd := restoreKubectlCmd(ctx, args...)
+	cmd := kc.command(ctx, args...)
 	out, err := cmd.CombinedOutput()
 	outStr := string(out)
 

@@ -180,7 +180,7 @@ var _ = Describe("Linux System Restore", func() {
 
 	Describe("restorePersistentVolumes", func() {
 		It("skips gracefully when pv directory does not exist", func() {
-			errs := restorePersistentVolumes(tempDir)
+			errs := restorePersistentVolumes(unavailableKubectl(), tempDir)
 			Expect(errs).To(BeEmpty())
 		})
 
@@ -198,7 +198,7 @@ var _ = Describe("Linux System Restore", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(os.WriteFile(filepath.Join(pvDir, "danger-pv-metadata.json"), metaData, 0644)).To(Succeed())
 
-			errs := restorePersistentVolumes(tempDir)
+			errs := restorePersistentVolumes(unavailableKubectl(), tempDir)
 			Expect(errs).To(HaveLen(1))
 			Expect(errs[0]).To(ContainSubstring("dangerous volume path target"))
 		})
@@ -218,7 +218,7 @@ var _ = Describe("Linux System Restore", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(os.WriteFile(filepath.Join(pvDir, "missing-tar-pv-metadata.json"), metaData, 0644)).To(Succeed())
 
-			errs := restorePersistentVolumes(tempDir)
+			errs := restorePersistentVolumes(unavailableKubectl(), tempDir)
 			Expect(errs).To(HaveLen(1))
 			Expect(errs[0]).To(ContainSubstring("backup tar.gz archive not found"))
 		})
@@ -263,16 +263,14 @@ var _ = Describe("Linux System Restore", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(os.WriteFile(filepath.Join(pvDir, "valid-pv-backup-metadata.json"), metaData, 0644)).To(Succeed())
 
-			originalRunner := restoreKubectlRunner
-			restoreKubectlRunner = func(_ time.Duration, args ...string) (string, error) {
+			kc := &kubectlClient{run: func(_ time.Duration, args ...string) (string, error) {
 				if len(args) >= 3 && args[0] == "get" && args[1] == "pv" {
 					return "", errors.New("NotFound")
 				}
 				return "", errors.New("unexpected kubectl call in PV restore test")
-			}
-			DeferCleanup(func() { restoreKubectlRunner = originalRunner })
+			}}
 
-			errs := restorePersistentVolumes(tempDir)
+			errs := restorePersistentVolumes(kc, tempDir)
 			Expect(errs).To(BeEmpty())
 
 			restoredFile := filepath.Join(targetVolumePath, "data.txt")
@@ -369,7 +367,7 @@ var _ = Describe("Linux System Restore", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(os.WriteFile(filepath.Join(pvDir, "x-metadata.json"), metaData, 0644)).To(Succeed())
 
-			errs := restorePersistentVolumes(tempDir)
+			errs := restorePersistentVolumes(unavailableKubectl(), tempDir)
 			Expect(errs).To(HaveLen(1))
 			Expect(errs[0]).To(ContainSubstring("backup tar.gz archive not found"))
 		})
@@ -517,8 +515,8 @@ var _ = Describe("Linux System Restore", func() {
 				"metadata": map[string]any{
 					"name": "my-job",
 					"labels": map[string]any{
-						"app":                              "demo",
-						"controller-uid":                   "old-uid",
+						"app":                                "demo",
+						"controller-uid":                     "old-uid",
 						"batch.kubernetes.io/controller-uid": "old-uid",
 					},
 				},
@@ -529,11 +527,11 @@ var _ = Describe("Linux System Restore", func() {
 					"template": map[string]any{
 						"metadata": map[string]any{
 							"labels": map[string]any{
-								"app":                              "demo",
-								"controller-uid":                   "old-uid",
+								"app":                                "demo",
+								"controller-uid":                     "old-uid",
 								"batch.kubernetes.io/controller-uid": "old-uid",
-								"job-name":                         "my-job",
-								"batch.kubernetes.io/job-name":     "my-job",
+								"job-name":                           "my-job",
+								"batch.kubernetes.io/job-name":       "my-job",
 							},
 						},
 					},
@@ -639,7 +637,7 @@ items:
 			Expect(err).ToNot(HaveOccurred())
 			Expect(os.WriteFile(filepath.Join(pvDir, "pv2-metadata.json"), b2, 0644)).To(Succeed())
 
-			_, errs := restorePersistentVolumesDeferredResume(filepath.Join(tempDir, "staging"))
+			_, errs := restorePersistentVolumesDeferredResume(unavailableKubectl(), filepath.Join(tempDir, "staging"))
 			Expect(errs).NotTo(BeEmpty())
 
 			data, err := os.ReadFile(filepath.Join(pv1Target, "state.txt"))
@@ -655,8 +653,7 @@ items:
 			Expect(os.WriteFile(filepath.Join(pvDir, "persistentvolumes.yaml"), []byte("items:\n- metadata:\n    name: partial-pv\n"), 0644)).To(Succeed())
 
 			var calls [][]string
-			originalRunner := restoreKubectlRunner
-			restoreKubectlRunner = func(_ time.Duration, args ...string) (string, error) {
+			kc := &kubectlClient{run: func(_ time.Duration, args ...string) (string, error) {
 				calls = append(calls, args)
 				if args[0] == "get" && args[1] == "pv" {
 					return `{"spec":{"claimRef":{"uid":"1234"}}}`, nil
@@ -665,10 +662,9 @@ items:
 					return "", nil
 				}
 				return "", errors.New("unexpected kubectl call: " + args[0] + " " + args[1])
-			}
-			DeferCleanup(func() { restoreKubectlRunner = originalRunner })
+			}}
 
-			Expect(releaseStalePVBindings(tempDir)).To(BeEmpty())
+			Expect(releaseStalePVBindings(kc, tempDir)).To(BeEmpty())
 			Expect(calls).To(HaveLen(2))
 			Expect(calls[1]).To(ContainElements("patch", "pv", "partial-pv"))
 		})
@@ -709,3 +705,9 @@ items:
 		})
 	})
 })
+
+func unavailableKubectl() *kubectlClient {
+	return &kubectlClient{run: func(time.Duration, ...string) (string, error) {
+		return "", errors.New("kubectl is not available in this test")
+	}}
+}

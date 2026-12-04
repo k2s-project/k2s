@@ -34,8 +34,6 @@ const (
 	clusterReachableTimeout   = 10 * time.Second
 )
 
-var backupKubeconfig string
-
 type rawBackupExclusionsJSON struct {
 	ExcludedNamespaces             *string                  `json:"excludednamespaces"`
 	ExcludedNamespacedResources    *string                  `json:"excludednamespacedresources"`
@@ -163,7 +161,9 @@ func runLinuxSystemBackupWithProviderConfig(installDir string, providerCfg Provi
 	slog.Info("[System Backup] Using staging directory", "dir", stagingDir)
 
 	// Step 1: Check cluster connectivity
-	if err := checkClusterReachable(); err != nil {
+	slog.Info("[System Backup] Checking cluster status...")
+	kc, err := newLocalKubectlClient()
+	if err != nil {
 		return err
 	}
 
@@ -171,7 +171,7 @@ func runLinuxSystemBackupWithProviderConfig(installDir string, providerCfg Provi
 	backupCfg := loadBackupConfig(installDir)
 
 	// Step 3: Export Namespaced and Cluster resources
-	includedNamespaces, err := exportClusterResources(stagingDir, backupCfg)
+	includedNamespaces, err := exportClusterResources(kc, stagingDir, backupCfg)
 	if err != nil {
 		return fmt.Errorf("failed to export cluster resources: %w", err)
 	}
@@ -180,7 +180,7 @@ func runLinuxSystemBackupWithProviderConfig(installDir string, providerCfg Provi
 	if cfg.SkipPVs {
 		slog.Info("[System Backup] Skipping PV backup as requested")
 	} else {
-		if err := backupPersistentVolumes(stagingDir, backupCfg); err != nil {
+		if err := backupPersistentVolumes(kc, stagingDir, backupCfg); err != nil {
 			return fmt.Errorf("failed to backup persistent volumes: %w", err)
 		}
 	}
@@ -197,13 +197,13 @@ func runLinuxSystemBackupWithProviderConfig(installDir string, providerCfg Provi
 				ShowOutput: cfg.ShowOutput,
 			})
 		}
-		if err := backupContainerImages(stagingDir, includedNamespaces, exportImage); err != nil {
+		if err := backupContainerImages(kc, stagingDir, includedNamespaces, exportImage); err != nil {
 			return fmt.Errorf("failed to backup container images: %w", err)
 		}
 	}
 
 	// Step 6: Execute Backup Hooks
-	executeBackupHooks(installDir, stagingDir, cfg.AdditionalHooksDir)
+	executeBackupHooks(kc, installDir, stagingDir, cfg.AdditionalHooksDir)
 
 	// Step 7: Snapshot config.json
 	snapshotConfig(installDir, stagingDir)
@@ -220,43 +220,6 @@ func runLinuxSystemBackupWithProviderConfig(installDir string, providerCfg Provi
 	}
 
 	slog.Info("[System Backup] System backup completed successfully", "file", absBackupFile)
-	return nil
-}
-
-func backupKubectlCmd(ctx context.Context, args ...string) *exec.Cmd {
-	if backupKubeconfig != "" {
-		args = append([]string{"--kubeconfig", backupKubeconfig}, args...)
-	}
-	return exec.CommandContext(ctx, "kubectl", args...)
-}
-
-func withKubeconfigEnv(env []string, kubeconfig string) []string {
-	if kubeconfig == "" {
-		return env
-	}
-	filtered := make([]string, 0, len(env)+1)
-	for _, entry := range env {
-		if !strings.HasPrefix(entry, "KUBECONFIG=") {
-			filtered = append(filtered, entry)
-		}
-	}
-	return append(filtered, "KUBECONFIG="+kubeconfig)
-}
-
-func checkClusterReachable() error {
-	slog.Info("[System Backup] Checking cluster status...")
-	if _, err := os.Stat(linuxAdminKubeconfig); err != nil {
-		return fmt.Errorf("kubeconfig of the local K2s cluster '%s' not found: %w", linuxAdminKubeconfig, err)
-	}
-	backupKubeconfig = linuxAdminKubeconfig
-
-	ctx, cancel := context.WithTimeout(context.Background(), clusterReachableTimeout)
-	defer cancel()
-
-	cmd := backupKubectlCmd(ctx, "cluster-info", "--request-timeout=5s")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("local K2s cluster is not reachable using '%s': %w: %s", linuxAdminKubeconfig, err, string(out))
-	}
 	return nil
 }
 
@@ -347,12 +310,12 @@ func containsString(slice []string, val string) bool {
 	return false
 }
 
-func exportClusterResources(stagingDir string, bcfg *backupConfig) ([]string, error) {
+func exportClusterResources(kc *kubectlClient, stagingDir string, bcfg *backupConfig) ([]string, error) {
 	slog.Info("[System Backup] Exporting cluster resources...")
 
 	// 1. Get all namespaces
 	ctxNs, cancelNs := context.WithTimeout(context.Background(), defaultKubeTimeout)
-	out, err := backupKubectlCmd(ctxNs, "get", "namespaces", "-o", "jsonpath={.items[*].metadata.name}").CombinedOutput()
+	out, err := kc.command(ctxNs, "get", "namespaces", "-o", "jsonpath={.items[*].metadata.name}").CombinedOutput()
 	cancelNs()
 	if err != nil {
 		return nil, fmt.Errorf("failed to list namespaces: %w: %s", err, string(out))
@@ -368,7 +331,7 @@ func exportClusterResources(stagingDir string, bcfg *backupConfig) ([]string, er
 
 	// 2. Export Namespaced Resources
 	ctxRes, cancelRes := context.WithTimeout(context.Background(), defaultKubeTimeout)
-	namespacedResOut, err := backupKubectlCmd(ctxRes, "api-resources", "--namespaced=true", "--verbs=list").CombinedOutput()
+	namespacedResOut, err := kc.command(ctxRes, "api-resources", "--namespaced=true", "--verbs=list").CombinedOutput()
 	cancelRes()
 	if err != nil {
 		slog.Warn("[System Backup] Failed to query namespaced api-resources", "error", err)
@@ -393,7 +356,7 @@ func exportClusterResources(stagingDir string, bcfg *backupConfig) ([]string, er
 
 			for _, resType := range namespacedTypes {
 				ctxGet, cancelGet := context.WithTimeout(context.Background(), defaultKubeTimeout)
-				resJSON, err := backupKubectlCmd(ctxGet, "get", resType, "-n", ns, "-o", "json").Output()
+				resJSON, err := kc.command(ctxGet, "get", resType, "-n", ns, "-o", "json").Output()
 				cancelGet()
 				if err != nil {
 					continue
@@ -414,7 +377,7 @@ func exportClusterResources(stagingDir string, bcfg *backupConfig) ([]string, er
 
 	// 3. Export Cluster-scoped Resources
 	ctxClusterRes, cancelClusterRes := context.WithTimeout(context.Background(), defaultKubeTimeout)
-	clusterResOut, err := backupKubectlCmd(ctxClusterRes, "api-resources", "--namespaced=false", "--verbs=list").CombinedOutput()
+	clusterResOut, err := kc.command(ctxClusterRes, "api-resources", "--namespaced=false", "--verbs=list").CombinedOutput()
 	cancelClusterRes()
 	if err != nil {
 		slog.Warn("[System Backup] Failed to query cluster-scoped api-resources", "error", err)
@@ -436,7 +399,7 @@ func exportClusterResources(stagingDir string, bcfg *backupConfig) ([]string, er
 
 		for _, resType := range clusterTypes {
 			ctxGet, cancelGet := context.WithTimeout(context.Background(), defaultKubeTimeout)
-			resJSON, err := backupKubectlCmd(ctxGet, "get", resType, "-o", "json").Output()
+			resJSON, err := kc.command(ctxGet, "get", resType, "-o", "json").Output()
 			cancelGet()
 			if err != nil {
 				continue
@@ -553,14 +516,14 @@ func cleanMetadata(m map[string]any) {
 	}
 }
 
-func backupPersistentVolumes(stagingDir string, bcfg *backupConfig) error {
+func backupPersistentVolumes(kc *kubectlClient, stagingDir string, bcfg *backupConfig) error {
 	slog.Info("[System Backup] Backing up persistent volumes...")
 	pvDir := filepath.Join(stagingDir, "pv")
 
 	ctx, cancel := context.WithTimeout(context.Background(), defaultKubeTimeout)
 	defer cancel()
 
-	out, err := backupKubectlCmd(ctx, "get", "pv", "-o", "json").CombinedOutput()
+	out, err := kc.command(ctx, "get", "pv", "-o", "json").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("failed to query persistent volumes: %w: %s", err, string(out))
 	}
@@ -834,7 +797,7 @@ func tarGzSingleFile(srcFile, destTarGz string) error {
 	return nil
 }
 
-func backupContainerImages(stagingDir string, includedNamespaces []string, exportImage func(ctx context.Context, imageName, targetTar string) error) error {
+func backupContainerImages(kc *kubectlClient, stagingDir string, includedNamespaces []string, exportImage func(ctx context.Context, imageName, targetTar string) error) error {
 	slog.Info("[System Backup] Backing up user workload images...")
 	imagesDir := filepath.Join(stagingDir, "images")
 	if err := os.MkdirAll(imagesDir, 0755); err != nil {
@@ -845,7 +808,7 @@ func backupContainerImages(stagingDir string, includedNamespaces []string, expor
 	queryFailures := 0
 	for _, ns := range includedNamespaces {
 		ctx, cancel := context.WithTimeout(context.Background(), defaultKubeTimeout)
-		out, err := backupKubectlCmd(ctx, "get", "pods", "-n", ns,
+		out, err := kc.command(ctx, "get", "pods", "-n", ns,
 			"-o", "jsonpath={.items[*].spec.containers[*].image} {.items[*].spec.initContainers[*].image}").Output()
 		cancel()
 		if err != nil {
@@ -934,7 +897,7 @@ func sanitizeImageName(image string) string {
 	return r.Replace(image)
 }
 
-func executeBackupHooks(installDir, stagingDir, additionalHooksDir string) {
+func executeBackupHooks(kc *kubectlClient, installDir, stagingDir, additionalHooksDir string) {
 	hooksDir := filepath.Join(stagingDir, "hooks")
 	_ = os.MkdirAll(hooksDir, 0755)
 
@@ -953,13 +916,13 @@ func executeBackupHooks(installDir, stagingDir, additionalHooksDir string) {
 				parts := strings.Split(filepath.ToSlash(relPath), "/")
 				if len(parts) > 1 {
 					addonName := parts[len(parts)-2]
-					if !isAddonDeployedWithKubeconfig(addonName, backupKubeconfig) {
+					if !isAddonDeployedWithKubeconfig(addonName, kc.kubeconfig) {
 						slog.Debug("[System Backup] Skipping backup hook for disabled addon", "addon", addonName, "path", path)
 						return nil
 					}
 				}
 			}
-			runBackupHook(path, hooksDir)
+			runBackupHook(kc, path, hooksDir)
 		}
 		return nil
 	})
@@ -972,20 +935,20 @@ func executeBackupHooks(installDir, stagingDir, additionalHooksDir string) {
 			}
 			name := d.Name()
 			if strings.HasSuffix(name, ".Backup.sh") || strings.HasSuffix(name, ".sh") {
-				runBackupHook(path, hooksDir)
+				runBackupHook(kc, path, hooksDir)
 			}
 			return nil
 		})
 	}
 }
 
-func runBackupHook(scriptPath, hooksDir string) {
+func runBackupHook(kc *kubectlClient, scriptPath, hooksDir string) {
 	slog.Info("[System Backup] Running hook", "path", scriptPath)
 	ctx, cancel := context.WithTimeout(context.Background(), defaultHookTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "bash", scriptPath, "--backup-dir", hooksDir)
-	cmd.Env = withKubeconfigEnv(os.Environ(), backupKubeconfig)
+	cmd.Env = kc.env(os.Environ())
 	cmd.WaitDelay = 5 * time.Second
 	if out, err := cmd.CombinedOutput(); err != nil {
 		slog.Warn("[System Backup] Hook execution failed", "path", scriptPath, "error", err, "output", string(out))

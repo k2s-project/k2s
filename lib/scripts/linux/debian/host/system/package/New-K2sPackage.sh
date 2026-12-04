@@ -244,27 +244,10 @@ curl "${curl_opts[@]}" -o "$tools_dir/yq_linux_${tool_arch}" "https://github.com
 curl "${curl_opts[@]}" -o "$tools_dir/helm-${helm_version}-linux-${tool_arch}.tar.gz" "https://get.helm.sh/helm-${helm_version}-linux-${tool_arch}.tar.gz"
 curl "${curl_opts[@]}" -o "$tools_dir/krew-linux_${tool_arch}.tar.gz" "https://github.com/kubernetes-sigs/krew/releases/download/${krew_version}/krew-linux_${tool_arch}.tar.gz"
 
-# Downloads the given Debian packages including their dependencies into a directory (resolved from this host's apt repositories)
-apt_get_opts=(-o Acquire::Retries=2)
-[[ -n "$proxy" ]] && apt_get_opts+=(-o "Acquire::http::Proxy=$proxy" -o "Acquire::https::Proxy=$proxy")
-download_deb_closure() {
-  local target="$1" dep closure
-  shift
-  mkdir -p "$target"
-  mapfile -t closure < <(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances "$@" \
-    | grep -E '^[A-Za-z0-9]' | sort -u)
-  (cd "$target" && for dep in "${closure[@]}"; do
-    # virtual or unavailable packages are skipped; real ones must download
-    apt-cache policy "$dep" 2>/dev/null | grep -q 'Candidate: [^(]' || continue
-    apt-get "${apt_get_opts[@]}" download "$dep" >/dev/null || { k2s_log ERROR "[Package] could not download $dep"; exit 1; }
-  done)
-  k2s_log INFO "[Package] Downloaded $(find "$target" -name '*.deb' | wc -l) packages to $(basename "$target")"
-}
-
-# Basic host tools required by 'k2s install' before it starts (jq, unzip, ssh, flock, ip, ss, sysctl, modprobe, chattr, fuser);
+# Basic host tools required by 'k2s install' before it starts (jq, unzip, ssh, flock, ip, ss, ...);
 # BootstrapPrerequisites.sh installs them from the package when they are missing on the host
 k2s_log INFO "[Package] Downloading host prerequisite packages"
-download_deb_closure "$pkg_dir/prereqs" jq unzip openssh-client util-linux iproute2 procps kmod e2fsprogs psmisc
+bash "$nodeext_scripts/download-prereq-packages.sh" "$pkg_dir/prereqs" "$proxy"
 
 # Local Kubernetes binaries replace the ones inside the downloaded .deb files (same effect as --k8s-bins on Windows,
 # which swaps the exes inside the node artifacts). Must run after the download, which recreates its target folder.
@@ -308,8 +291,19 @@ export_images() {
   done
 }
 
-images="$(command -v kubeadm >/dev/null 2>&1 && kubeadm config images list --kubernetes-version "$k8s_version" 2>/dev/null \
-  | grep -E '^[^[:space:]]+/[^[:space:]]+:[^[:space:]]+$' || true)"
+# kubeadm lists the control-plane images; when it is not installed on the packaging host, use the one from the downloaded .deb
+kubeadm_cmd="$(command -v kubeadm || true)"
+if [[ -z "$kubeadm_cmd" ]]; then
+  kubeadm_deb="$(find "$pkg_dir/kubernetes" -maxdepth 1 -name 'kubeadm_*.deb' | head -n 1)"
+  [[ -n "$kubeadm_deb" ]] || { k2s_log ERROR "[Package] kubeadm not found on host and no kubeadm .deb downloaded; cannot determine Kubernetes images"; exit 1; }
+  k2s_require_command dpkg-deb
+  kubeadm_dir="$(mktemp -d "${TMPDIR:-/tmp}/k2s-kubeadm.XXXXXX")"
+  trap 'rm -rf "$stage" "$artifacts_dir" "$kubeadm_dir"' EXIT
+  dpkg-deb -x "$kubeadm_deb" "$kubeadm_dir"
+  kubeadm_cmd="$kubeadm_dir/usr/bin/kubeadm"
+fi
+images="$("$kubeadm_cmd" config images list --kubernetes-version "$k8s_version" | grep -E '^[^[:space:]]+/[^[:space:]]+:[^[:space:]]+$')" \
+  || { k2s_log ERROR "[Package] could not determine Kubernetes images with $kubeadm_cmd"; exit 1; }
 images+=$'\n'"docker.io/flannel/flannel-cni-plugin:v1.9.1-flannel3"$'\n'"docker.io/flannel/flannel:v0.28.10"
 if [[ "$include_gpu" == true && -f "$K2S_INSTALL_DIR/addons/gpu-node/addon.manifest.yaml" ]]; then
   images+=$'\n'"$(grep -Eo 'nvcr\.io/nvidia/[A-Za-z0-9_./-]+:[A-Za-z0-9_.-]+' "$K2S_INSTALL_DIR/addons/gpu-node/addon.manifest.yaml" | sort -u)"

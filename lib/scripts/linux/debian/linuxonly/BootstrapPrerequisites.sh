@@ -45,7 +45,7 @@ else
   k2s_log ERROR "[Prerequisites] Neither unzip, bsdtar nor python3 is available to read '$zip'."
   exit 1
 fi
-compgen -G "$work/packages/debian13/prereqs/*.deb" >/dev/null || { k2s_log ERROR "[Prerequisites] '$zip' contains no prerequisite packages."; exit 1; }
+compgen -G "$work/packages/debian13/prereqs/*.deb" >/dev/null || { k2s_log ERROR "[Prerequisites] '$zip' contains no packages/debian13/prereqs/*.deb. Rebuild the package with the current 'k2s system package --for-offline-installation'."; exit 1; }
 # -G keeps newer installed versions; --skip-same-version skips what is already installed
 DEBIAN_FRONTEND=noninteractive dpkg -i -G --skip-same-version "$work"/packages/debian13/prereqs/*.deb
 

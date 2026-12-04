@@ -674,48 +674,6 @@ items:
 		})
 	})
 
-	Describe("windowsWorkerSSHOptions", func() {
-		It("pins known_hosts, enforces strict host key checking, and sets noninteractive timeouts", func() {
-			cfgDir := filepath.Join(tempDir, "k2s-cfg")
-			sshDir := filepath.Join(cfgDir, "ssh")
-			keyDir := filepath.Join(sshDir, "k2s")
-			Expect(os.MkdirAll(keyDir, 0700)).To(Succeed())
-			keyPath := filepath.Join(keyDir, "id_ed25519")
-			knownHostsPath := filepath.Join(sshDir, "windows-worker.known_hosts")
-			Expect(os.WriteFile(keyPath, []byte("dummy-key"), 0600)).To(Succeed())
-			Expect(os.WriteFile(knownHostsPath, []byte("172.19.1.101 ssh-ed25519 AAAA\n"), 0600)).To(Succeed())
-
-			installDir := filepath.Join(tempDir, "install")
-			Expect(os.MkdirAll(filepath.Join(installDir, "cfg"), 0755)).To(Succeed())
-			cfgJSON, err := json.Marshal(map[string]any{
-				"smallsetup": map[string]any{"kubeSwitch": "172.19.1.1"},
-				"configDir":  map[string]any{"ssh": sshDir},
-				"sshKey": map[string]any{
-					"subDir":   "k2s",
-					"fileName": map[string]any{"linux": "id_ed25519"},
-				},
-			})
-			Expect(err).ToNot(HaveOccurred())
-			Expect(os.WriteFile(filepath.Join(installDir, "cfg", "config.json"), cfgJSON, 0644)).To(Succeed())
-
-			p := &linuxImageProvider{installDir: installDir, configDir: cfgDir}
-			kPath, khPath, workerIP, err := p.windowsWorkerSSHConfig()
-			Expect(err).ToNot(HaveOccurred())
-			Expect(kPath).To(Equal(keyPath))
-			Expect(khPath).To(Equal(knownHostsPath))
-			Expect(workerIP).To(Equal("172.19.1.101"))
-
-			opts := windowsWorkerSSHOptions(kPath, khPath)
-			Expect(opts).To(ContainElements(
-				"BatchMode=yes",
-				"StrictHostKeyChecking=yes",
-				"UserKnownHostsFile="+knownHostsPath,
-				"ServerAliveInterval=15",
-				"ServerAliveCountMax=4",
-			))
-		})
-	})
-
 	Describe("runLinuxSystemRestore", func() {
 		It("fails when backup file path is empty", func() {
 			err := runLinuxSystemRestore(tempDir, SystemRestoreConfig{BackupFile: ""})

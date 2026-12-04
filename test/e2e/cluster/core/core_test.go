@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -385,16 +386,16 @@ func collectWindowsWorkloadNetworkDiagnostics() {
 			"Import-Module HostNetworkingService; Get-HNSEndpoint | ConvertTo-Json -Depth 15",
 			"Import-Module HostNetworkingService; Get-HNSPolicyList | ConvertTo-Json -Depth 15",
 		} {
-			_, _ = runBoundedDiagnostic(diagCtx, "powershell.exe", GinkgoWriter.Printf, "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop'; "+script)
+			_, _ = runBoundedDiagnostic(diagCtx, "powershell.exe", "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop'; "+script)
 		}
 	}
-	collectWindowsForwardingDiagnosticsWithLog(diagCtx, winDeploymentNames,
+	collectWindowsForwardingDiagnostics(diagCtx, winDeploymentNames,
 		func(ctx context.Context, args ...string) (string, error) {
-			return runBoundedDiagnostic(ctx, suite.Kubectl().Path(), GinkgoWriter.Printf, args...)
+			return runBoundedDiagnostic(ctx, suite.Kubectl().Path(), args...)
 		},
 		func(ctx context.Context, args ...string) (string, error) {
-			return runBoundedDiagnostic(ctx, suite.Cli("curl").Path(), GinkgoWriter.Printf, args...)
-		}, GinkgoWriter.Printf)
+			return runBoundedDiagnostic(ctx, suite.Cli("curl").Path(), args...)
+		})
 	runDiagnosticCommand(diagCtx, "logs", "-n", "kube-flannel", "-l", "app=flannel", "--all-containers=true", "--tail=100")
 	runDiagnosticCommand(diagCtx, "logs", "-n", "kube-system", "-l", "k8s-app=kube-proxy", "--all-containers=true", "--tail=100")
 
@@ -406,35 +407,27 @@ func collectWindowsWorkloadNetworkDiagnostics() {
 }
 
 func runDiagnosticCommand(ctx context.Context, args ...string) {
-	_, _ = runBoundedDiagnostic(ctx, suite.Kubectl().Path(), GinkgoWriter.Printf, args...)
+	_, _ = runBoundedDiagnostic(ctx, suite.Kubectl().Path(), args...)
 }
 
-type diagnosticLogFunc func(format string, args ...any)
-
-func (logf diagnosticLogFunc) printf(format string, args ...any) {
-	if logf != nil {
-		logf(format, args...)
-	}
-}
-
-func runBoundedDiagnostic(ctx context.Context, executable string, logf diagnosticLogFunc, args ...string) (string, error) {
+func runBoundedDiagnostic(ctx context.Context, executable string, args ...string) (string, error) {
 	if err := ctx.Err(); err != nil {
-		logf.printf(">>> DIAG: skipping %s after collection deadline: %v\n", executable, err)
+		GinkgoWriter.Printf(">>> DIAG: skipping %s after collection deadline: %v\n", executable, err)
 		return "", err
 	}
 	commandCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	logf.printf(">>> DIAG: %s %s\n", executable, strings.Join(args, " "))
+	GinkgoWriter.Printf(">>> DIAG: %s %s\n", executable, strings.Join(args, " "))
 	command := exec.CommandContext(commandCtx, executable, args...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout = &stdout
 	command.Stderr = &stderr
 	command.WaitDelay = time.Second
 	err := command.Run()
-	logf.printf("%s", stdout.String())
-	logf.printf("%s", stderr.String())
+	GinkgoWriter.Print(stdout.String())
+	GinkgoWriter.Print(stderr.String())
 	if err != nil {
-		logf.printf(">>> DIAG: command failed: %v (context: %v)\n", err, commandCtx.Err())
+		GinkgoWriter.Printf(">>> DIAG: command failed: %v (context: %v)\n", err, commandCtx.Err())
 	}
 	return stdout.String(), err
 }
@@ -445,11 +438,11 @@ type forwardingDiagnosticTarget struct {
 	port    int32
 }
 
-func collectWindowsForwardingDiagnosticsWithLog(ctx context.Context, deployments []string,
-	kubectl, curl func(context.Context, ...string) (string, error), logf diagnosticLogFunc) {
+func collectWindowsForwardingDiagnostics(ctx context.Context, deployments []string,
+	kubectl, curl func(context.Context, ...string) (string, error)) {
 	for _, deployment := range deployments {
 		if ctx.Err() != nil {
-			logf.printf(">>> DIAG: forwarding probes stopped: %v\n", ctx.Err())
+			GinkgoWriter.Printf(">>> DIAG: forwarding probes stopped: %v\n", ctx.Err())
 			return
 		}
 		targets := []forwardingDiagnosticTarget{{kind: "Service DNS", address: deployment + "." + namespace + ".svc.cluster.local", port: 80}}
@@ -457,38 +450,38 @@ func collectWindowsForwardingDiagnosticsWithLog(ctx context.Context, deployments
 		if err == nil {
 			serviceTargets, parseErr := serviceForwardingTargets(serviceJSON)
 			if parseErr != nil {
-				logf.printf(">>> DIAG: cannot parse service %s: %v\n", deployment, parseErr)
+				GinkgoWriter.Printf(">>> DIAG: cannot parse service %s: %v\n", deployment, parseErr)
 			} else {
 				targets = append(targets, serviceTargets...)
 				if len(serviceTargets) == 0 {
-					logf.printf(">>> DIAG: no Service ClusterIP/TCP port available for %s\n", deployment)
+					GinkgoWriter.Printf(">>> DIAG: no Service ClusterIP/TCP port available for %s\n", deployment)
 				}
 			}
 		} else {
-			logf.printf(">>> DIAG: cannot query service %s: %v\n", deployment, err)
+			GinkgoWriter.Printf(">>> DIAG: cannot query service %s: %v\n", deployment, err)
 		}
 		endpointJSON, err := kubectl(ctx, "get", "endpointslices", "-n", namespace, "-l", "kubernetes.io/service-name="+deployment, "-o", "json")
 		if err == nil {
 			endpointTargets, parseErr := endpointForwardingTargets(endpointJSON)
 			if parseErr != nil {
-				logf.printf(">>> DIAG: cannot parse endpoints for %s: %v\n", deployment, parseErr)
+				GinkgoWriter.Printf(">>> DIAG: cannot parse endpoints for %s: %v\n", deployment, parseErr)
 			} else {
 				targets = append(targets, endpointTargets...)
 				if len(endpointTargets) == 0 {
-					logf.printf(">>> DIAG: no endpoint IP/port available for %s\n", deployment)
+					GinkgoWriter.Printf(">>> DIAG: no endpoint IP/port available for %s\n", deployment)
 				}
 			}
 		} else {
-			logf.printf(">>> DIAG: cannot query endpoints for %s: %v\n", deployment, err)
+			GinkgoWriter.Printf(">>> DIAG: cannot query endpoints for %s: %v\n", deployment, err)
 		}
 		for _, target := range targets {
 			if ctx.Err() != nil {
 				return
 			}
 			url := "http://" + net.JoinHostPort(target.address, fmt.Sprint(target.port)) + "/" + deployment
-			logf.printf(">>> DIAG: host -> %s %s at %s\n", deployment, target.kind, url)
+			GinkgoWriter.Printf(">>> DIAG: host -> %s %s at %s\n", deployment, target.kind, url)
 			_, _ = curl(ctx, "-sS", "-f", "-m", "5", url)
-			logf.printf(">>> DIAG: Linux curl pod -> %s %s at %s\n", deployment, target.kind, url)
+			GinkgoWriter.Printf(">>> DIAG: Linux curl pod -> %s %s at %s\n", deployment, target.kind, url)
 			_, _ = kubectl(ctx, "exec", "deployment/curl", "-n", namespace, "-c", "curl", "--", "curl", "-sS", "-f", "-m", "5", url)
 		}
 	}
@@ -703,6 +696,14 @@ var _ = Describe("Cluster Core", func() {
 			Entry("kube-scheduler-HOSTNAME_PLACEHOLDER is available", "kube-scheduler-HOSTNAME_PLACEHOLDER"),
 			Entry("kube-apiserver-HOSTNAME_PLACEHOLDER is available", "kube-apiserver-HOSTNAME_PLACEHOLDER"),
 			Entry("kube-controller-manager-HOSTNAME_PLACEHOLDER is available", "kube-controller-manager-HOSTNAME_PLACEHOLDER"))
+
+		It("httpproxy Windows service is running and listening on port 8181", func(ctx SpecContext) {
+			if runtime.GOOS != "windows" || suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
+				Skip("Windows host with httpproxy service required")
+			}
+
+			expectCoreHttpProxyRunningAndOwned(ctx, suite.RootDir())
+		})
 	})
 
 	Describe("Communication", func() {
@@ -990,3 +991,102 @@ var _ = Describe("Cluster Core", func() {
 		})
 	})
 })
+
+const coreHttpProxyPort = 8181
+
+type coreHttpProxyListenerOwner struct {
+	LocalAddress    string `json:"LocalAddress"`
+	LocalPort       int    `json:"LocalPort"`
+	OwningProcess   int    `json:"OwningProcess"`
+	ParentProcessId int    `json:"ParentProcessId"`
+	ProcessName     string `json:"ProcessName"`
+	ExecutablePath  string `json:"ExecutablePath"`
+}
+
+type coreHttpProxyServiceStatus struct {
+	ServiceState     string          `json:"ServiceState"`
+	ServiceProcessId int             `json:"ServiceProcessId"`
+	Listeners        json.RawMessage `json:"Listeners"`
+}
+
+func expectCoreHttpProxyRunningAndOwned(ctx context.Context, rootDir string) {
+	cmdCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+
+	script := fmt.Sprintf(`
+$ErrorActionPreference = 'Stop'
+$svc = Get-CimInstance -ClassName Win32_Service -Filter "Name='httpproxy'" -ErrorAction Stop
+if ($null -eq $svc) {
+    throw 'Windows service httpproxy was not found'
+}
+$listeners = @(Get-NetTCPConnection -LocalPort %d -State Listen -ErrorAction SilentlyContinue)
+$owners = @()
+foreach ($listener in $listeners) {
+    $proc = Get-CimInstance -ClassName Win32_Process -Filter ("ProcessId = {0}" -f [int]$listener.OwningProcess) -ErrorAction SilentlyContinue
+    $owners += [PSCustomObject]@{
+        LocalAddress    = [string]$listener.LocalAddress
+        LocalPort       = [int]$listener.LocalPort
+        OwningProcess   = [int]$listener.OwningProcess
+        ParentProcessId = if ($null -ne $proc) { [int]$proc.ParentProcessId } else { 0 }
+        ProcessName     = if ($null -ne $proc) { [string]$proc.Name } else { '' }
+        ExecutablePath  = if ($null -ne $proc) { [string]$proc.ExecutablePath } else { '' }
+    }
+}
+[PSCustomObject]@{
+    ServiceState     = [string]$svc.State
+    ServiceProcessId = [int]$svc.ProcessId
+    Listeners        = $owners
+} | ConvertTo-Json -Depth 4
+`, coreHttpProxyPort)
+
+	cmd := exec.CommandContext(cmdCtx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = time.Second
+
+	err := cmd.Run()
+	Expect(err).NotTo(HaveOccurred(), "failed to inspect httpproxy service and port %d listeners (stderr: %s)", coreHttpProxyPort, strings.TrimSpace(stderr.String()))
+
+	var status coreHttpProxyServiceStatus
+	Expect(json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &status)).To(Succeed(), "failed to parse httpproxy status JSON: %s", stdout.String())
+	Expect(status.ServiceState).To(Equal("Running"), "expected httpproxy Windows service to be Running")
+	Expect(status.ServiceProcessId).To(BeNumerically(">", 0), "expected httpproxy NSSM service to have a valid ProcessId")
+
+	listeners := parseCoreHttpProxyListeners(status.Listeners)
+	Expect(listeners).NotTo(BeEmpty(), "expected at least one TCP listener on port %d", coreHttpProxyPort)
+
+	expectedExePath := filepath.Join(rootDir, "bin", "httpproxy.exe")
+	for _, listener := range listeners {
+		Expect(listener.LocalPort).To(Equal(coreHttpProxyPort))
+		Expect(strings.ToLower(listener.ProcessName)).To(Equal("httpproxy.exe"),
+			"expected listener on %s:%d (PID %d) to belong to httpproxy.exe, got %q",
+			listener.LocalAddress, listener.LocalPort, listener.OwningProcess, listener.ProcessName)
+		Expect(listener.ParentProcessId).To(Equal(status.ServiceProcessId),
+			"expected httpproxy.exe (PID %d) to be owned by NSSM service PID %d, got ParentProcessId %d",
+			listener.OwningProcess, status.ServiceProcessId, listener.ParentProcessId)
+		if listener.ExecutablePath != "" {
+			Expect(strings.EqualFold(filepath.Clean(listener.ExecutablePath), filepath.Clean(expectedExePath))).To(BeTrue(),
+				"expected httpproxy.exe path %q, got %q", expectedExePath, listener.ExecutablePath)
+		}
+	}
+
+	conn, dialErr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", coreHttpProxyPort), 5*time.Second)
+	Expect(dialErr).NotTo(HaveOccurred(), "expected local TCP connection to 127.0.0.1:%d to succeed", coreHttpProxyPort)
+	_ = conn.Close()
+}
+
+func parseCoreHttpProxyListeners(raw json.RawMessage) []coreHttpProxyListenerOwner {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var list []coreHttpProxyListenerOwner
+		Expect(json.Unmarshal(trimmed, &list)).To(Succeed())
+		return list
+	}
+	var single coreHttpProxyListenerOwner
+	Expect(json.Unmarshal(trimmed, &single)).To(Succeed())
+	return []coreHttpProxyListenerOwner{single}
+}

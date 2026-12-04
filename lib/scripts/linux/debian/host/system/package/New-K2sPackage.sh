@@ -62,7 +62,7 @@ declare -A tool_packages=([zip]=zip [ctr]=containerd [sha256sum]=coreutils [apt-
 required_tools=(zip sha256sum apt-get dpkg-query dpkg-deb ctr)
 # The Kubernetes/CRI-O repository setup runs in download-only mode and needs gpg and curl installed on this host
 [[ "$offline" == true ]] && required_tools+=(gpg curl)
-find_missing_tools() {
+find_missing_tools() {
   missing_cmds=()
   local cmd
   for cmd in "${required_tools[@]}"; do

@@ -1490,7 +1490,7 @@ Function Deploy-ClusterIPWebhook {
     Write-Log "[ClusterIP-Webhook] Staged clusterip-webhook-auth.sh as '$($stagedScript.RemotePath)' (SHA-256 $($stagedScript.Sha256))"
 
     foreach ($command in @('provision', 'ensure-apiserver', 'publish')) {
-        Write-Log "[ClusterIP-Webhook] Running clusterip-webhook-auth.sh $command" -Console
+        Write-Log "[ClusterIP-Webhook] Running clusterip-webhook-auth.sh $command"
         $result = Invoke-ClusterIPWebhookAuthCommand -Command $command
         Assert-ClusterIPWebhookAuthResult -Result $result -Command $command
     }
@@ -1513,13 +1513,14 @@ Function Deploy-ClusterIPWebhook {
     Write-Log '[ClusterIP-Webhook] Waiting for webhook deployment to be ready'
     Invoke-ClusterIPWebhookRemoteCommand -Command 'kubectl rollout status deployment/clusterip-webhook -n k2s-webhook --timeout=120s' -Retries 3 @remoteTarget
 
-    Write-Log '[ClusterIP-Webhook] Verifying the webhook client authentication' -Console
+    Write-Log '[ClusterIP-Webhook] Verifying the webhook client authentication'
     $verification = Invoke-ClusterIPWebhookAuthCommand -Command 'verify'
     Assert-ClusterIPWebhookVerifyResult -Result $verification
 
     Invoke-ClusterIPWebhookRemoteCommand -Command "rm -rf $remoteDir" -IgnoreErrors @remoteTarget
 
-    Write-Log '[ClusterIP-Webhook] ClusterIP webhook deployed successfully; kube-apiserver authenticates to it with a client certificate' -Console
+    Write-Log '[ClusterIP-Webhook] kube-apiserver authenticates to the webhook with a client certificate'
+    Write-Log '[ClusterIP-Webhook] ClusterIP webhook deployed successfully' -Console
 }
 
 <#
@@ -1690,11 +1691,11 @@ function Assert-ClusterIPWebhookAuthResult {
     if ($status -ceq 'Succeeded') {
         if (($Result.Succeeded -is [bool]) -and $Result.Succeeded -and ($Result.MarkerFound -is [bool]) -and $Result.MarkerFound) {
             foreach ($warning in @($Result.Warnings | Where-Object { -not [string]::IsNullOrEmpty("$_") })) {
-                Write-Log "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command reported: $warning" -Console
+                Write-Log "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command reported: $warning"
             }
             $previous = $Result.PreviousAttempt
             if ($null -ne $previous) {
-                Write-Log "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command succeeded only when repeated; the first attempt (run $(Format-ClusterIPWebhookAuthValue $previous.RunId)) ended with $(Format-ClusterIPWebhookAuthValue $previous.Status) ($(Format-ClusterIPWebhookAuthValue $previous.Reason)), exit code $(Format-ClusterIPWebhookAuthValue $previous.ExitCode)" -Console
+                Write-Log "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command succeeded only when repeated; the first attempt (run $(Format-ClusterIPWebhookAuthValue $previous.RunId)) ended with $(Format-ClusterIPWebhookAuthValue $previous.Status) ($(Format-ClusterIPWebhookAuthValue $previous.Reason)), exit code $(Format-ClusterIPWebhookAuthValue $previous.ExitCode)"
             }
             Write-Log "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command succeeded (run $(Format-ClusterIPWebhookAuthValue $Result.RunId))"
             return
@@ -1798,7 +1799,7 @@ function Assert-ClusterIPWebhookVerifyResult {
             throw ("[ClusterIP-Webhook] The webhook verification failed and was repeated, but only an explicitly inconclusive verification whose run has exited may be repeated; other verification failures are never retried. $abort`n" +
                 "First attempt:`n$(Get-ClusterIPWebhookAuthResultDetail -Result $previous)`nRepeated attempt:`n$(Get-ClusterIPWebhookAuthResultDetail -Result $Result)")
         }
-        Write-Log "[ClusterIP-Webhook] The first verification (run $(Format-ClusterIPWebhookAuthValue $previous.RunId)) was inconclusive and has exited; it was repeated once (run $(Format-ClusterIPWebhookAuthValue $Result.RunId))" -Console
+        Write-Log "[ClusterIP-Webhook] The first verification (run $(Format-ClusterIPWebhookAuthValue $previous.RunId)) was inconclusive and has exited; it was repeated once (run $(Format-ClusterIPWebhookAuthValue $Result.RunId))"
         if (Test-ClusterIPWebhookVerifyInconclusive -Result $Result) {
             throw "[ClusterIP-Webhook] The webhook verification was inconclusive twice; it is not repeated again. $abort`n$(Get-ClusterIPWebhookAuthResultDetail -Result $Result)"
         }

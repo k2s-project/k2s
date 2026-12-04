@@ -283,7 +283,7 @@ function Invoke-WebhookCertificateRenewal {
 # expires within 30 days, or always with -Force, using the existing client CA (a new CA is never created). The
 # certificate is verified afterwards; on failure the previous certificate is restored and verified by the script.
 function Invoke-WebhookClientCertificateRenewal {
-    Write-Log '[ClusterIP-Webhook] Renewing the kube-apiserver client certificate of the ClusterIP webhook if required...' -Console
+    Write-Log '[ClusterIP-Webhook] Renewing the kube-apiserver client certificate of the ClusterIP webhook if required...'
     try {
         $result = Invoke-ClusterIPWebhookAuthCommand -Command 'renew' -Force:$Force -Operation 'Certificate renewal'
         Assert-ClusterIPWebhookAuthResult -Result $result -Command 'renew' -Operation 'Certificate renewal'

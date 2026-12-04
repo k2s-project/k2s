@@ -385,8 +385,12 @@ Describe 'Deploy-ClusterIPWebhook fresh install' -Tag 'unit', 'ci', 'webhook-aut
                     'auth:verify',
                     'ssh:rm -rf /tmp/clusterip-webhook'
                 )
-                $script:logs[$script:logs.Count - 1] | Should -BeExactly '[ClusterIP-Webhook] ClusterIP webhook deployed successfully; kube-apiserver authenticates to it with a client certificate'
-                @($script:consoleLogs | Where-Object { $_ -like '*deployed successfully*' }).Count | Should -Be 1
+                $script:logs[$script:logs.Count - 1] | Should -BeExactly '[ClusterIP-Webhook] ClusterIP webhook deployed successfully'
+                $script:logs | Should -Contain '[ClusterIP-Webhook] kube-apiserver authenticates to the webhook with a client certificate'
+                @($script:consoleLogs) | Should -Be @(
+                    '[ClusterIP-Webhook] Deploying clusterip-webhook components',
+                    '[ClusterIP-Webhook] ClusterIP webhook deployed successfully'
+                )
                 Should -Invoke Invoke-ClusterIPWebhookAuth -Times 4 -Exactly
                 Should -Invoke Copy-ClusterIPWebhookAuthScript -Times 1 -Exactly
             }
@@ -750,8 +754,10 @@ Describe 'Deploy-ClusterIPWebhook fresh install' -Tag 'unit', 'ci', 'webhook-aut
                 $script:authResults['provision'] = New-TestAuthResult -Command 'provision' -Attempt 2 -PreviousAttempt $first -Warnings @('client certificate expires in 20 days')
 
                 Deploy-ClusterIPWebhook -IpAddress '172.19.1.100' -UserName 'remote'
-                $script:consoleLogs | Should -Contain '[ClusterIP-Webhook] clusterip-webhook-auth.sh provision reported: client certificate expires in 20 days'
-                $script:consoleLogs | Should -Contain '[ClusterIP-Webhook] clusterip-webhook-auth.sh provision succeeded only when repeated; the first attempt (run run-first) ended with Failed (CommandFailed), exit code 1'
+                $script:logs | Should -Contain '[ClusterIP-Webhook] clusterip-webhook-auth.sh provision reported: client certificate expires in 20 days'
+                $script:logs | Should -Contain '[ClusterIP-Webhook] clusterip-webhook-auth.sh provision succeeded only when repeated; the first attempt (run run-first) ended with Failed (CommandFailed), exit code 1'
+                $script:consoleLogs | Should -Not -Contain '[ClusterIP-Webhook] clusterip-webhook-auth.sh provision reported: client certificate expires in 20 days'
+                $script:consoleLogs | Should -Not -Contain '[ClusterIP-Webhook] clusterip-webhook-auth.sh provision succeeded only when repeated; the first attempt (run run-first) ended with Failed (CommandFailed), exit code 1'
                 Should -Invoke Invoke-ClusterIPWebhookAuth -Times 1 -Exactly -ParameterFilter { $Command -ceq 'provision' }
             }
         }
@@ -762,7 +768,8 @@ Describe 'Deploy-ClusterIPWebhook fresh install' -Tag 'unit', 'ci', 'webhook-aut
                 $script:authResults['verify'] = New-TestAuthResult -Command 'verify' -Attempt 2 -RunId 'run-second' -PreviousAttempt (New-TestInconclusiveVerifyResult)
 
                 Deploy-ClusterIPWebhook -IpAddress '172.19.1.100' -UserName 'remote'
-                $script:consoleLogs | Should -Contain '[ClusterIP-Webhook] The first verification (run run-verify-1) was inconclusive and has exited; it was repeated once (run run-second)'
+                $script:logs | Should -Contain '[ClusterIP-Webhook] The first verification (run run-verify-1) was inconclusive and has exited; it was repeated once (run run-second)'
+                $script:consoleLogs | Should -Not -Contain '[ClusterIP-Webhook] The first verification (run run-verify-1) was inconclusive and has exited; it was repeated once (run run-second)'
                 Should -Invoke Invoke-ClusterIPWebhookAuth -Times 1 -Exactly -ParameterFilter { $Command -ceq 'verify' }
                 $script:logs[$script:logs.Count - 1] | Should -BeLike '*deployed successfully*'
             }

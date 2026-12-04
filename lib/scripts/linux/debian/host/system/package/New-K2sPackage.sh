@@ -278,6 +278,7 @@ fi
 # Container images as OCI archives
 export_images() {
   local ref archive platform
+  local -a pull_opts
   k2s_require_command ctr
   [[ -n "$proxy" ]] && export HTTPS_PROXY="$proxy" HTTP_PROXY="$proxy"
   platform="linux/$(dpkg --print-architecture)"
@@ -285,7 +286,14 @@ export_images() {
     [[ -n "$ref" ]] || continue
     archive="$artifacts_dir/images/$(echo "$ref" | sed -e 's#/#_#g' -e 's#:#__#g').tar"
     k2s_log INFO "[Package] Exporting image $ref"
-    ctr -n k2s-package images pull --platform "$platform" "$ref"
+    pull_opts=(--platform "$platform")
+    # shsk2s.azurecr.io does not allow anonymous pulls (401); credentials are read from the environment, never from arguments or files
+    if [[ "$ref" == shsk2s.azurecr.io/* && -n "${K2S_PACKAGE_REGISTRY_USER:-}" && -n "${K2S_PACKAGE_REGISTRY_PASSWORD:-}" ]]; then
+      pull_opts+=(--user "$K2S_PACKAGE_REGISTRY_USER:$K2S_PACKAGE_REGISTRY_PASSWORD")
+    elif [[ "$ref" == shsk2s.azurecr.io/* ]]; then
+      k2s_log WARN "[Package] No registry credentials set; pulling $ref anonymously will fail with 401 unless the registry allows it. Set K2S_PACKAGE_REGISTRY_USER and K2S_PACKAGE_REGISTRY_PASSWORD."
+    fi
+    ctr -n k2s-package images pull "${pull_opts[@]}" "$ref" || { k2s_log ERROR "[Package] Could not pull image $ref"; return 1; }
     ctr -n k2s-package images export --platform "$platform" "$archive" "$ref"
     ctr -n k2s-package images rm "$ref" >/dev/null || k2s_log WARN "[Package] could not remove temporary image $ref"
   done

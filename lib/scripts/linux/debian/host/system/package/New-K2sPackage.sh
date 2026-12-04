@@ -305,7 +305,7 @@ fi
 images="$("$kubeadm_cmd" config images list --kubernetes-version "$k8s_version" | grep -E '^[^[:space:]]+/[^[:space:]]+:[^[:space:]]+$')" \
   || { k2s_log ERROR "[Package] could not determine Kubernetes images with $kubeadm_cmd"; exit 1; }
 # Flannel images are taken from the cluster manifest so the package always matches what the cluster runs
-flannel_manifest="$K2S_INSTALL_DIR/lib/modules/windows/node/k2s.node.module/linuxnode/distros/containernetwork/masternode/flannel.yml"
+flannel_manifest="$K2S_INSTALL_DIR/lib/modules/windows/node/k2s.node.module/linuxnode/distros/containernetwork/masternode/flannel.template.yml"
 flannel_images="$(grep -Eo 'docker\.io/flannel/[A-Za-z0-9_./-]+:[A-Za-z0-9_.-]+' "$flannel_manifest" | sort -u)"
 [[ -n "$flannel_images" ]] || { k2s_log ERROR "[Package] no flannel images found in $flannel_manifest"; exit 1; }
 images+=$'\n'"$flannel_images"

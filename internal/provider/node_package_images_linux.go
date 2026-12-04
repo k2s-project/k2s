@@ -17,13 +17,13 @@ import (
 // can be joined the same way as an amd64 one (the join imports images/ as OCI archives):
 //   - Kubernetes images as listed by `kubeadm config images list` for the resolved version
 //     (kubeadm comes from the downloaded kubeadm .deb, so the list matches the packages);
-//   - flannel images as referenced by the cluster manifest flannel.yml;
+//   - flannel images as referenced by the cluster manifest flannel.template.yml;
 //   - NVIDIA images from addons/gpu-node/addon.manifest.yaml when GPU support is included.
 //
 // Images are copied straight from the registries into OCI archives with skopeo, so the
 // build needs neither a container runtime nor local image storage.
 
-const flannelManifestRelPath = "lib/modules/windows/node/k2s.node.module/linuxnode/distros/containernetwork/masternode/flannel.yml"
+const flannelManifestRelPath = "lib/modules/windows/node/k2s.node.module/linuxnode/distros/containernetwork/masternode/flannel.template.yml"
 
 var (
 	flannelImagePattern = regexp.MustCompile(`docker\.io/flannel/[A-Za-z0-9_./-]+:[A-Za-z0-9_.-]+`)

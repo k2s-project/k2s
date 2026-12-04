@@ -58,11 +58,14 @@ esac
 [[ "$package_name" != */* ]] || { k2s_log ERROR "[Package] package name must not contain path separators"; exit 1; }
 
 # Required tools and the Debian package providing each of them
-declare -A tool_packages=([zip]=zip [ctr]=containerd [sha256sum]=coreutils [apt-get]=apt [dpkg-query]=dpkg [dpkg-deb]=dpkg)
-find_missing_tools() {
+declare -A tool_packages=([zip]=zip [ctr]=containerd [sha256sum]=coreutils [apt-get]=apt [dpkg-query]=dpkg [dpkg-deb]=dpkg [gpg]=gpg [curl]=curl)
+required_tools=(zip sha256sum apt-get dpkg-query dpkg-deb ctr)
+# The Kubernetes/CRI-O repository setup runs in download-only mode and needs gpg and curl installed on this host
+[[ "$offline" == true ]] && required_tools+=(gpg curl)
+find_missing_tools() {
   missing_cmds=()
   local cmd
-  for cmd in zip sha256sum apt-get dpkg-query dpkg-deb ctr; do
+  for cmd in "${required_tools[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing_cmds+=("$cmd")
   done
 }
@@ -91,7 +94,7 @@ if (( ${#missing_cmds[@]} > 0 )); then
   fi
   if (( ${#missing_cmds[@]} > 0 )); then
     k2s_log ERROR "[Package] Required command(s) still not available: ${missing_cmds[*]}"
-    k2s_log ERROR "[Package] Install them manually, e.g.: sudo apt-get install -y zip containerd"
+    k2s_log ERROR "[Package] Install them manually, e.g.: sudo apt-get install -y ${missing_pkgs[*]:-zip containerd gpg curl}"
     exit 1
   fi
 fi

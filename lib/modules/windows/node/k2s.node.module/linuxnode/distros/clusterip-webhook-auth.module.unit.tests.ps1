@@ -549,7 +549,7 @@ Describe 'clusterip-webhook-auth.module' -Tag 'unit', 'ci', 'webhook-auth' {
         It 'observes renew and verify longer than the rotation settlement of clusterip-webhook-auth.sh takes' {
             # A settlement ends by twice K2S_WA_VERIFY_TIMEOUT after the rotation window (plus pending kubectl requests);
             # renew --force settles the renewed and, after a rollback, the restored certificate.
-            $source = [System.IO.File]::ReadAllText("$PSScriptRoot\scripts\clusterip-webhook-auth.sh")
+            $source = [System.IO.File]::ReadAllText("$PSScriptRoot\scripts\clusterip-webhook-auth.sh") -replace "`r`n", "`n"
             $value = {
                 param($Pattern)
                 $match = [regex]::Match($source, "(?m)^$Pattern")

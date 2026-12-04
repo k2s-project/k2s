@@ -56,55 +56,52 @@ download_package() {
     sudo apt-get download "$package_name" || { log_info "ERROR: could not download $package_name"; return 1; }
 }
 
-# A Debian 13 host always has the packages of priority required/important (libc6, libssl3t64, util-linux, ...),
-# so they are not bundled as dependencies; only the packages listed in PACKAGES are always downloaded.
-is_base_package() {
-    local priority
-    priority=$(apt-cache show --no-all-versions "$1" 2>/dev/null | awk -F': ' '$1 == "Priority" { print $2; exit }')
-    [[ "$priority" == "required" || "$priority" == "important" ]]
+DEPENDS_OPTS=(--recurse --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances)
+
+# Prints the names of the packages in the (transitive) dependency closure of the given packages
+dependency_closure() {
+    apt-cache depends "${DEPENDS_OPTS[@]}" "$@" 2>/dev/null | awk '/^[^ <]/ && !/:/ { print $1 }' | sort -u
 }
 
-download_dependency() {
-    if is_base_package "$1"; then
-        return 0
-    fi
-    sudo apt-get download "$1" 2>/dev/null || log_info "WARNING: could not download dependency $1"
+# Base system of a minimal Debian 13 install: Essential packages and those of priority required/important,
+# including everything they depend on (libc6, libssl3t64, libsystemd0, util-linux libraries, ...).
+# These are never bundled as dependencies; only the packages listed in PACKAGES are always downloaded.
+declare -A BASE_PACKAGES=()
+load_base_packages() {
+    local name
+    local -a roots
+    mapfile -t roots < <(apt-cache dumpavail | awk -v RS= -F'\n' '{
+        pkg = ""; pri = ""; ess = ""
+        for (i = 1; i <= NF; i++) {
+            if ($i ~ /^Package: /) pkg = substr($i, 10)
+            else if ($i ~ /^Priority: /) pri = substr($i, 11)
+            else if ($i ~ /^Essential: yes/) ess = "yes"
+        }
+        if (pkg != "" && (ess == "yes" || pri == "required" || pri == "important")) print pkg
+    }' | sort -u)
+    (( ${#roots[@]} > 0 )) || { log_info "ERROR: could not determine the base system packages"; return 1; }
+    while IFS= read -r name; do
+        BASE_PACKAGES["$name"]=1
+    done < <(dependency_closure "${roots[@]}")
+    log_info "Base system packages that are not bundled: ${#BASE_PACKAGES[@]}"
 }
 
-# Downloads what apt would install for the given package archive(s) besides the archive itself
-download_missing_dependencies() {
-    local simulation dependencies
-    if ! simulation=$(sudo DEBIAN_FRONTEND=noninteractive apt-get --reinstall install -y \
-        --no-install-recommends --no-install-suggests --simulate "$@" 2>/dev/null); then
-        log_info "ERROR: dependency simulation failed"
-        return 1
-    fi
-    dependencies=$(printf '%s\n' "$simulation" | awk '$1 == "Inst" { print $2 }' | sort -u)
-    [[ -z "$dependencies" ]] && return 0
-    local dep
-    for dep in $dependencies; do
-        download_dependency "$dep"
-    done
-}
-
-# Direct dependencies are downloaded as well: they may already be installed on this machine and are then not reported
-# by the simulation, but can be missing on the target host.
-download_direct_dependencies() {
+# Downloads the dependencies of a package (transitively) that are not part of the base system
+download_dependencies() {
     local package_name="$1" dependency
-    for dependency in $(apt-cache depends --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances "$package_name" \
-        | awk '/^ +Depends:/ { print $2 }' | grep -v '^<' | sort -u); do
+    for dependency in $(dependency_closure "$package_name"); do
+        [[ "$dependency" == "$package_name" || -n "${BASE_PACKAGES[$dependency]:-}" ]] && continue
         apt-cache policy "$dependency" 2>/dev/null | grep -q 'Candidate: [^(]' || continue
-        download_dependency "$dependency"
+        sudo apt-get download "$dependency" 2>/dev/null || log_info "WARNING: could not download dependency $dependency"
     done
 }
+
+load_base_packages || exit 1
 
 for package in "${PACKAGES[@]}"; do
     download_package "$package" || exit 1
-    download_direct_dependencies "$package"
+    download_dependencies "$package"
 done
-
-mapfile -t debs < <(ls "$PWD"/*.deb)
-download_missing_dependencies "${debs[@]}" || exit 1
 
 if ! ls "$PREREQ_DEB_PACKAGES_PATH"/jq_*.deb "$PREREQ_DEB_PACKAGES_PATH"/unzip_*.deb >/dev/null 2>&1; then
     log_info "ERROR: required packages were not downloaded"

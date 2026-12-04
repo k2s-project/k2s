@@ -36,9 +36,9 @@ func init() {
 	SystemBackupCmd.Flags().Bool(skipPVsFlag, false, "Skip backing up persistent volumes")
 }
 
-func runSystemBackup(cmd *cobra.Command, args []string) (err error) {
+func runSystemBackup(cmd *cobra.Command, args []string) error {
 	cmdSession := common.StartCmdSession(cmd.CommandPath())
-	defer func() { cmdSession.Finish(err != nil) }()
+	defer cmdSession.Finish()
 
 	pterm.Println("📦 Creating K2s system backup ...")
 

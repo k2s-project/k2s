@@ -4,6 +4,8 @@
 package restore
 
 import (
+	"strconv"
+
 	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
 
@@ -30,38 +32,29 @@ func init() {
 	SystemRestoreCmd.Flags().String(common.AdditionalHooksDirFlagName, "", common.AdditionalHooksDirFlagUsage)
 }
 
-func runSystemRestore(cmd *cobra.Command, args []string) (err error) {
+func runSystemRestore(cmd *cobra.Command, args []string) error {
 	cmdSession := common.StartCmdSession(cmd.CommandPath())
-	defer func() { cmdSession.Finish(err != nil) }()
-
 	pterm.Println("📦 Restoring K2s system backup ...")
 
-	out, err := cmd.Flags().GetBool(common.OutputFlagName)
-	if err != nil {
-		return err
-	}
+	out, _ := strconv.ParseBool(cmd.Flags().Lookup(common.OutputFlagName).Value.String())
 
-	backupFile, err := cmd.Flags().GetString(restoreFileFlag)
-	if err != nil {
-		return err
-	}
+	backupFile := cmd.Flags().Lookup(restoreFileFlag).Value.String()
 
-	errorOnFailure, err := cmd.Flags().GetBool(errorOnFailureFlag)
-	if err != nil {
-		return err
-	}
+	errorOnFailure, _ := strconv.ParseBool(cmd.Flags().Lookup(errorOnFailureFlag).Value.String())
 
-	additionalHooksDir, err := cmd.Flags().GetString(common.AdditionalHooksDirFlagName)
-	if err != nil {
-		return err
-	}
+	additionalHooksDir := cmd.Flags().Lookup(common.AdditionalHooksDirFlagName).Value.String()
 
 	context := cmd.Context().Value(common.ContextKeyCmdContext).(*common.CmdContext)
 
-	return context.Providers().System.Restore(provider.SystemRestoreConfig{
+	if err := context.Providers().System.Restore(provider.SystemRestoreConfig{
 		BackupFile:         backupFile,
 		AdditionalHooksDir: additionalHooksDir,
 		ErrorOnFailure:     errorOnFailure,
 		ShowOutput:         out,
-	})
+	}); err != nil {
+		return err
+	}
+
+	cmdSession.Finish()
+	return nil
 }

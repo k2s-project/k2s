@@ -76,10 +76,8 @@ var orderedNamespacedResourceTypes = []string{
 	"ingresses",
 }
 
-// restoreKubeconfig is the kubeconfig of the local K2s cluster that every restore kubectl command is bound to.
 var restoreKubeconfig string
 
-// trustedVolumeRoots are the host directories below which persistent volume data may be restored.
 var trustedVolumeRoots = []string{"/mnt", "/srv", "/var/lib/k2s/volumes", "/registry"}
 
 var protectedVolumeRoots = []string{
@@ -159,7 +157,6 @@ func isK2sInstalled(installDir string) bool {
 	return false
 }
 
-// canonicalizePath resolves symlinks of the nearest existing ancestor and appends the missing suffix.
 func canonicalizePath(p string) (string, error) {
 	existing := filepath.Clean(p)
 	var suffix []string
@@ -345,7 +342,6 @@ func resolveVolumeKind(meta pvRestoreMetadata, stagingDir, targetPath string) (s
 	return "", fmt.Errorf("legacy PV definition for %q was not found", meta.PVName)
 }
 
-// resolveInDir joins a name from untrusted input to dir and verifies the result stays beneath dir.
 func resolveInDir(dir, name string) (string, bool) {
 	name = strings.ReplaceAll(name, "\\", "/")
 	if name == "" || path.IsAbs(name) {
@@ -393,7 +389,6 @@ func runRestoreKubectl(timeout time.Duration, args ...string) (string, error) {
 	return restoreKubectlRunner(timeout, args...)
 }
 
-// selectLocalKubeconfig binds the restore to the kubeconfig of the local K2s cluster and verifies that it is reachable.
 func selectLocalKubeconfig() error {
 	if _, err := os.Stat(linuxAdminKubeconfig); err != nil {
 		return fmt.Errorf("kubeconfig of the local K2s cluster '%s' not found: %w", linuxAdminKubeconfig, err)
@@ -614,7 +609,6 @@ func restoreContainerImages(stagingDir string, importImage func(tarPath string, 
 	var errorsList []string
 	tarSet := make(map[string]bool)
 
-	// Check for manifest.json
 	manifestPath := filepath.Join(imagesDir, "manifest.json")
 	if mData, err := readJSONFile(manifestPath); err == nil {
 		var imgManifest imageRestoreManifest
@@ -636,7 +630,6 @@ func restoreContainerImages(stagingDir string, importImage func(tarPath string, 
 		errorsList = append(errorsList, fmt.Sprintf("failed to read image manifest 'images/manifest.json': %v", err))
 	}
 
-	// Scan images directory recursively for .tar files
 	_ = filepath.WalkDir(imagesDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			errorsList = append(errorsList, fmt.Sprintf("failed to scan images directory: %v", err))
@@ -713,7 +706,6 @@ func executeRestoreHooks(installDir, stagingDir, additionalHooksDir string) []st
 		return name == "Restore.sh" || strings.HasSuffix(name, ".Restore.sh")
 	}
 
-	// Scan addon directory in installDir
 	addonsRoot := filepath.Join(installDir, "addons")
 	if _, err := os.Stat(addonsRoot); err == nil {
 		_ = filepath.WalkDir(addonsRoot, func(p string, d fs.DirEntry, err error) error {
@@ -742,7 +734,6 @@ func executeRestoreHooks(installDir, stagingDir, additionalHooksDir string) []st
 		})
 	}
 
-	// Scan additional hooks directory
 	if additionalHooksDir != "" {
 		walkErr := filepath.WalkDir(additionalHooksDir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -772,7 +763,7 @@ func runRestoreHook(scriptPath, hooksDir string) error {
 
 	cmd := exec.CommandContext(ctx, "bash", scriptPath, "--backup-dir", hooksDir)
 	cmd.Env = withKubeconfigEnv(os.Environ(), restoreKubeconfig)
-	kos.ConfigureProcessGroup(cmd, 5*time.Second)
+	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		slog.Warn("[System Restore] Hook execution failed", "path", scriptPath, "error", err, "output", string(out))
@@ -1110,8 +1101,6 @@ func rollbackCommittedVolume(sv *stagedVolume) error {
 	return nil
 }
 
-// installVolumeData extracts the archive into a clean sibling location and then swaps it with the current volume
-// data. The previous data is kept until the swap succeeded and is moved back if it fails.
 func installVolumeData(tarGzPath, targetPath, volumeKind string, meta pvRestoreMetadata) error {
 	sv, err := stageVolumeData(tarGzPath, targetPath, volumeKind, meta)
 	if err != nil {
@@ -1173,7 +1162,6 @@ type quiescedWorkload struct {
 	wasSuspended bool
 }
 
-// consumerQuiesce remembers what was stopped so that it can be resumed after the volume data was replaced.
 type consumerQuiesce struct {
 	namespace string
 	workloads []quiescedWorkload
@@ -1218,7 +1206,6 @@ func listPVCConsumerPods(namespace, claimName string) ([]consumerPod, error) {
 	return pods, nil
 }
 
-// resolveTopLevelWorkload maps the controller of a pod to the workload that has to be scaled down or suspended.
 func resolveTopLevelWorkload(namespace string, owner k8sOwnerReference) (kind, name string, err error) {
 	switch owner.Kind {
 	case "Deployment", "StatefulSet", "Job":
@@ -1336,7 +1323,6 @@ func quiescePVCConsumers(namespace, claimName string) (*consumerQuiesce, error) 
 	}
 }
 
-// scaleUp restarts stopped workloads without waiting for rollout readiness.
 func (q *consumerQuiesce) scaleUp() []string {
 	if q == nil {
 		return nil
@@ -1362,7 +1348,6 @@ func (q *consumerQuiesce) scaleUp() []string {
 	return errorsList
 }
 
-// waitReady verifies that resumed Deployments and StatefulSets have rolled out cleanly.
 func (q *consumerQuiesce) waitReady() []string {
 	if q == nil {
 		return nil
@@ -1381,7 +1366,6 @@ func (q *consumerQuiesce) waitReady() []string {
 	return errorsList
 }
 
-// resume restarts what was stopped and waits for readiness; failures are returned instead of being swallowed.
 func (q *consumerQuiesce) resume() []string {
 	if q == nil {
 		return nil
@@ -1409,7 +1393,6 @@ func restoreClusterResources(stagingDir string) []string {
 	}
 	var errorsList []string
 
-	// 1. Apply ordered types
 	for _, resType := range orderedClusterResourceTypes {
 		file := filepath.Join(notNamespacedDir, resType+".yaml")
 		if fileExists(file) {
@@ -1425,7 +1408,6 @@ func restoreClusterResources(stagingDir string) []string {
 		}
 	}
 
-	// 2. Apply remaining unordered YAML files
 	entries, err := os.ReadDir(notNamespacedDir)
 	if err == nil {
 		for _, entry := range entries {
@@ -1611,7 +1593,6 @@ func restoreDeferredClusterResources(stagingDir string) []string {
 	return errorsList
 }
 
-// waitForCRDsEstablished waits until the API server serves the applied CRDs, so that custom resources can be applied.
 func waitForCRDsEstablished(crdFile string) error {
 	slog.Info("[System Restore] Waiting for restored CustomResourceDefinitions to be established")
 	if _, err := runRestoreKubectl(crdEstablishedTimeout+30*time.Second, "wait", "--for=condition=Established",
@@ -1728,7 +1709,6 @@ func restoreNamespacedResources(stagingDir string) []string {
 
 		applied := make(map[string]bool)
 
-		// 1. Apply ordered types within namespace
 		for _, resType := range orderedNamespacedResourceTypes {
 			file := filepath.Join(nsDir, resType+".yaml")
 			if fileExists(file) {
@@ -1755,7 +1735,6 @@ func restoreNamespacedResources(stagingDir string) []string {
 			}
 		}
 
-		// 2. Apply remaining unordered YAML files
 		nsEntries, err := os.ReadDir(nsDir)
 		if err == nil {
 			for _, nsEntry := range nsEntries {

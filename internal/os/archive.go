@@ -15,7 +15,6 @@ import (
 	"strings"
 )
 
-// ExtractZip extracts all files from a ZIP archive to destDir, protecting against Zip-Slip attacks.
 func ExtractZip(srcZip, destDir string) error {
 	cleanDestDir := filepath.Clean(destDir)
 
@@ -109,9 +108,8 @@ func extractZipFile(f *zip.File, destPath string) error {
 	return nil
 }
 
-// ExtractTarGz extracts all files from a tar.gz archive to destDir, protecting against Tar-Slip attacks.
-// Archived permissions are restored exactly (including mode 000 and setuid/setgid/sticky bits). Archived numeric
-// ownership (UID/GID) is restored when running as root on a platform that supports it.
+// ExtractTarGz restores archived modes exactly (including setuid/setgid/sticky) and, when running as root,
+// the archived UID/GID.
 func ExtractTarGz(srcTarGz, destDir string) error {
 	cleanDestDir := filepath.Clean(destDir)
 
@@ -224,7 +222,6 @@ func ExtractTarGz(srcTarGz, destDir string) error {
 				}
 			}
 		default:
-			// Skip unsupported header types safely
 		}
 	}
 
@@ -242,7 +239,6 @@ type tarDirEntry struct {
 	hdr  *tar.Header
 }
 
-// tarFileMode converts the raw mode bits of a tar header to a FileMode including setuid, setgid and sticky bits.
 func tarFileMode(raw int64) bos.FileMode {
 	mode := bos.FileMode(raw & 0777)
 	if raw&04000 != 0 {
@@ -276,7 +272,6 @@ func applyTarDirMetadata(dir tarDirEntry, restoreOwner bool) error {
 	return nil
 }
 
-// ensureNoSymlinkEscape verifies that the existing part of dir, after resolving symlinks, stays within root.
 func ensureNoSymlinkEscape(root, dir string) error {
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {

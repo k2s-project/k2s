@@ -23,7 +23,6 @@ import (
 	"syscall"
 	"time"
 
-	kos "github.com/k2s-project/k2s/internal/os"
 	"github.com/k2s-project/k2s/internal/version"
 	"gopkg.in/yaml.v3"
 )
@@ -35,7 +34,6 @@ const (
 	clusterReachableTimeout   = 10 * time.Second
 )
 
-// backupKubeconfig is the kubeconfig of the local K2s cluster that every backup kubectl command and hook is bound to.
 var backupKubeconfig string
 
 type rawBackupExclusionsJSON struct {
@@ -988,7 +986,7 @@ func runBackupHook(scriptPath, hooksDir string) {
 
 	cmd := exec.CommandContext(ctx, "bash", scriptPath, "--backup-dir", hooksDir)
 	cmd.Env = withKubeconfigEnv(os.Environ(), backupKubeconfig)
-	kos.ConfigureProcessGroup(cmd, 5*time.Second)
+	cmd.WaitDelay = 5 * time.Second
 	if out, err := cmd.CombinedOutput(); err != nil {
 		slog.Warn("[System Backup] Hook execution failed", "path", scriptPath, "error", err, "output", string(out))
 	} else {

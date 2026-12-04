@@ -10,7 +10,7 @@
         "type": "application",
         "group": "aquasecurity",
         "name": "trivy",
-        "version": "0.76.2"
+        "version": "0.77.0"
       }
     ],
     "authors": [
@@ -465,9 +465,9 @@
       "type": "application"
     },
     {
-      "group": "https://github.com/containerd/containerd/releases/download/v2.4.2/containerd-2.4.2-windows-amd64.tar.gz",
+      "group": "https://github.com/containerd/containerd/releases/download/v2.4.3/containerd-2.4.3-windows-amd64.tar.gz",
       "name": "containerd-shim-runhcs-v1",
-      "version": "v2.4.2",
+      "version": "v2.4.3",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -484,13 +484,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/containerd/containerd@v2.4.2",
+      "purl": "pkg:github/containerd/containerd@v2.4.3",
       "type": "application"
     },
     {
-      "group": "https://github.com/containerd/containerd/releases/download/v2.4.2/containerd-2.4.2-windows-amd64.tar.gz",
+      "group": "https://github.com/containerd/containerd/releases/download/v2.4.3/containerd-2.4.3-windows-amd64.tar.gz",
       "name": "containerd-stress",
-      "version": "v2.4.2",
+      "version": "v2.4.3",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -507,13 +507,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/containerd/containerd@v2.4.2",
+      "purl": "pkg:github/containerd/containerd@v2.4.3",
       "type": "application"
     },
     {
-      "group": "https://github.com/containerd/containerd/releases/download/v2.4.2/containerd-2.4.2-windows-amd64.tar.gz",
+      "group": "https://github.com/containerd/containerd/releases/download/v2.4.3/containerd-2.4.3-windows-amd64.tar.gz",
       "name": "containerd",
-      "version": "v2.4.2",
+      "version": "v2.4.3",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -530,13 +530,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/containerd/containerd@v2.4.2",
+      "purl": "pkg:github/containerd/containerd@v2.4.3",
       "type": "application"
     },
     {
-      "group": "https://github.com/containerd/containerd/releases/download/v2.4.2/containerd-2.4.2-windows-amd64.tar.gz",
+      "group": "https://github.com/containerd/containerd/releases/download/v2.4.3/containerd-2.4.3-windows-amd64.tar.gz",
       "name": "ctr",
-      "version": "v2.4.2",
+      "version": "v2.4.3",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -553,7 +553,7 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/containerd/containerd@v2.4.2",
+      "purl": "pkg:github/containerd/containerd@v2.4.3",
       "type": "application"
     },
     {

@@ -754,6 +754,7 @@ k2s_windows_worker_provision() {
 }
 
 k2s_windows_worker_start() {
+  k2s_windows_worker_compact_recover_domain || return $?
   virsh net-start "$K2S_WINDOWS_WORKER_NETWORK" 2>/dev/null || true
   virsh start "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null || true
   k2s_windows_worker_wait_for_ssh || return $?
@@ -778,6 +779,189 @@ k2s_windows_worker_stop() {
     sleep 2
   done
 }
+
+k2s_windows_worker_domain_state() { LC_ALL=C virsh domstate "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null; }
+
+k2s_windows_worker_compact_domain_file() { printf '%s/windows-worker-domain.compact.xml' "$K2S_CONFIG_DIR"; }
+k2s_windows_worker_compact_autostart_file() { printf '%s/windows-worker-domain.compact.autostart' "$K2S_CONFIG_DIR"; }
+
+k2s_windows_worker_compact_recover_domain() {
+  local domain_file autostart_file autostart
+  domain_file=$(k2s_windows_worker_compact_domain_file)
+  autostart_file=$(k2s_windows_worker_compact_autostart_file)
+  [[ -f "$domain_file" ]] || return 0
+
+  if ! virsh domstate "$K2S_WINDOWS_WORKER_NAME" >/dev/null 2>&1; then
+    virsh define "$domain_file" || {
+      k2s_log ERROR 'Cannot recover the Windows worker domain definition from an interrupted compaction.'
+      return 1
+    }
+  fi
+  autostart=$(cat "$autostart_file" 2>/dev/null || printf 'disable')
+  case "$autostart" in
+    enable) virsh autostart "$K2S_WINDOWS_WORKER_NAME" || return 1 ;;
+    disable) virsh autostart "$K2S_WINDOWS_WORKER_NAME" --disable || return 1 ;;
+    *)
+      k2s_log ERROR 'The saved Windows worker autostart setting is invalid; refusing to discard recovery data.'
+      return 1
+      ;;
+  esac
+  rm -f -- "$domain_file" "$autostart_file" || {
+    k2s_log ERROR 'Cannot remove the recovered Windows worker domain metadata.'
+    return 1
+  }
+}
+
+k2s_windows_worker_disk() {
+  local state disk
+  state=$(k2s_windows_worker_state_file)
+  [[ -f "$state" ]] || { k2s_log ERROR "No managed Windows worker is installed ($state not found)."; return 2; }
+  disk=$(jq -er '.disk' "$state") || { k2s_log ERROR "Cannot read the Windows worker disk from $state."; return 1; }
+  printf '%s\n' "$disk"
+}
+
+# The domain uses discard='unmap', so blocks that Windows trims are released in
+# the QCOW2 overlay before k2s_windows_worker_compact_disk rewrites it.
+k2s_windows_worker_trim() {
+  k2s_windows_worker_ssh 'powershell.exe -NoProfile -Command "Optimize-Volume -DriveLetter C -ReTrim"'
+}
+
+k2s_windows_worker_disk_usage() { du -B1 -- "$1" | cut -f1; }
+
+k2s_windows_worker_format_gb() { awk -v bytes="$1" 'BEGIN { printf "%.2f", bytes / 1073741824 }'; }
+
+# Runs before the cluster is stopped. -U reads the image even while the running
+# worker holds its lock.
+k2s_windows_worker_compact_preflight() {
+  local disk="$1" info snapshots usage available
+  [[ -f "$disk" ]] || { k2s_log ERROR "Windows worker disk not found: $disk"; return 1; }
+  info=$(qemu-img info -U --output=json "$disk") || { k2s_log ERROR "Cannot inspect the Windows worker disk: $disk"; return 1; }
+  snapshots=$(virsh snapshot-list --name "$K2S_WINDOWS_WORKER_NAME") || { k2s_log ERROR "Cannot list the snapshots of $K2S_WINDOWS_WORKER_NAME."; return 1; }
+  if [[ -n "${snapshots//[[:space:]]/}" ]] || [[ $(jq '.snapshots // [] | length' <<< "$info") != 0 ]]; then
+    k2s_log ERROR "The Windows worker has snapshots that the compaction would discard. Remove them first: virsh snapshot-list $K2S_WINDOWS_WORKER_NAME"
+    return 1
+  fi
+  # A copy left behind by an interrupted run must not count against the free space.
+  rm -f -- "$disk.compact" || { k2s_log ERROR "Cannot remove the stale copy $disk.compact."; return 1; }
+  usage=$(k2s_windows_worker_disk_usage "$disk") || return 1
+  available=$(df --output=avail -B1 -- "$(dirname "$disk")" | tail -n 1) || return 1
+  k2s_log INFO "Disk usage: $(k2s_windows_worker_format_gb "$usage") GB (free on host: $(k2s_windows_worker_format_gb "$available") GB)"
+  if (( available < usage )); then
+    k2s_log ERROR "Insufficient host disk space. Need at least $(k2s_windows_worker_format_gb "$usage") GB free next to $disk."
+    return 1
+  fi
+}
+
+k2s_windows_worker_compact_block_domain() {
+  local active_domains domain_file autostart_file domain_temp autostart_temp autostart_info
+  domain_file=$(k2s_windows_worker_compact_domain_file)
+  autostart_file=$(k2s_windows_worker_compact_autostart_file)
+  domain_temp=$(mktemp "$K2S_CONFIG_DIR/.windows-worker-domain.XXXXXX") || return 1
+  autostart_temp=$(mktemp "$K2S_CONFIG_DIR/.windows-worker-autostart.XXXXXX") || {
+    rm -f -- "$domain_temp"
+    return 1
+  }
+  autostart_info=$(LC_ALL=C virsh dominfo "$K2S_WINDOWS_WORKER_NAME") || {
+    rm -f -- "$domain_temp" "$autostart_temp"
+    k2s_log ERROR 'Cannot read the Windows worker autostart setting.'
+    return 1
+  }
+  autostart_info=$(sed -n 's/^Autostart:[[:space:]]*//p' <<< "$autostart_info")
+  [[ "$autostart_info" == enable || "$autostart_info" == disable ]] || {
+    rm -f -- "$domain_temp" "$autostart_temp"
+    k2s_log ERROR 'Cannot determine the Windows worker autostart setting.'
+    return 1
+  }
+  printf '%s\n' "$autostart_info" > "$autostart_temp" &&
+    chmod 600 "$autostart_temp" &&
+    mv -f -- "$autostart_temp" "$autostart_file" || {
+      rm -f -- "$domain_temp" "$autostart_temp"
+      return 1
+    }
+  virsh dumpxml --inactive "$K2S_WINDOWS_WORKER_NAME" > "$domain_temp" || {
+    rm -f -- "$domain_temp"
+    k2s_log ERROR "Cannot save the Windows worker domain definition."
+    return 1
+  }
+  chmod 600 "$domain_temp" && mv -f -- "$domain_temp" "$domain_file" || {
+    rm -f -- "$domain_temp"
+    return 1
+  }
+  K2S_COMPACT_DOMAIN_XML="$domain_file"
+  K2S_COMPACT_DOMAIN_UNDEFINED=true
+  virsh undefine "$K2S_WINDOWS_WORKER_NAME" --keep-nvram || {
+    k2s_log ERROR "Cannot prevent the Windows worker from starting during disk replacement."
+    return 1
+  }
+  active_domains=$(virsh list --name) || {
+    k2s_log ERROR 'Cannot verify that the Windows worker is stopped before compaction.'
+    return 1
+  }
+  if grep -Fxq "$K2S_WINDOWS_WORKER_NAME" <<< "$active_domains"; then
+    k2s_log ERROR 'The Windows worker started during compaction setup; refusing to replace its disk.'
+    return 1
+  fi
+}
+
+k2s_windows_worker_compact_restore_domain() {
+  [[ -n "$K2S_COMPACT_DOMAIN_XML" ]] || return 0
+  k2s_windows_worker_compact_recover_domain || return 1
+  K2S_COMPACT_DOMAIN_XML=
+  K2S_COMPACT_DOMAIN_UNDEFINED=false
+}
+
+# Rewrites the stopped worker's QCOW2 overlay without unused clusters. The
+# overlay keeps its backing base image: with -B, qemu-img only copies the data
+# that the overlay holds on top of it.
+k2s_windows_worker_compact_disk() {
+  local disk="$1" info backing backing_format size_before size_after usage_before usage_after saved temporary_disk
+  local -a backing_args=()
+  info=$(qemu-img info --output=json "$disk") || { k2s_log ERROR "Cannot open $disk; make sure no other process uses it."; return 1; }
+  backing=$(jq -r '.["full-backing-filename"] // empty' <<< "$info")
+  if [[ -n "$backing" ]]; then
+    backing_format=$(jq -r '.["backing-filename-format"] // "qcow2"' <<< "$info")
+    backing_args=(-B "$backing" -F "$backing_format")
+  fi
+  size_before=$(stat -c %s -- "$disk") || return 1
+  usage_before=$(k2s_windows_worker_disk_usage "$disk") || return 1
+  temporary_disk="$disk.compact"
+  K2S_COMPACT_TEMPORARY_DISK="$temporary_disk"
+  rm -f -- "$temporary_disk" || return 1
+  k2s_windows_worker_compact_block_domain || return 1
+  k2s_log INFO 'Rewriting the Windows worker disk without unused clusters (this may take several minutes).'
+  # The umask keeps the copy private while it is written; the mode of the original is restored afterwards.
+  (umask 077; exec qemu-img convert -f qcow2 -O qcow2 -o compat=1.1 "${backing_args[@]}" "$disk" "$temporary_disk") &
+  K2S_COMPACT_CONVERT_PID=$!
+  if ! wait "$K2S_COMPACT_CONVERT_PID"; then
+    K2S_COMPACT_CONVERT_PID=
+    k2s_log ERROR "Compacting $disk failed; the original disk is unchanged."
+    return 1
+  fi
+  K2S_COMPACT_CONVERT_PID=
+  if ! qemu-img check -q "$temporary_disk" || ! sync -- "$temporary_disk"; then
+    k2s_log ERROR "Compacting $disk failed; the original disk is unchanged."
+    return 1
+  fi
+  if ! chown --reference="$disk" "$temporary_disk" || ! chmod --reference="$disk" "$temporary_disk" || ! mv -f "$temporary_disk" "$disk"; then
+    k2s_log ERROR "Replacing $disk with the compacted copy failed; the original disk is unchanged."
+    return 1
+  fi
+  K2S_COMPACT_TEMPORARY_DISK=
+  size_after=$(stat -c %s -- "$disk") || return 1
+  usage_after=$(k2s_windows_worker_disk_usage "$disk") || return 1
+  saved=$(( usage_before > usage_after ? usage_before - usage_after : 0 ))
+  k2s_log INFO "File size:  before $(k2s_windows_worker_format_gb "$size_before") GB, after $(k2s_windows_worker_format_gb "$size_after") GB"
+  k2s_log INFO "Disk usage: before $(k2s_windows_worker_format_gb "$usage_before") GB, after $(k2s_windows_worker_format_gb "$usage_after") GB, saved $(k2s_windows_worker_format_gb "$saved") GB"
+  if ! k2s_show_logs; then
+    printf 'File size:  before %s GB, after %s GB\nDisk usage: before %s GB, after %s GB, saved %s GB\n' \
+      "$(k2s_windows_worker_format_gb "$size_before")" \
+      "$(k2s_windows_worker_format_gb "$size_after")" \
+      "$(k2s_windows_worker_format_gb "$usage_before")" \
+      "$(k2s_windows_worker_format_gb "$usage_after")" \
+      "$(k2s_windows_worker_format_gb "$saved")" >&"$K2S_LOG_STDOUT_FD"
+  fi
+}
+
 k2s_windows_worker_remove() {
   local vm_dir
   vm_dir=$(k2s_windows_worker_vm_dir)
@@ -785,6 +969,7 @@ k2s_windows_worker_remove() {
   virsh destroy "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null || true
   virsh undefine "$K2S_WINDOWS_WORKER_NAME" --remove-all-storage --nvram 2>/dev/null || true
   rm -f "$vm_dir/$K2S_WINDOWS_WORKER_NAME.qcow2" "/var/lib/libvirt/qemu/nvram/${K2S_WINDOWS_WORKER_NAME}_VARS.fd"
+  rm -f -- "$(k2s_windows_worker_compact_domain_file)" "$(k2s_windows_worker_compact_autostart_file)"
   virsh net-destroy "$K2S_WINDOWS_WORKER_NETWORK" 2>/dev/null || true
   virsh net-undefine "$K2S_WINDOWS_WORKER_NETWORK" 2>/dev/null || true
   rm -f "$(k2s_windows_worker_state_file)"

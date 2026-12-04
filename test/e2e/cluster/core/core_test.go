@@ -64,7 +64,10 @@ var _ = BeforeSuite(func(ctx context.Context) {
 	k2s = dsl.NewK2s(suite)
 	kubeSwitchConfig, err := core_config.ReadKubeSwitchConfig(suite.RootDir())
 	Expect(err).NotTo(HaveOccurred())
-	proxy = "http://" + kubeSwitchConfig.Address + ":8181"
+	proxy = suite.Proxy()
+	if proxy == "" {
+		proxy = "http://" + kubeSwitchConfig.Address + ":8181"
+	}
 
 	if suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
 		GinkgoWriter.Println("Found Linux-only setup, skipping Windows-based workloads")

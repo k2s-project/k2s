@@ -391,16 +391,6 @@ func runLinuxSystemRestoreWithProviderConfig(installDir string, providerCfg Prov
 		return fmt.Errorf("Kubernetes cluster is not running or reachable: %w", err)
 	}
 
-	previousKubeconfig, hadKubeconfig := os.LookupEnv("KUBECONFIG")
-	_ = os.Setenv("KUBECONFIG", kc.kubeconfig)
-	defer func() {
-		if hadKubeconfig {
-			_ = os.Setenv("KUBECONFIG", previousKubeconfig)
-		} else {
-			_ = os.Unsetenv("KUBECONFIG")
-		}
-	}()
-
 	// Step 2: Create staging directory & Extract backup
 	stagingDir, err := os.MkdirTemp("", "k2s-restore-")
 	if err != nil {

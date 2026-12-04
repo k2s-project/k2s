@@ -13,7 +13,7 @@
 set -euo pipefail
 
 # containerd and nerdctl have to match the versions of the Windows node (containerd.module.psm1).
-CONTAINERD_VERSION='2.4.2'
+CONTAINERD_VERSION='2.4.3'
 NERDCTL_VERSION='2.4.2'
 RUNC_VERSION='1.5.3'
 BUILDKIT_VERSION='0.35.1'
@@ -44,8 +44,8 @@ artifact_urls() {
 # SHA-256 of the release artifacts. A version change needs the checksums of the new artifacts.
 pinned_checksum() {
     case "$1" in
-        containerd-2.4.2-linux-amd64.tar.gz) printf '35880c1dd4627e8ce56526bfabb39c144e83458ffdb197ce6f05d17d94d7d91e\n' ;;
-        containerd-2.4.2-linux-arm64.tar.gz) printf 'fdfab81a86192ddb8165d72f116ec985485c9e12505e323c4f4579c48020f276\n' ;;
+        containerd-2.4.3-linux-amd64.tar.gz) printf '6dd3ba14eaf09019fc38e75a37943f1465d042044587919e3423214775c46f3c\n' ;;
+        containerd-2.4.3-linux-arm64.tar.gz) printf '31c76b73c798aab4917ffd8664df0b97e9f378ad217b1edde81cc3bff1bcf19b\n' ;;
         runc.amd64) printf '50dcc0b257d724fe07f3852c2dda52340223f038227c7572644eec870741223e\n' ;;
         runc.arm64) printf '07b52aee923cc432c38fe4fb6809a08fc6471994efed650af3635350588a20be\n' ;;
         nerdctl-2.4.2-linux-amd64.tar.gz) printf '41a66995888043c0ba05f8061574eaba1b9e06b9b21c2a238215179df2728d3f\n' ;;

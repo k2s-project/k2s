@@ -275,6 +275,13 @@ if [[ -n "$k8s_bins" ]]; then
   fi
 fi
 
+# Credentials (user:password) for shsk2s.azurecr.io: environment overrides the base64 token in bin/registry.dat that K2s uses for the same registry
+registry_credentials=""
+if [[ -n "${K2S_PACKAGE_REGISTRY_USER:-}" && -n "${K2S_PACKAGE_REGISTRY_PASSWORD:-}" ]]; then
+  registry_credentials="$K2S_PACKAGE_REGISTRY_USER:$K2S_PACKAGE_REGISTRY_PASSWORD"
+elif [[ -f "$K2S_INSTALL_DIR/bin/registry.dat" ]]; then
+  registry_credentials="$(sed '1s/^\xEF\xBB\xBF//' "$K2S_INSTALL_DIR/bin/registry.dat" | tr -d '\r\n[:space:]' | base64 -d 2>/dev/null || true)"
+fi
 # Container images as OCI archives
 export_images() {
   local ref archive platform
@@ -287,11 +294,13 @@ export_images() {
     archive="$artifacts_dir/images/$(echo "$ref" | sed -e 's#/#_#g' -e 's#:#__#g').tar"
     k2s_log INFO "[Package] Exporting image $ref"
     pull_opts=(--platform "$platform")
-    # shsk2s.azurecr.io does not allow anonymous pulls (401); credentials are read from the environment, never from arguments or files
-    if [[ "$ref" == shsk2s.azurecr.io/* && -n "${K2S_PACKAGE_REGISTRY_USER:-}" && -n "${K2S_PACKAGE_REGISTRY_PASSWORD:-}" ]]; then
-      pull_opts+=(--user "$K2S_PACKAGE_REGISTRY_USER:$K2S_PACKAGE_REGISTRY_PASSWORD")
-    elif [[ "$ref" == shsk2s.azurecr.io/* ]]; then
-      k2s_log WARN "[Package] No registry credentials set; pulling $ref anonymously will fail with 401 unless the registry allows it. Set K2S_PACKAGE_REGISTRY_USER and K2S_PACKAGE_REGISTRY_PASSWORD."
+    # shsk2s.azurecr.io does not allow anonymous pulls (401); use the registry token K2s ships for it
+    if [[ "$ref" == shsk2s.azurecr.io/* ]]; then
+      if [[ -n "$registry_credentials" ]]; then
+        pull_opts+=(--user "$registry_credentials")
+      else
+        k2s_log WARN "[Package] No registry credentials available (bin/registry.dat or K2S_PACKAGE_REGISTRY_USER/_PASSWORD); pulling $ref anonymously will fail with 401"
+      fi
     fi
     ctr -n k2s-package images pull "${pull_opts[@]}" "$ref" || { k2s_log ERROR "[Package] Could not pull image $ref"; return 1; }
     ctr -n k2s-package images export --platform "$platform" "$archive" "$ref"

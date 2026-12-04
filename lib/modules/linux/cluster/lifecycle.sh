@@ -20,7 +20,7 @@ k2s_load_operation() {
     printf 'Lifecycle operation file must have permissions 0600: %s\n' "$2" >&2
     return 1
   fi
-  jq -e '(.installDir | type == "string" and length > 0) and (.configDir | type == "string" and length > 0) and ((.noProxy // []) | type == "array") and ((.skipStart // false) | type == "boolean") and ((.skipPurge // false) | type == "boolean")' "$2" >/dev/null || {
+  jq -e '(.installDir | type == "string" and length > 0) and (.configDir | type == "string" and length > 0) and ((.noProxy // []) | type == "array") and ((.skipStart // false) | type == "boolean") and ((.skipPurge // false) | type == "boolean") and ((.noRestart // false) | type == "boolean") and ((.stopAuthorized // false) | type == "boolean")' "$2" >/dev/null || {
     printf 'Invalid lifecycle operation configuration: %s\n' "$2" >&2
     return 2
   }
@@ -34,6 +34,8 @@ k2s_load_operation() {
   K2S_NO_PROXY=$(jq -r '.noProxy // [] | join(",")' "$2") || return 2
   K2S_SKIP_START=$(jq -r '.skipStart // false' "$2") || return 2
   K2S_SKIP_PURGE=$(jq -r '.skipPurge // false' "$2") || return 2
+  K2S_NO_RESTART=$(jq -r '.noRestart // false' "$2") || return 2
+  K2S_STOP_AUTHORIZED=$(jq -r '.stopAuthorized // false' "$2") || return 2
   K2S_LINUX_ONLY=$(jq -r '.linuxOnly // false' "$2") || return 2
   K2S_WORKER_CPU_COUNT=$(jq -r '.workerCPUCount // empty' "$2") || return 2
   K2S_WORKER_MEMORY=$(jq -r '.workerMemory // empty' "$2") || return 2
@@ -42,7 +44,7 @@ k2s_load_operation() {
   K2S_WORKER_MEMORY=${K2S_WORKER_MEMORY:-8GB}
   K2S_WORKER_DISK_SIZE=${K2S_WORKER_DISK_SIZE:-64GB}
   K2S_WINDOWS_QCOW2_PATH=$(jq -r '.windowsQCOW2Path // empty' "$2") || return 2
-  export K2S_INSTALL_DIR K2S_CONFIG_DIR K2S_VERSION K2S_CLUSTER_NAME K2S_CONTROL_PLANE_HOSTNAME K2S_PROXY K2S_NO_PROXY K2S_SKIP_START K2S_SKIP_PURGE K2S_LINUX_ONLY K2S_WORKER_CPU_COUNT K2S_WORKER_MEMORY K2S_WORKER_DISK_SIZE K2S_WINDOWS_QCOW2_PATH
+  export K2S_INSTALL_DIR K2S_CONFIG_DIR K2S_VERSION K2S_CLUSTER_NAME K2S_CONTROL_PLANE_HOSTNAME K2S_PROXY K2S_NO_PROXY K2S_SKIP_START K2S_SKIP_PURGE K2S_NO_RESTART K2S_STOP_AUTHORIZED K2S_LINUX_ONLY K2S_WORKER_CPU_COUNT K2S_WORKER_MEMORY K2S_WORKER_DISK_SIZE K2S_WINDOWS_QCOW2_PATH
 }
 
 k2s_lock_and_run() {
@@ -202,6 +204,7 @@ k2s_install_cluster() {
 }
 
 k2s_start_cluster() {
+  local start_worker="${1:-true}"
   k2s_log INFO 'Starting native Debian 13 K2s services.'
   if [[ "$K2S_LINUX_ONLY" == true ]]; then
     systemctl start k2s-proxy-network || return 1
@@ -217,7 +220,7 @@ k2s_start_cluster() {
     sleep 3
   done
   k2s_dns_start
-  [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_start
+  [[ "$K2S_LINUX_ONLY" == true || "$start_worker" != true ]] || k2s_windows_worker_start
 }
 
 k2s_stop_cluster() {
@@ -228,6 +231,166 @@ k2s_stop_cluster() {
   k2s_crio_stop_pods
   systemctl stop crio k2s-httpproxy k2s-proxy-network 2>/dev/null || true
   k2s_wait_for_api_port_release || k2s_log WARN 'Port 6443 is still in use after stopping K2s.'
+}
+
+K2S_COMPACT_TEMPORARY_DISK=
+K2S_COMPACT_CONVERT_PID=
+K2S_COMPACT_DOMAIN_XML=
+K2S_COMPACT_DOMAIN_UNDEFINED=false
+K2S_COMPACT_STOP_ATTEMPTED=false
+K2S_COMPACT_WAS_WORKER_RUNNING=false
+K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING=false
+
+k2s_control_plane_state() {
+  local service state running=false
+  for service in kubelet crio k2s-httpproxy; do
+    state=$(systemctl show --property=ActiveState --value "$service") || {
+      k2s_log ERROR "Cannot determine the control-plane state from service '$service'."
+      return 1
+    }
+    case "$state" in
+      active|activating|reloading|maintenance) running=true ;;
+      inactive|failed|deactivating) ;;
+      *)
+        k2s_log ERROR "Cannot determine the control-plane state from service '$service' (state '${state:-unknown}')."
+        return 1
+        ;;
+    esac
+  done
+  if [[ "$running" == true ]]; then
+    printf 'running\n'
+  else
+    printf 'stopped\n'
+  fi
+}
+
+k2s_compact_restart_prior_state() {
+  if [[ "$K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING" == true ]]; then
+    k2s_start_cluster "$K2S_COMPACT_WAS_WORKER_RUNNING"
+  elif [[ "$K2S_COMPACT_WAS_WORKER_RUNNING" == true ]]; then
+    k2s_windows_worker_network_create || return 1
+    k2s_windows_worker_start
+  fi
+}
+
+k2s_compact_cleanup() {
+  local cleanup_status=0
+  if [[ -n "$K2S_COMPACT_CONVERT_PID" ]]; then
+    kill -TERM "$K2S_COMPACT_CONVERT_PID" 2>/dev/null || true
+    wait "$K2S_COMPACT_CONVERT_PID" 2>/dev/null || true
+    K2S_COMPACT_CONVERT_PID=
+  fi
+  if [[ -n "$K2S_COMPACT_TEMPORARY_DISK" ]]; then
+    rm -f -- "$K2S_COMPACT_TEMPORARY_DISK" || cleanup_status=1
+    K2S_COMPACT_TEMPORARY_DISK=
+  fi
+  if [[ -n "$K2S_COMPACT_DOMAIN_XML" ]]; then
+    k2s_windows_worker_compact_restore_domain || cleanup_status=1
+  fi
+  if [[ "$K2S_COMPACT_STOP_ATTEMPTED" == true ]]; then
+    if [[ "$K2S_NO_RESTART" == true ]]; then
+      K2S_COMPACT_STOP_ATTEMPTED=false
+      k2s_log INFO 'Cluster not restarted (--no-restart specified). To restart: k2s start'
+    else
+      k2s_log INFO 'Restarting the cluster to its previous state.'
+      if k2s_compact_restart_prior_state; then
+        K2S_COMPACT_STOP_ATTEMPTED=false
+      else
+        k2s_log ERROR 'Restarting the cluster failed. Start it manually with: k2s start'
+        cleanup_status=1
+      fi
+    fi
+  fi
+  return "$cleanup_status"
+}
+
+k2s_compact_handle_signal() {
+  local signal="$1" exit_code=130
+  [[ "$signal" != TERM ]] || exit_code=143
+  [[ "$signal" != HUP ]] || exit_code=129
+  trap - INT TERM HUP
+  k2s_log WARN "Compaction interrupted by $signal; cleaning up."
+  k2s_compact_cleanup || true
+  exit "$exit_code"
+}
+
+# The managed Windows worker is the only VM on a Linux host, so its QCOW2 overlay
+# is the disk to compact. Like the Windows-host VHDX compaction, the whole
+# cluster is stopped while the disk is rewritten and restarted afterwards.
+k2s_compact_cluster() {
+  if [[ "$K2S_LINUX_ONLY" == true ]]; then
+    k2s_log ERROR 'Linux-only setups have no VM disk to compact; the control plane runs natively on the host.'
+    return 2
+  fi
+  k2s_windows_worker_compact_recover_domain || return $?
+  local disk state control_plane_state result=0 cleanup_result
+  disk=$(k2s_windows_worker_disk) || return $?
+  k2s_log INFO "Windows worker disk: $disk"
+  k2s_windows_worker_compact_preflight "$disk" || return $?
+  K2S_COMPACT_TEMPORARY_DISK=
+  K2S_COMPACT_CONVERT_PID=
+  K2S_COMPACT_DOMAIN_XML=
+  K2S_COMPACT_DOMAIN_UNDEFINED=false
+  K2S_COMPACT_STOP_ATTEMPTED=false
+  K2S_COMPACT_WAS_WORKER_RUNNING=false
+  K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING=false
+  trap 'k2s_compact_handle_signal INT' INT
+  trap 'k2s_compact_handle_signal TERM' TERM
+  trap 'k2s_compact_handle_signal HUP' HUP
+
+  if ! state=$(k2s_windows_worker_domain_state); then
+    k2s_log ERROR 'Cannot determine the Windows worker state; refusing to compact its disk.'
+    result=1
+  elif [[ "$state" == running ]]; then
+    K2S_COMPACT_WAS_WORKER_RUNNING=true
+  elif [[ "$state" != 'shut off' ]]; then
+    k2s_log ERROR "The Windows worker is in state '${state:-unknown}'. Compaction requires it to be running or shut off."
+    result=1
+  fi
+  if (( result == 0 )); then
+    if ! control_plane_state=$(k2s_control_plane_state); then
+      result=1
+    elif [[ "$control_plane_state" == running ]]; then
+      K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING=true
+    fi
+  fi
+  if (( result == 0 )) &&
+    { [[ "$K2S_COMPACT_WAS_WORKER_RUNNING" == true ]] || [[ "$K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING" == true ]]; } &&
+    [[ "$K2S_STOP_AUTHORIZED" != true ]]; then
+    k2s_log ERROR 'The cluster is running, but stopping it was not authorized. Rerun with --yes to authorize stopping.'
+    result=1
+  fi
+  if (( result == 0 )) && [[ "$K2S_COMPACT_WAS_WORKER_RUNNING" == true ]]; then
+    k2s_log INFO 'Trimming free space inside the Windows worker.'
+    k2s_windows_worker_trim || k2s_log WARN 'Trimming free space inside the Windows worker failed; continuing with the compaction.'
+  fi
+  if (( result == 0 )) &&
+    { [[ "$K2S_COMPACT_WAS_WORKER_RUNNING" == true ]] || [[ "$K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING" == true ]]; }; then
+    k2s_log INFO 'Stopping the cluster for the compaction.'
+    K2S_COMPACT_STOP_ATTEMPTED=true
+    k2s_stop_cluster
+    if ! state=$(k2s_windows_worker_domain_state) || [[ "$state" != 'shut off' ]]; then
+      k2s_log ERROR "The Windows worker is in state '${state:-unknown}' after stopping the cluster; cannot compact its disk."
+      result=1
+    fi
+    if ! control_plane_state=$(k2s_control_plane_state) || [[ "$control_plane_state" != stopped ]]; then
+      k2s_log ERROR "The control plane is in state '${control_plane_state:-unknown}' after stopping the cluster; cannot compact its disk."
+      result=1
+    fi
+  elif (( result == 0 )); then
+    k2s_log INFO 'The Windows worker and control plane are stopped; skipping the cluster stop.'
+  fi
+  if (( result == 0 )); then
+    k2s_windows_worker_compact_disk "$disk" || result=$?
+  fi
+  if k2s_compact_cleanup; then
+    :
+  else
+    cleanup_result=$?
+    (( result != 0 )) || result=$cleanup_result
+  fi
+  trap - INT TERM HUP
+  return "$result"
 }
 
 k2s_wait_for_api_port_release() {

@@ -121,6 +121,21 @@ k2s_crio_configure_mirror_registries() {
   systemctl try-restart crio
 }
 
+# Imports the OCI image archives (<images dir>/*.tar, taken from the extracted LinuxNodeArtifacts.zip) into the
+# container storage used by CRI-O, so that kubeadm and the cluster components do not pull them online.
+# Without images (online installation) nothing is done.
+k2s_crio_import_offline_images() {
+  local images_dir="${1:-}" archive count=0
+  [[ -n "$images_dir" ]] && compgen -G "$images_dir/*.tar" >/dev/null || { k2s_log INFO '[Images] No offline images available; images will be pulled online.'; return 0; }
+  command -v buildah >/dev/null 2>&1 || { k2s_log ERROR '[Images] buildah is required to import the offline images.'; return 1; }
+  for archive in "$images_dir"/*.tar; do
+    k2s_log INFO "[Images] Importing $(basename "$archive")."
+    buildah pull "oci-archive:$archive" >/dev/null || { k2s_log ERROR "[Images] Could not import $(basename "$archive")."; return 1; }
+    count=$((count + 1))
+  done
+  k2s_log INFO "[Images] Imported $count offline images."
+}
+
 k2s_crio_remove_mirror_registries() {
   local registry
   while read -r registry _; do

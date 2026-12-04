@@ -139,6 +139,7 @@ k2s_install_cluster() {
   k2s_log INFO 'Validating native Debian 13 host prerequisites.'
   k2s_require_host || return $?
   k2s_merge_no_proxy || return $?
+  k2s_linux_artifacts_extract || return $?
   if [[ "$K2S_LINUX_ONLY" != true ]]; then
     k2s_log INFO 'Preflighting managed KVM Windows worker.'
     k2s_windows_worker_preflight_host || return $?
@@ -156,6 +157,7 @@ k2s_install_cluster() {
   k2s_log INFO 'Provisioning Kubernetes and CRI-O packages.'
   k2s_packages_install || return $?
   k2s_crio_configure_mirror_registries || return $?
+  k2s_crio_import_offline_images "${K2S_LINUX_ARTIFACTS_DIR:+$K2S_LINUX_ARTIFACTS_DIR/images}" || return $?
   k2s_log INFO 'Initializing the Kubernetes control plane.'
   k2s_control_plane_install || return $?
   k2s_log INFO 'Binding kube-proxy to the configured KubeSwitch IPv4 address.'
@@ -193,6 +195,7 @@ k2s_install_cluster() {
   fi
   k2s_log INFO 'Installing bundled Linux control-plane tools.'
   k2s_install_control_plane_tools || return $?
+  k2s_linux_artifacts_cleanup
   k2s_kubectl taint nodes --all node-role.kubernetes.io/control-plane- || true
   k2s_log INFO 'Configuring K2s host DNS proxy.'
   k2s_save_resolver || return 1

@@ -7,8 +7,8 @@
 # addon names, e.g. "ingress nginx,monitoring"; "none" excludes all addons; default: all addons),
 # --for-offline-installation (bundle Debian packages and container images for an install without internet; like Windows, off by default),
 # --k8s-bins (directory with locally built Linux kubeadm, kubelet and kubectl that replace the packaged binaries).
-# Contents: the repository tree (except .git, .vscode, .gitignore and large cloud images), Debian packages (packages/debian/)
-# and container images as OCI archives (images/), plus package-manifest.json and checksums.
+# Contents: the repository tree (except .git, .vscode, .gitignore and large cloud images), the offline artifacts archive bin/LinuxNodeArtifacts.zip
+# (packages/debian13/{kubernetes,buildah,prereqs} Debian packages, tools/ with yq, helm and krew, and images/ container images as OCI archives), plus package-manifest.json and checksums.
 
 set -euo pipefail
 
@@ -216,14 +216,55 @@ for root in "$K2S_INSTALL_DIR" "$repo_root"; do
 done
 [[ -n "$k8s_version" ]] || { k2s_log ERROR "[Package] cannot resolve default Kubernetes version from '$K2S_INSTALL_DIR/$config_rel' or '$repo_root/$config_rel'"; exit 1; }
 
-pkg_dir="$stage/packages/$os_name"
+# Offline artifacts are staged outside the package tree and shipped as one archive (like WindowsNodeArtifacts.zip on Windows)
+artifacts_dir="$(mktemp -d "${TMPDIR:-/tmp}/k2s-linuxnode-artifacts.XXXXXX")"
+trap 'rm -rf "$stage" "$artifacts_dir"' EXIT
+artifacts_zip_rel="bin/LinuxNodeArtifacts.zip"
+pkg_dir="$artifacts_dir/packages/$os_name"
 download_offline_artifacts() {
-mkdir -p "$pkg_dir/kubernetes" "$pkg_dir/buildah" "$stage/images"
+mkdir -p "$pkg_dir/kubernetes" "$pkg_dir/buildah" "$artifacts_dir/images"
 export K2S_PACKAGE_DOWNLOAD_ONLY=true
 k2s_log INFO "[Package] Downloading Kubernetes packages ($k8s_version)"
 bash "$nodeext_scripts/download-k8s-packages.sh" "$pkg_dir/kubernetes" "$k8s_version" "$proxy"
 k2s_log INFO "[Package] Downloading buildah packages"
 bash "$nodeext_scripts/download-buildah-packages.sh" "$pkg_dir/buildah" "$proxy"
+
+# CLI tools (yq, helm, krew) that 'k2s install' otherwise downloads; versions come from the install script
+k2s_log INFO "[Package] Downloading CLI tools"
+tools_dir="$artifacts_dir/tools"
+cli_script="$K2S_INSTALL_DIR/lib/modules/windows/node/k2s.node.module/linuxnode/distros/scripts/install-cli-tools.sh"
+cli_version() { sed -n "s/^[[:space:]]*$1=\"\(.*\)\"/\1/p" "$cli_script" | head -n 1; }
+yq_version="$(cli_version YQ_VERSION)"; helm_version="$(cli_version HELM_VERSION)"; krew_version="$(cli_version KREW_VERSION)"
+[[ -n "$yq_version" && -n "$helm_version" && -n "$krew_version" ]] || { k2s_log ERROR "[Package] cannot resolve tool versions from $cli_script"; exit 1; }
+tool_arch="$(dpkg --print-architecture)"
+mkdir -p "$tools_dir"
+curl_opts=(-fL --silent --show-error --retry 3)
+[[ -n "$proxy" ]] && curl_opts+=(--proxy "$proxy")
+curl "${curl_opts[@]}" -o "$tools_dir/yq_linux_${tool_arch}" "https://github.com/mikefarah/yq/releases/download/${yq_version}/yq_linux_${tool_arch}"
+curl "${curl_opts[@]}" -o "$tools_dir/helm-${helm_version}-linux-${tool_arch}.tar.gz" "https://get.helm.sh/helm-${helm_version}-linux-${tool_arch}.tar.gz"
+curl "${curl_opts[@]}" -o "$tools_dir/krew-linux_${tool_arch}.tar.gz" "https://github.com/kubernetes-sigs/krew/releases/download/${krew_version}/krew-linux_${tool_arch}.tar.gz"
+
+# Downloads the given Debian packages including their dependencies into a directory (resolved from this host's apt repositories)
+apt_get_opts=(-o Acquire::Retries=2)
+[[ -n "$proxy" ]] && apt_get_opts+=(-o "Acquire::http::Proxy=$proxy" -o "Acquire::https::Proxy=$proxy")
+download_deb_closure() {
+  local target="$1" dep closure
+  shift
+  mkdir -p "$target"
+  mapfile -t closure < <(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances "$@" \
+    | grep -E '^[A-Za-z0-9]' | sort -u)
+  (cd "$target" && for dep in "${closure[@]}"; do
+    # virtual or unavailable packages are skipped; real ones must download
+    apt-cache policy "$dep" 2>/dev/null | grep -q 'Candidate: [^(]' || continue
+    apt-get "${apt_get_opts[@]}" download "$dep" >/dev/null || { k2s_log ERROR "[Package] could not download $dep"; exit 1; }
+  done)
+  k2s_log INFO "[Package] Downloaded $(find "$target" -name '*.deb' | wc -l) packages to $(basename "$target")"
+}
+
+# Basic host tools required by 'k2s install' before it starts (jq, unzip, ssh, flock, ip, ss, sysctl, modprobe, chattr, fuser);
+# BootstrapPrerequisites.sh installs them from the package when they are missing on the host
+k2s_log INFO "[Package] Downloading host prerequisite packages"
+download_deb_closure "$pkg_dir/prereqs" jq unzip openssh-client util-linux iproute2 procps kmod e2fsprogs psmisc
 
 # Local Kubernetes binaries replace the ones inside the downloaded .deb files (same effect as --k8s-bins on Windows,
 # which swaps the exes inside the node artifacts). Must run after the download, which recreates its target folder.
@@ -259,7 +300,7 @@ export_images() {
   platform="linux/$(dpkg --print-architecture)"
   while IFS= read -r ref; do
     [[ -n "$ref" ]] || continue
-    archive="$stage/images/$(echo "$ref" | sed -e 's#/#_#g' -e 's#:#__#g').tar"
+    archive="$artifacts_dir/images/$(echo "$ref" | sed -e 's#/#_#g' -e 's#:#__#g').tar"
     k2s_log INFO "[Package] Exporting image $ref"
     ctr -n k2s-package images pull --platform "$platform" "$ref"
     ctr -n k2s-package images export --platform "$platform" "$archive" "$ref"
@@ -274,6 +315,11 @@ if [[ "$include_gpu" == true && -f "$K2S_INSTALL_DIR/addons/gpu-node/addon.manif
   images+=$'\n'"$(grep -Eo 'nvcr\.io/nvidia/[A-Za-z0-9_./-]+:[A-Za-z0-9_.-]+' "$K2S_INSTALL_DIR/addons/gpu-node/addon.manifest.yaml" | sort -u)"
 fi
 printf '%s\n' "$images" | sort -u | export_images
+
+k2s_log INFO "[Package] Creating $artifacts_zip_rel"
+mkdir -p "$stage/bin"
+rm -f "$stage/$artifacts_zip_rel"
+(cd "$artifacts_dir" && zip -qr "$stage/$artifacts_zip_rel" .)
 }
 
 if [[ "$offline" == true ]]; then
@@ -296,6 +342,7 @@ cat > "$stage/package-manifest.json" <<EOF
 {
   "kind": "$([[ "$offline" == true ]] && echo k2s-linux-offline-package || echo k2s-linux-package)",
   "forOfflineInstallation": $offline,
+  "artifactsArchive": $([[ "$offline" == true ]] && echo "\"$artifacts_zip_rel\"" || echo null),
   "os": "$os_name",
   "architecture": "$(dpkg --print-architecture)",
   "kubernetesVersion": "$k8s_version",

@@ -29,6 +29,32 @@ k2s_install_debian_packages() {
   k2s_run env DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y
 }
 
+# Extracts the offline artifacts archive of an offline package (packages/debian13 and images/) into a fresh
+# staging directory and exports it as K2S_LINUX_ARTIFACTS_DIR. Without the archive (online installation)
+# K2S_LINUX_ARTIFACTS_DIR stays empty and the artifacts are downloaded.
+k2s_linux_artifacts_extract() {
+  local zip="${K2S_INSTALL_DIR}/bin/LinuxNodeArtifacts.zip"
+  K2S_LINUX_ARTIFACTS_DIR=''
+  export K2S_LINUX_ARTIFACTS_DIR
+  if [[ ! -f "$zip" ]]; then
+    k2s_log INFO "[Artifacts] '$zip' not found; packages and images will be downloaded."
+    return 0
+  fi
+  command -v unzip >/dev/null 2>&1 || { k2s_log ERROR "[Artifacts] 'unzip' is required to extract '$zip'. Install it with: sudo apt-get install unzip"; return 1; }
+  local dir="$K2S_CONFIG_DIR/linuxnode-artifacts"
+  rm -rf "$dir"
+  mkdir -p "$dir" || return 1
+  chmod 700 "$dir"
+  k2s_log INFO "[Artifacts] Extracting '$zip' to '$dir'."
+  unzip -q "$zip" -d "$dir" || { k2s_log ERROR "[Artifacts] Could not extract '$zip'."; rm -rf "$dir"; return 1; }
+  K2S_LINUX_ARTIFACTS_DIR="$dir"
+}
+
+k2s_linux_artifacts_cleanup() {
+  [[ -z "${K2S_LINUX_ARTIFACTS_DIR:-}" ]] || rm -rf "$K2S_LINUX_ARTIFACTS_DIR"
+  K2S_LINUX_ARTIFACTS_DIR=''
+}
+
 k2s_packages_install() {
   local version token gateway
   version=$(sed -n "/function Get-DefaultK8sVersion/,/^}/s/.*return ['\"]\(v[0-9][0-9.]*\)['\"].*/\1/p" "$K2S_INSTALL_DIR/lib/modules/windows/infra/k2s.infra.module/config/config.module.psm1" | head -1)
@@ -42,6 +68,7 @@ k2s_packages_install() {
   k2s_log INFO "Provisioning Kubernetes version $K2S_VERSION."
   mkdir -p "$K2S_CONFIG_DIR/packages"
   chmod 700 "$K2S_CONFIG_DIR/packages"
+  [[ -n "${K2S_LINUX_ARTIFACTS_DIR+x}" ]] || k2s_linux_artifacts_extract || return 1
   "$K2S_INSTALL_DIR/lib/scripts/linux/debian/linuxonly/ProvisionPackages.sh" download "$K2S_CONFIG_DIR/packages" "$version" "http://$gateway:8181" || return 1
   "$K2S_INSTALL_DIR/lib/scripts/linux/debian/linuxonly/ProvisionPackages.sh" install "$K2S_CONFIG_DIR/packages" "http://$gateway:8181" "$token" false "$K2S_NO_PROXY" true || return 1
   command -v kubeadm kubectl crictl crio buildah >/dev/null || return 1

@@ -26,12 +26,14 @@ fi
 operation="$1"
 shift
 node_extension_dir="$K2S_INSTALL_DIR/cfg/nodeextension/debian13/scripts"
+# Offline packages ship their Debian packages in bin/LinuxNodeArtifacts.zip, extracted by k2s_linux_artifacts_extract
+artifacts_packages_dir="${K2S_LINUX_ARTIFACTS_DIR:-/nonexistent}/packages/debian13"
 
 # Prints the packaged Kubernetes .deb directory (offline package) when it holds the requested version.
 find_packaged_k8s_debs() {
   local version="${1#v}" candidate tool
   for candidate in \
-    "$K2S_INSTALL_DIR/packages/debian13/kubernetes" \
+    "$artifacts_packages_dir/kubernetes" \
     "$K2S_INSTALL_DIR/bin/linuxnode/packages/debian13/kubernetes"; do
     [[ -d "$candidate" ]] || continue
     for tool in kubeadm kubelet kubectl; do
@@ -69,7 +71,7 @@ case "$operation" in
     for candidate in \
       "$buildah_dir" \
       "$K2S_INSTALL_DIR/bin/linuxnode/packages/debian13/buildah" \
-      "$K2S_INSTALL_DIR/packages/debian13/buildah" \
+      "$artifacts_packages_dir/buildah" \
       "$K2S_INSTALL_DIR/packages/buildah"; do
       if [[ -d "$candidate" ]] && compgen -G "$candidate/*.deb" >/dev/null 2>&1; then
         offline_buildah_source="$candidate"
@@ -102,7 +104,7 @@ case "$operation" in
     if [[ ! -d "$buildah_dir" ]] || ! compgen -G "$buildah_dir/*.deb" >/dev/null 2>&1; then
       for candidate in \
         "$K2S_INSTALL_DIR/bin/linuxnode/packages/debian13/buildah" \
-        "$K2S_INSTALL_DIR/packages/debian13/buildah" \
+        "$artifacts_packages_dir/buildah" \
         "$K2S_INSTALL_DIR/packages/buildah"; do
         if [[ -d "$candidate" ]] && compgen -G "$candidate/*.deb" >/dev/null 2>&1; then
           mkdir -p "$buildah_dir"

@@ -46,8 +46,23 @@ else
   exit 1
 fi
 compgen -G "$work/packages/debian13/prereqs/*.deb" >/dev/null || { k2s_log ERROR "[Prerequisites] '$zip' contains no packages/debian13/prereqs/*.deb. Rebuild the package with the current 'k2s system package --for-offline-installation'."; exit 1; }
-# -G keeps newer installed versions; --skip-same-version skips what is already installed
-DEBIAN_FRONTEND=noninteractive dpkg -i -G --skip-same-version "$work"/packages/debian13/prereqs/*.deb
+
+# Install only what is needed: the package providing a missing tool plus bundled packages that are not installed yet
+# (new dependencies). Packages already installed are never touched, so base system libraries are not replaced.
+declare -A tool_package=([jq]=jq [unzip]=unzip [flock]=util-linux [ssh]=openssh-client [ssh-keygen]=openssh-client
+  [ip]=iproute2 [ss]=iproute2 [sysctl]=procps [modprobe]=kmod [chattr]=e2fsprogs [lsattr]=e2fsprogs [fuser]=psmisc)
+declare -A wanted=()
+for tool in "${missing[@]}"; do wanted["${tool_package[$tool]}"]=1; done
+debs=()
+for deb in "$work"/packages/debian13/prereqs/*.deb; do
+  pkg="$(dpkg-deb -f "$deb" Package)"
+  if [[ -n "${wanted[$pkg]:-}" ]] || ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q '^install ok installed'; then
+    debs+=("$deb")
+  fi
+done
+(( ${#debs[@]} > 0 )) || { k2s_log ERROR "[Prerequisites] No bundled package provides the missing tools (${missing[*]})."; exit 1; }
+# apt orders the installation (pre-dependencies) and works offline because only local archives are given
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${debs[@]}"
 
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || { k2s_log ERROR "[Prerequisites] Tool '$tool' is still not available after installing the offline packages."; exit 1; }

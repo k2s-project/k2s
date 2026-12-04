@@ -17,18 +17,16 @@ import (
 // can be joined the same way as an amd64 one (the join imports images/ as OCI archives):
 //   - Kubernetes images as listed by `kubeadm config images list` for the resolved version
 //     (kubeadm comes from the downloaded kubeadm .deb, so the list matches the packages);
-//   - flannel images (mirrors Get-FlannelImages in common-setup.module.psm1);
+//   - flannel images as referenced by the cluster manifest flannel.yml;
 //   - NVIDIA images from addons/gpu-node/addon.manifest.yaml when GPU support is included.
 //
 // Images are copied straight from the registries into OCI archives with skopeo, so the
 // build needs neither a container runtime nor local image storage.
 
-var flannelImages = []string{
-	"docker.io/flannel/flannel-cni-plugin:v1.9.1-flannel3",
-	"docker.io/flannel/flannel:v0.28.10",
-}
+const flannelManifestRelPath = "lib/modules/windows/node/k2s.node.module/linuxnode/distros/containernetwork/masternode/flannel.yml"
 
 var (
+	flannelImagePattern = regexp.MustCompile(`docker\.io/flannel/[A-Za-z0-9_./-]+:[A-Za-z0-9_.-]+`)
 	nvidiaImagePattern = regexp.MustCompile(`nvcr\.io/nvidia/[A-Za-z0-9_./-]+:[A-Za-z0-9_.-]+`)
 	// Same filter New-K2sNodePackage.ps1 applies to `kubeadm config images list` output.
 	kubeadmImageRefPattern  = regexp.MustCompile(`^[^\s]+/[^\s]+:[^\s]+$`)
@@ -45,6 +43,11 @@ func parseKubeadmImageList(output string) []string {
 		}
 	}
 	return refs
+}
+
+// flannelImagesFromManifest returns the distinct flannel image references in the flannel cluster manifest.
+func flannelImagesFromManifest(content string) []string {
+	return appendUnique(nil, flannelImagePattern.FindAllString(content, -1)...)
 }
 
 // nvidiaImagesFromManifest returns the distinct nvcr.io/nvidia image references in a GPU addon manifest.
@@ -125,7 +128,17 @@ func exportNodePackageImages(ctx context.Context, imagesDir, kubeadmDeb, k8sVers
 		return err
 	}
 	refs := appendUnique(nil, k8sRefs...)
-	refs = appendUnique(refs, flannelImages...)
+
+	flannelManifestPath := filepath.Join(installDir, filepath.FromSlash(flannelManifestRelPath))
+	flannelContent, err := os.ReadFile(flannelManifestPath)
+	if err != nil {
+		return fmt.Errorf("could not read flannel manifest %s: %w", flannelManifestPath, err)
+	}
+	flannelRefs := flannelImagesFromManifest(string(flannelContent))
+	if len(flannelRefs) == 0 {
+		return fmt.Errorf("no flannel container images found in %s", flannelManifestPath)
+	}
+	refs = appendUnique(refs, flannelRefs...)
 
 	if includeGpu {
 		manifestPath := filepath.Join(installDir, "addons", "gpu-node", "addon.manifest.yaml")

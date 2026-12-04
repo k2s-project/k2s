@@ -56,6 +56,21 @@ download_package() {
     sudo apt-get download "$package_name" || { log_info "ERROR: could not download $package_name"; return 1; }
 }
 
+# A Debian 13 host always has the packages of priority required/important (libc6, libssl3t64, util-linux, ...),
+# so they are not bundled as dependencies; only the packages listed in PACKAGES are always downloaded.
+is_base_package() {
+    local priority
+    priority=$(apt-cache show --no-all-versions "$1" 2>/dev/null | awk -F': ' '$1 == "Priority" { print $2; exit }')
+    [[ "$priority" == "required" || "$priority" == "important" ]]
+}
+
+download_dependency() {
+    if is_base_package "$1"; then
+        return 0
+    fi
+    sudo apt-get download "$1" 2>/dev/null || log_info "WARNING: could not download dependency $1"
+}
+
 # Downloads what apt would install for the given package archive(s) besides the archive itself
 download_missing_dependencies() {
     local simulation dependencies
@@ -66,7 +81,10 @@ download_missing_dependencies() {
     fi
     dependencies=$(printf '%s\n' "$simulation" | awk '$1 == "Inst" { print $2 }' | sort -u)
     [[ -z "$dependencies" ]] && return 0
-    printf '%s\n' "$dependencies" | xargs -r sudo apt-get download
+    local dep
+    for dep in $dependencies; do
+        download_dependency "$dep"
+    done
 }
 
 # Direct dependencies are downloaded as well: they may already be installed on this machine and are then not reported
@@ -76,7 +94,7 @@ download_direct_dependencies() {
     for dependency in $(apt-cache depends --no-recommends --no-suggests --no-conflicts --no-breaks --no-replaces --no-enhances "$package_name" \
         | awk '/^ +Depends:/ { print $2 }' | grep -v '^<' | sort -u); do
         apt-cache policy "$dependency" 2>/dev/null | grep -q 'Candidate: [^(]' || continue
-        sudo apt-get download "$dependency" 2>/dev/null || log_info "WARNING: could not download dependency $dependency"
+        download_dependency "$dependency"
     done
 }
 

@@ -202,3 +202,49 @@ k2s_containerd_list_registries() {
     basename "$(dirname "$hosts_file")"
   done
 }
+
+# Writes hosts.toml and BuildKit mirror entries for every mirror registry configured in cfg/config.json.
+k2s_containerd_configure_mirror_registries() {
+  local mirrors registry mirror server pattern directory
+  mirrors=$(jq -r '.smallsetup.mirrorRegistries // [] | .[] | "\(.registry) \(.mirror)"' "$K2S_INSTALL_DIR/cfg/config.json") || return 1
+  [[ -n $mirrors ]] || return 0
+  while read -r registry mirror; do
+    [[ -n $registry && -n $mirror ]] || continue
+    pattern="$(k2s_containerd_registry_pattern "$registry")" || return 1
+    server="https://$registry"
+    [[ "$registry" == 'docker.io' ]] && server='https://registry-1.docker.io'
+    directory="$K2S_CONTAINERD_REGISTRIES_DIR/$registry"
+    k2s_log INFO "Configuring containerd registry mirror '$mirror' for '$registry'."
+    mkdir -p "$directory" || return 1
+    cat <<EOF > "$directory/hosts.toml" || return 1
+server = "$server"
+
+[host."https://$mirror"]
+  capabilities = ["pull", "resolve"]
+  skip_verify = true
+
+[host."$server"]
+  capabilities = ["pull", "resolve"]
+EOF
+    chmod 644 "$directory/hosts.toml" || return 1
+    if [[ -f "$K2S_BUILDKIT_CONFIG_FILE" ]]; then
+      k2s_containerd_replace_block "$K2S_BUILDKIT_CONFIG_FILE" "$K2S_BUILDKIT_REGISTRY_MARKER" "$registry" "$pattern" \
+        "[registry.\"$registry\"]" "  mirrors = [\"$mirror\"]" \
+        "[registry.\"$mirror\"]" "  insecure = true" || return 1
+    fi
+  done <<< "$mirrors"
+  systemctl try-restart buildkit 2>/dev/null || true
+}
+
+# Removes the containerd and BuildKit mirror entries configured by k2s_containerd_configure_mirror_registries.
+k2s_containerd_remove_mirror_registries() {
+  k2s_runtime_containerd_is_managed || return 0
+  local registry pattern
+  while read -r registry _; do
+    [[ -n $registry ]] || continue
+    pattern="$(k2s_containerd_registry_pattern "$registry" 2>/dev/null)" || continue
+    rm -rf "${K2S_CONTAINERD_REGISTRIES_DIR:?}/$registry"
+    k2s_containerd_remove_block "$K2S_BUILDKIT_CONFIG_FILE" "$K2S_BUILDKIT_REGISTRY_MARKER" "$pattern" || true
+  done < <(jq -r '.smallsetup.mirrorRegistries // [] | .[] | "\(.registry) \(.mirror)"' "$K2S_INSTALL_DIR/cfg/config.json" 2>/dev/null)
+  return 0
+}

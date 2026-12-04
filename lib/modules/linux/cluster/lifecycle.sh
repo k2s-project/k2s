@@ -155,6 +155,22 @@ k2s_enable_host_ssh() {
   systemctl enable --now ssh || { k2s_log WARN 'Could not enable the native Debian host SSH service.'; return 0; }
 }
 
+k2s_configure_mirror_registries() {
+  if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    k2s_containerd_configure_mirror_registries
+  else
+    k2s_crio_configure_mirror_registries
+  fi
+}
+
+k2s_remove_mirror_registries() {
+  if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    k2s_containerd_remove_mirror_registries
+  else
+    k2s_crio_remove_mirror_registries
+  fi
+}
+
 k2s_install_cluster() {
   [[ ! -e /etc/kubernetes/admin.conf ]] || return 5
   k2s_log INFO 'Validating native Debian 13 host prerequisites.'
@@ -183,7 +199,7 @@ k2s_install_cluster() {
   k2s_proxy_config_write || return $?
   k2s_log INFO "Provisioning Kubernetes and container runtime packages ($K2S_LINUX_RUNTIME)."
   k2s_packages_install || return $?
-  k2s_crio_configure_mirror_registries || return $?
+  k2s_configure_mirror_registries || return $?
   k2s_log INFO 'Initializing the Kubernetes control plane.'
   k2s_control_plane_install || return $?
   k2s_log INFO 'Binding kube-proxy to the configured KubeSwitch IPv4 address.'
@@ -477,7 +493,7 @@ k2s_uninstall_cluster() {
   ip link delete cni0 2>/dev/null || true
   ip link delete flannel.1 2>/dev/null || true
   rm -f /etc/systemd/system/k2s-dnsproxy.service /etc/k2s/dnsproxy.yaml /etc/systemd/system/kubelet.service.d/20-k2s-logging.conf
-  k2s_crio_remove_mirror_registries
+  k2s_remove_mirror_registries
   k2s_proxy_cleanup || return $?
   [[ "$K2S_SKIP_PURGE" == true ]] || k2s_ssh_remove_key || true
   rm -rf "$K2S_CONFIG_DIR"

@@ -28,6 +28,7 @@ expect_calls() {
 }
 
 export K2S_INSTALL_DIR="$REPO_ROOT"
+export K2S_LOG_FILE="$TEST_DIR/k2s.log"
 export K2S_CONTAINERD_CONFIG_FILE="$TEST_DIR/containerd-config.toml"
 export K2S_CRICTL_CONFIG_FILE="$TEST_DIR/crictl.yaml"
 export CALLS="$TEST_DIR/calls"
@@ -282,6 +283,28 @@ if grep -Eq 'containerd|buildkit' "$CALLS"; then exit 1; fi
 grep -Fxq "crictl --runtime-endpoint $crio_socket rmp -fa" "$CALLS"
 grep -Fxq 'systemctl disable --now crio' "$CALLS"
 pass 'uninstalls a CRI-O cluster without touching containerd'
+
+source "$MODULES_DIR/node/containerd.sh"
+k2s_log() { printf '%s\n' "$*"; }
+k2s_log_output() { cat; }
+K2S_CONTAINERD_REGISTRIES_DIR="$TEST_DIR/certs.d"
+K2S_BUILDKIT_CONFIG_FILE="$TEST_DIR/buildkitd.toml"
+printf '[worker.containerd]\n  enabled = true\n' > "$K2S_BUILDKIT_CONFIG_FILE"
+jq() { printf 'docker.io shsk2s.azurecr.io\n'; }
+K2S_LINUX_RUNTIME=containerd
+mark_containerd_as_managed
+: > "$CALLS"
+k2s_configure_mirror_registries
+grep -Fq 'server = "https://registry-1.docker.io"' "$K2S_CONTAINERD_REGISTRIES_DIR/docker.io/hosts.toml"
+grep -Fq '[host."https://shsk2s.azurecr.io"]' "$K2S_CONTAINERD_REGISTRIES_DIR/docker.io/hosts.toml"
+grep -Fq 'mirrors = ["shsk2s.azurecr.io"]' "$K2S_BUILDKIT_CONFIG_FILE"
+grep -Fxq 'systemctl try-restart buildkit' "$CALLS"
+if grep -Fq 'crio' "$CALLS"; then exit 1; fi
+k2s_remove_mirror_registries
+[[ ! -e "$K2S_CONTAINERD_REGISTRIES_DIR/docker.io" ]]
+if grep -Fq 'shsk2s.azurecr.io' "$K2S_BUILDKIT_CONFIG_FILE"; then exit 1; fi
+unset -f jq
+pass 'configures and removes containerd mirror registries on native Linux without touching CRI-O'
 unset -f k2s_dns_stop ss
 
 # --- node/worker-node.module.sh -----------------------------------------------------------------

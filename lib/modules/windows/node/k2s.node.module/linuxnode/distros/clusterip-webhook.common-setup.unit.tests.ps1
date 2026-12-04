@@ -58,7 +58,7 @@ BeforeAll {
     $helperModulePath = Join-Path $PSScriptRoot 'clusterip-webhook-auth.module.psm1'
     $manifestDir = Join-Path $repositoryRoot 'lib\manifests\clusterip-webhook'
 
-    # Logs of clusterip-webhook-auth.sh recorded by test/clusterip-webhook-auth.sh ("=== <scenario> exit=<n>" sections).
+    # Logs of clusterip-webhook-auth.sh recorded in test/clusterip-webhook-auth.output.txt ("=== <scenario> exit=<n>" sections).
     $scriptLogs = @{}
     $section = $null
     foreach ($line in [IO.File]::ReadAllLines((Join-Path $repositoryRoot 'test\clusterip-webhook-auth.output.txt'))) {

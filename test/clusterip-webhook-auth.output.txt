@@ -2,11 +2,11 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# Output (stdout and stderr, as in run.log on the node) of clusterip-webhook-auth.sh in scenarios of
-# test/clusterip-webhook-auth.sh, which fails when the output of the script differs from this file. Each section starts
+# Output (stdout and stderr, as in run.log on the node) of clusterip-webhook-auth.sh in recorded scenarios. The Pester
+# tests of clusterip-webhook-auth.module.psm1 and common-setup.module.psm1 parse it. Each section starts
 # with "=== <scenario> exit=<exit status>". The test root is replaced by /etc/kubernetes and the random parts of temporary
 # names by X; lines starting with "injected" stand for the error output of a failing tool (sync, chown, openssl).
-# Regenerate with: K2S_WA_WRITE_FIXTURES=1 bash test/clusterip-webhook-auth.sh
+# Update this file when the output of clusterip-webhook-auth.sh changes.
 === ensure-apiserver/configured exit=0
 [ClusterIPWebhookAuth] created client CA '/etc/kubernetes/k2s-webhook-auth-ca'
 [ClusterIPWebhookAuth] issuing kube-apiserver client certificate: client certificate or key is missing

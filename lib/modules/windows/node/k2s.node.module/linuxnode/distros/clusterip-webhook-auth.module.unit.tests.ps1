@@ -7,7 +7,7 @@ Describe 'clusterip-webhook-auth.module' -Tag 'unit', 'ci', 'webhook-auth' {
         $moduleName = (Import-Module $modulePath -PassThru -Force).Name
         $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('k2s-webhook-auth-tests-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $fixtureRoot | Out-Null
-        # Output of clusterip-webhook-auth.sh in real runs, recorded and kept current by test/clusterip-webhook-auth.sh.
+        # Output of clusterip-webhook-auth.sh in real runs, recorded in test/clusterip-webhook-auth.output.txt.
         $scriptOutputPath = [System.IO.Path]::GetFullPath("$PSScriptRoot\..\..\..\..\..\..\..\test\clusterip-webhook-auth.output.txt")
         $scriptLogs = @{}
         $scriptExitCodes = @{}
@@ -1520,7 +1520,7 @@ Describe 'clusterip-webhook-auth.module' -Tag 'unit', 'ci', 'webhook-auth' {
     # --- contract with clusterip-webhook-auth.sh ---
 
     Describe 'Recorded output of clusterip-webhook-auth.sh' -Tag 'unit', 'ci', 'webhook-auth' {
-        It 'reads every scenario recorded by test/clusterip-webhook-auth.sh' {
+        It 'reads every scenario recorded in test/clusterip-webhook-auth.output.txt' {
             InModuleScope $moduleName {
                 $expected = @('ensure-apiserver/configured', 'ensure-apiserver/already-configured', 'ensure-apiserver/configured-not-ready', 'ensure-apiserver/custom',
                     'ensure-apiserver/not-ready-before-change', 'ensure-apiserver/credentials-not-flushed', 'ensure-apiserver/backup-failed', 'ensure-apiserver/replace-failed',

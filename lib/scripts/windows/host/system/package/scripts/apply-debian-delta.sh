@@ -99,8 +99,8 @@ fi
 # Succeeds if the kube-apiserver static Pod manifest $1 contains exactly the configuration with which
 # clusterip-webhook-auth.sh (ensure-apiserver) lets kube-apiserver authenticate to the ClusterIP webhook: the
 # --admission-control-config-file flag and the read-only mount of the credential directory $2 (state 'configured' of
-# k2s_wa_manifest_state). That script is not on the node during the update, so its values are repeated here;
-# test/clusterip-webhook-auth.sh checks that both agree.
+# k2s_wa_manifest_state). That script is not on the node during the update, so its values are repeated here and must
+# be kept in sync with it.
 k2s_webhook_auth_configured() {
     local manifest="$1" auth_dir="$2" out line name path value raw_flags
     local pod_dir='/etc/kubernetes/k2s-webhook-auth' volume='k2s-webhook-auth'

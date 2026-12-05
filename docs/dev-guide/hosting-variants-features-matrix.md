@@ -9,10 +9,8 @@ See also [Hosting Variants](../user-guide/hosting-variants.md).
 | Hosting Variant             | Host OS |   L2Bridge    |   DNSProxy    |   HttpProxy   |   VFPRules    | Image Commands |
 | --------------------------- | :-----: | :-----------: | :-----------: | :-----------: | :-----------: | :------------: |
 | Host                        | Windows |   &#10004;    |   &#10004;    |   &#10004;    |   &#10004;    |    &#10004;    |
-| Development-Only            | Windows |   &#10008;    |   &#10008;    |   &#10004;    |   &#10008;    |    &#10004;    |
 | Linux-only                  | Windows |   &#10008;    |   &#10008;    |   &#10008;    |   &#10008;    |    &#10004;    |
 | Host (WSL)                  | Windows |   &#10004;    |   &#10004;    |   &#10004;    |   &#10004;    |    &#10004;    |
-| Development-Only (WSL)      | Windows |   &#10008;    |   &#10008;    |   &#10004;    |   &#10008;    |    &#10004;    |
 | Linux-only (WSL)            | Windows | not supported | not supported | not supported | not supported | not supported  |
 | Linux Host *(experimental)* | Linux   |   &#10008;    |   &#10008;    |   &#10008;    |   &#10008;    |    &#10004;    |
 

@@ -132,8 +132,8 @@ c:\ws\k2s\bin\bgo.cmd -ProjectDir "c:\ws\k2s\cmd\cplauncher" -ExeOutDir "c:\ws\k
 go build -o cplauncher.exe .
 
 ## How to test manually
-# setup buildonly setup (without K8s)
-k2s install buildonly
+# setup a K2s cluster with a Windows worker
+k2s install
 # build a windows container somehwer to initialize also the docker daemon
 k2s image build -w ...
 # run a windows container in order to create a separate compartment

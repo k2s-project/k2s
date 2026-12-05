@@ -250,6 +250,39 @@ var _ = Describe("Service reconciliation", func() {
 			successor.CreationTimestamp = metav1.NewTime(f.clock.Now())
 			f.replaceService(svc, successor)
 		}),
+		Entry("that a client recreated in time with the marker of its predecessor and its clusterIP",
+			func(f *clusterFixture, svc *corev1.Service) {
+				f.recreateWithMarker(svc, managedFieldsEntry("helm", metav1.ManagedFieldsOperationUpdate,
+					`{"f:spec":{"f:clusterIP":{},"f:selector":{}}}`))
+			}),
+		Entry("that a client recreated in time with the marker of its predecessor and its clusterIPs",
+			func(f *clusterFixture, svc *corev1.Service) {
+				f.recreateWithMarker(svc, managedFieldsEntry("example-operator", metav1.ManagedFieldsOperationUpdate,
+					`{"f:spec":{"f:clusterIPs":{},"f:selector":{}}}`))
+			}),
+		Entry("that a client recreated in time with the marker of its predecessor, its clusterIP and clusterIPs",
+			func(f *clusterFixture, svc *corev1.Service) {
+				f.recreateWithMarker(svc, managedFieldsEntry("kubectl-replace", metav1.ManagedFieldsOperationUpdate,
+					`{"f:metadata":{"f:annotations":{".":{},"f:`+markerAnnotation+`":{}}},`+
+						`"f:spec":{"f:clusterIP":{},"f:clusterIPs":{},"f:selector":{}}}`))
+			}),
+		Entry("whose clusterIP a server-side apply requested", func(f *clusterFixture, svc *corev1.Service) {
+			svc.ManagedFields = append(svc.ManagedFields, managedFieldsEntry("kubectl", metav1.ManagedFieldsOperationApply,
+				`{"f:spec":{"f:clusterIP":{},"f:selector":{}}}`))
+			f.updateService(svc)
+		}),
+		Entry("whose managed fields cannot be decoded", func(f *clusterFixture, svc *corev1.Service) {
+			svc.ManagedFields = []metav1.ManagedFieldsEntry{
+				managedFieldsEntry("kubectl", metav1.ManagedFieldsOperationUpdate, `{"f:spec":{"f:selector":{}}`),
+			}
+			f.updateService(svc)
+		}),
+		Entry("whose managed spec fields cannot be decoded", func(f *clusterFixture, svc *corev1.Service) {
+			svc.ManagedFields = []metav1.ManagedFieldsEntry{
+				managedFieldsEntry("kubectl", metav1.ManagedFieldsOperationUpdate, `{"f:spec":["f:clusterIP"]}`),
+			}
+			f.updateService(svc)
+		}),
 		Entry("with the marker of an untrusted key", func(f *clusterFixture, svc *corev1.Service) {
 			untrusted, err := newMarkerSigner()
 			Expect(err).NotTo(HaveOccurred())
@@ -258,6 +291,65 @@ var _ = Describe("Service reconciliation", func() {
 			f.updateService(svc)
 		}),
 	)
+
+	DescribeTable("recreates a Service whose clusterIP no client requested",
+		func(prepare func(f *clusterFixture, svc *corev1.Service)) {
+			f := newClusterFixture()
+			svc := f.windowsScenario()
+			prepare(f, svc)
+
+			f.runPasses()
+
+			Expect(f.dryRuns()).To(HaveLen(1))
+			Expect(f.deleted()).To(HaveLen(1))
+			Expect(f.created()).To(HaveLen(1))
+			Expect(f.created()[0].service.Name).To(Equal(svc.Name))
+		},
+		Entry("whose managed fields own only other fields", func(f *clusterFixture, svc *corev1.Service) {
+			svc.ManagedFields = []metav1.ManagedFieldsEntry{
+				{Manager: "kubectl", Operation: metav1.ManagedFieldsOperationUpdate},
+				managedFieldsEntry("kubectl-client-side-apply", metav1.ManagedFieldsOperationUpdate,
+					`{"f:metadata":{"f:annotations":{".":{},"f:`+markerAnnotation+`":{}}},"f:spec":{"f:internalTrafficPolicy":{},`+
+						`"f:ipFamilies":{},"f:ipFamilyPolicy":{},"f:ports":{".":{},"k:{\"port\":80,\"protocol\":\"TCP\"}":{".":{},`+
+						`"f:port":{},"f:protocol":{},"f:targetPort":{}}},"f:selector":{},"f:sessionAffinity":{},"f:type":{}}}`),
+				managedFieldsEntry("example-controller", metav1.ManagedFieldsOperationApply,
+					`{"f:metadata":{"f:labels":{"f:app.kubernetes.io/name":{}}}}`),
+			}
+			f.updateService(svc)
+		}),
+		Entry("that a client recreated in time with the marker of its predecessor but without its clusterIP",
+			func(f *clusterFixture, svc *corev1.Service) {
+				f.recreateWithMarker(svc, managedFieldsEntry("kubectl-create", metav1.ManagedFieldsOperationUpdate,
+					`{"f:spec":{"f:ports":{},"f:selector":{}}}`))
+			}),
+	)
+
+	It("leaves a Service whose clusterIP a client requested unchanged and logs its field manager", func() {
+		f := newClusterFixture()
+		svc := f.windowsScenario()
+		f.recreateWithMarker(svc, managedFieldsEntry("kubectl-replace", metav1.ManagedFieldsOperationUpdate,
+			`{"f:spec":{"f:clusterIP":{},"f:clusterIPs":{}}}`))
+		before := f.services()
+		logs := captureLogs()
+		f.clientset.ClearActions()
+
+		f.runPasses()
+
+		Expect(f.dryRuns()).To(BeEmpty())
+		Expect(f.deleted()).To(BeEmpty())
+		Expect(f.created()).To(BeEmpty())
+		Expect(f.writes()).To(BeEmpty())
+		Expect(f.services()).To(Equal(before))
+		records := logs.records("[Reconcile] Ignoring Service whose clusterIP was requested explicitly")
+		Expect(records).NotTo(BeEmpty())
+		for _, record := range records {
+			Expect(record).To(HaveKeyWithValue(slog.LevelKey, "WARN"))
+			Expect(record).To(HaveKeyWithValue("manager", "kubectl-replace"))
+			Expect(record).To(HaveKeyWithValue("operation", string(metav1.ManagedFieldsOperationUpdate)))
+			Expect(record).To(HaveKeyWithValue("namespace", svc.Namespace))
+			Expect(record).To(HaveKeyWithValue("name", svc.Name))
+		}
+	})
 
 	It("never reconciles kube-system, even for a forged kube-dns workload", func() {
 		f := newClusterFixture()
@@ -466,12 +558,16 @@ var _ = Describe("Service reconciliation", func() {
 		unmarked := newService("team-d", "web", map[string]string{"app": "web"})
 		unmarked.Spec.ClusterIP = "172.21.0.61"
 		f.persist(unmarked)
+		f.recreateWithMarker(f.defaultedService("team-f", "web", map[string]string{"app": "web"}),
+			managedFieldsEntry("kubectl-replace", metav1.ManagedFieldsOperationUpdate, `{"f:spec":{"f:clusterIP":{},"f:clusterIPs":{}}}`))
 		f.clientset.ClearActions()
 
 		f.reconciler.sweep()
 
 		Expect(f.drainQueue()).To(Equal([]reconcileKey{{namespace: "team-a"}, {namespace: "team-e"}}))
 		Expect(f.writes()).To(BeEmpty())
+		Expect(logs.record("[Reconcile] Ignoring Service whose clusterIP was requested explicitly")).To(
+			HaveKeyWithValue("namespace", "team-f"))
 		Expect(logs.String()).To(ContainSubstring("Startup sweep completed"))
 	})
 
@@ -2078,6 +2174,24 @@ func (f *clusterFixture) replaceService(old, replacement *corev1.Service) {
 	Expect(f.clientset.Tracker().Add(replacement.DeepCopy())).To(Succeed())
 }
 
+// recreateWithMarker replaces svc with a successor that another client creates
+// now from an export of svc, e.g. with kubectl replace --force: the successor
+// has a new UID and creation time, but the name, clusterIP, selector and marker
+// of svc, which still verifies for it. entries are the managed fields that the
+// kube-apiserver records for the create.
+func (f *clusterFixture) recreateWithMarker(svc *corev1.Service, entries ...metav1.ManagedFieldsEntry) *corev1.Service {
+	GinkgoHelper()
+
+	Expect(within(svc.CreationTimestamp.Time, f.clock.Now(), markerIssueBinding)).To(BeTrue(),
+		"the marker of the successor must have been issued at its creation")
+	successor := svc.DeepCopy()
+	successor.UID = f.nextUID()
+	successor.CreationTimestamp = metav1.NewTime(f.clock.Now())
+	successor.ManagedFields = entries
+	f.replaceService(svc, successor)
+	return successor
+}
+
 func (f *clusterFixture) updateDeployment(namespace, name string, change func(*appsv1.Deployment)) {
 	GinkgoHelper()
 
@@ -2284,6 +2398,18 @@ func newService(namespace, name string, selector map[string]string) *corev1.Serv
 			Selector: selector,
 			Ports:    []corev1.ServicePort{{Port: 80, Protocol: corev1.ProtocolTCP}},
 		},
+	}
+}
+
+// managedFieldsEntry returns the entry of manager in the managed fields of a
+// Service that owns fields, a FieldsV1 tree as the kube-apiserver records it.
+func managedFieldsEntry(manager string, operation metav1.ManagedFieldsOperationType, fields string) metav1.ManagedFieldsEntry {
+	return metav1.ManagedFieldsEntry{
+		Manager:    manager,
+		Operation:  operation,
+		APIVersion: "v1",
+		FieldsType: "FieldsV1",
+		FieldsV1:   &metav1.FieldsV1{Raw: []byte(fields)},
 	}
 }
 

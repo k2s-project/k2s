@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -411,7 +412,10 @@ func (r *reconciler) recentlyMarked(svc *corev1.Service, now time.Time) bool {
 
 // eligible reports whether the persisted svc is a Service whose clusterIP the
 // webhook defaulted to the Linux subnet at its creation, as proven by a marker
-// that verifies for its persisted identity, clusterIP and selector.
+// that verifies for its persisted identity, clusterIP and selector. A Service
+// whose clusterIP a client requested is never eligible, whatever its marker:
+// the marker of a deleted Service also verifies for a successor that a client
+// creates with the same name, clusterIP and selector, e.g. from an export.
 func (r *reconciler) eligible(svc *corev1.Service, keys map[string]ed25519.PublicKey) bool {
 	spec := &svc.Spec
 	switch {
@@ -423,6 +427,18 @@ func (r *reconciler) eligible(svc *corev1.Service, keys map[string]ed25519.Publi
 		len(spec.ClusterIPs) > 1 || (len(spec.ClusterIPs) == 1 && spec.ClusterIPs[0] != spec.ClusterIP),
 		len(spec.Selector) == 0,
 		!r.allocator.IsInLinuxSubnet(spec.ClusterIP):
+		return false
+	}
+
+	owner, err := clusterIPOwner(svc)
+	switch {
+	case err != nil:
+		slog.Warn("[Reconcile] Ignoring Service whose managed fields cannot be decoded", "error", err,
+			"name", svc.Name, "namespace", svc.Namespace)
+		return false
+	case owner != nil:
+		slog.Warn("[Reconcile] Ignoring Service whose clusterIP was requested explicitly", "manager", owner.Manager,
+			"operation", owner.Operation, "name", svc.Name, "namespace", svc.Namespace)
 		return false
 	}
 
@@ -438,6 +454,40 @@ func (r *reconciler) eligible(svc *corev1.Service, keys map[string]ed25519.Publi
 		return false
 	}
 	return true
+}
+
+// clusterIPOwner returns the entry of the managed fields of svc that owns
+// spec.clusterIP or spec.clusterIPs, or nil if no entry owns either. The
+// kube-apiserver assigns the fields that a request sets to its field manager
+// before the mutating admission and the allocation of the clusterIP, so only a
+// clusterIP that a client requested has an owner; one that the webhook or the
+// kube-apiserver assigned has none. A create assigns every field it sets to its
+// own manager, whatever managed fields it sends.
+func clusterIPOwner(svc *corev1.Service) (*metav1.ManagedFieldsEntry, error) {
+	for i := range svc.ManagedFields {
+		entry := &svc.ManagedFields[i]
+		if entry.FieldsV1 == nil || len(entry.FieldsV1.Raw) == 0 {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(entry.FieldsV1.Raw, &fields); err != nil {
+			return nil, fmt.Errorf("decode the fields of manager %q: %w", entry.Manager, err)
+		}
+		spec, ok := fields["f:spec"]
+		if !ok {
+			continue
+		}
+		var specFields map[string]json.RawMessage
+		if err := json.Unmarshal(spec, &specFields); err != nil {
+			return nil, fmt.Errorf("decode the spec fields of manager %q: %w", entry.Manager, err)
+		}
+		_, clusterIP := specFields["f:clusterIP"]
+		_, clusterIPs := specFields["f:clusterIPs"]
+		if clusterIP || clusterIPs {
+			return entry, nil
+		}
+	}
+	return nil, nil
 }
 
 // backendWorkload is the part of a persisted workload the reconciler uses.

@@ -38,6 +38,11 @@ var _ = BeforeSuite(func(ctx context.Context) {
 })
 
 var _ = AfterSuite(func(ctx context.Context) {
+	if monitoringEnable.Running() {
+		GinkgoWriter.Println("Skipping suite teardown: monitoring enable is still running")
+		return
+	}
+
 	if testFailed {
 		suite.K2sCli().MustExec(ctx, "system", "dump", "-S", "-o")
 	}
@@ -148,13 +153,14 @@ var _ = Describe("Windows Exporter as HostProcess Container", Ordered, func() {
 
 	Describe("when monitoring addon is enabled", func() {
 		BeforeAll(func(ctx context.Context) {
-			suite.K2sCli().MustExec(ctx, "addons", "enable", "monitoring", "-o")
+			enableMonitoring(ctx)
 			suite.Cluster().ExpectDeploymentToBeAvailable("kube-prometheus-stack-operator", "monitoring")
 		})
 
 		AfterAll(func(ctx context.Context) {
-			suite.K2sCli().MustExec(ctx, "addons", "disable", "monitoring", "-o")
-			suite.Cluster().ExpectDeploymentToBeRemoved(ctx, "app.kubernetes.io/name", "kube-prometheus-stack-operator", "monitoring")
+			if disableMonitoring(ctx) {
+				suite.Cluster().ExpectDeploymentToBeRemoved(ctx, "app.kubernetes.io/name", "kube-prometheus-stack-operator", "monitoring")
+			}
 		})
 
 		It("has ServiceMonitor for Prometheus scraping", func(ctx context.Context) {
@@ -240,15 +246,19 @@ var _ = Describe("Windows Exporter as HostProcess Container", Ordered, func() {
 		Context("when both metrics and monitoring addons are enabled", func() {
 			BeforeAll(func(ctx context.Context) {
 				suite.K2sCli().MustExec(ctx, "addons", "enable", "metrics", "-o")
-				suite.K2sCli().MustExec(ctx, "addons", "enable", "monitoring", "-o")
-
-				suite.Cluster().ExpectDeploymentToBeAvailable("metrics-server", "metrics")
-				suite.Cluster().ExpectDeploymentToBeAvailable("kube-prometheus-stack-operator", "monitoring")
 
 				DeferCleanup(func(ctx context.Context) {
+					if monitoringEnable.Running() {
+						GinkgoWriter.Println("Skipping addon cleanup: monitoring enable is still running")
+						return
+					}
 					suite.K2sCli().Exec(ctx, "addons", "disable", "metrics", "-o")
 					suite.K2sCli().Exec(ctx, "addons", "disable", "monitoring", "-o")
 				})
+
+				enableMonitoring(ctx)
+				suite.Cluster().ExpectDeploymentToBeAvailable("metrics-server", "metrics")
+				suite.Cluster().ExpectDeploymentToBeAvailable("kube-prometheus-stack-operator", "monitoring")
 			})
 
 			It("Windows Exporter DaemonSet exists", func(ctx context.Context) {
@@ -284,7 +294,7 @@ var _ = Describe("Windows Exporter as HostProcess Container", Ordered, func() {
 
 	Describe("Windows-specific metrics validation", func() {
 		BeforeAll(func(ctx context.Context) {
-			suite.K2sCli().MustExec(ctx, "addons", "enable", "monitoring", "-o")
+			enableMonitoring(ctx)
 			suite.Cluster().ExpectDeploymentToBeAvailable("kube-prometheus-stack-operator", "monitoring")
 
 			promPod := suite.Kubectl().MustExec(ctx, "get", "pods", "-n", "monitoring", "-l", "app.kubernetes.io/name=prometheus", "-o", "jsonpath={.items[0].metadata.name}")
@@ -293,7 +303,7 @@ var _ = Describe("Windows Exporter as HostProcess Container", Ordered, func() {
 		})
 
 		AfterAll(func(ctx context.Context) {
-			suite.K2sCli().MustExec(ctx, "addons", "disable", "monitoring", "-o")
+			disableMonitoring(ctx)
 		})
 
 		It("exposes Windows OS information metrics", func(ctx context.Context) {
@@ -530,12 +540,12 @@ var _ = Describe("Windows Exporter as HostProcess Container", Ordered, func() {
 
 		Context("when monitoring addon is enabled", func() {
 			BeforeAll(func(ctx context.Context) {
-				suite.K2sCli().MustExec(ctx, "addons", "enable", "monitoring", "-o")
+				enableMonitoring(ctx)
 				suite.Cluster().ExpectDeploymentToBeAvailable("kube-prometheus-stack-operator", "monitoring")
 			})
 
 			AfterAll(func(ctx context.Context) {
-				suite.K2sCli().MustExec(ctx, "addons", "disable", "monitoring", "-o")
+				disableMonitoring(ctx)
 			})
 
 			It("shows monitoring addon as enabled with Node Exporter working", func(ctx context.Context) {

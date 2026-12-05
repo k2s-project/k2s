@@ -119,8 +119,7 @@ type BehaviorConfig struct {
 }
 
 const (
-	k2sConfigType       Kind = "k2s"
-	BuildonlyConfigType Kind = "buildonly"
+	k2sConfigType Kind = "k2s"
 
 	SupportedApiVersion  = "v1"
 	ControlPlaneRoleName = "control-plane"
@@ -190,8 +189,7 @@ var (
 	embeddedConfigFiles embed.FS
 
 	configFileMap map[Kind]string = map[Kind]string{
-		k2sConfigType:       "k2s.config.yaml",
-		BuildonlyConfigType: "buildonly.config.yaml"}
+		k2sConfigType: "k2s.config.yaml"}
 )
 
 func NewInstallConfigAccess() *installConfigAccess {

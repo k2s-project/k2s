@@ -220,11 +220,11 @@ var _ = Describe("core", func() {
 
 		When("effective install configuration staging is enabled", func() {
 			It("passes the staged path to PowerShell and commits after success", func() {
-				kind := ic.Kind("buildonly")
+				kind := ic.Kind("k2s")
 				cmd := &cobra.Command{}
 				cfg := config.NewK2sConfig(config.NewHostConfig(nil, nil, "some-dir", "", ""), nil)
 				cmd.SetContext(context.WithValue(context.TODO(), common.ContextKeyCmdContext, common.NewCmdContext(cfg, nil, nil)))
-				installConfig := &ic.InstallConfig{Kind: "buildonly", ApiVersion: "v1"}
+				installConfig := &ic.InstallConfig{Kind: "k2s", ApiVersion: "v1"}
 				var nilConfig *config.K2sRuntimeConfig
 				snapshot := &snapshotMock{path: `C:\config dir\candidate.json`}
 
@@ -243,7 +243,7 @@ var _ = Describe("core", func() {
 					LoadConfigFunc: configMock.loadConfig,
 					StageEffectiveInstallConfigFunc: func(configDir string, content []byte) (core.EffectiveInstallConfigSnapshot, error) {
 						Expect(configDir).To(Equal("some-dir"))
-						Expect(string(content)).To(ContainSubstring(`"kind": "buildonly"`))
+						Expect(string(content)).To(ContainSubstring(`"kind": "k2s"`))
 						return snapshot, nil
 					},
 				}
@@ -254,11 +254,11 @@ var _ = Describe("core", func() {
 			})
 
 			It("aborts the staged snapshot when PowerShell fails", func() {
-				kind := ic.Kind("buildonly")
+				kind := ic.Kind("k2s")
 				cmd := &cobra.Command{}
 				cfg := config.NewK2sConfig(config.NewHostConfig(nil, nil, "some-dir", "", ""), nil)
 				cmd.SetContext(context.WithValue(context.TODO(), common.ContextKeyCmdContext, common.NewCmdContext(cfg, nil, nil)))
-				installConfig := &ic.InstallConfig{Kind: "buildonly", ApiVersion: "v1"}
+				installConfig := &ic.InstallConfig{Kind: "k2s", ApiVersion: "v1"}
 				var nilConfig *config.K2sRuntimeConfig
 				snapshot := &snapshotMock{path: `C:\config\candidate.json`}
 				expectedError := errors.New("PowerShell failed")

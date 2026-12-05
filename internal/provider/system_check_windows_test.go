@@ -86,23 +86,6 @@ func TestWindowsHealthChecksSkipHyperVForWsl(t *testing.T) {
 	}
 }
 
-func TestWindowsHealthChecksSkipCertificatesAndApipaForBuildOnlySetup(t *testing.T) {
-	var checkedPaths []string
-	checks := windowsHealthChecks(SystemCheckConfig{SetupName: definitions.SetupNameBuildOnlyEnv}, `C:\k2s`, `C:\ProgramData\K2s`, fakeWindowsHealthCheckFuncs(&checkedPaths))
-
-	results := resultsByName(healthcheck.Run(checks))
-
-	if result := results["cluster-certificates"]; result.Status != healthcheck.StatusSkip || result.Message != "not applicable, the build-only setup has no Kubernetes cluster" {
-		t.Fatalf("expected certificates check to be skipped for build-only setup, got %q (%s)", result.Status, result.Message)
-	}
-	if result := results["apipa-address"]; result.Status != healthcheck.StatusSkip {
-		t.Fatalf("expected APIPA check to be skipped for build-only setup, got %q (%s)", result.Status, result.Message)
-	}
-	if result := results["hyperv-vmms"]; result.Status != healthcheck.StatusPass {
-		t.Fatalf("expected Hyper-V check to run for build-only setup, got %q (%s)", result.Status, result.Message)
-	}
-}
-
 func TestWindowsHealthChecksSkipApipaForLinuxOnlySetup(t *testing.T) {
 	var checkedPaths []string
 	funcs := fakeWindowsHealthCheckFuncs(&checkedPaths)

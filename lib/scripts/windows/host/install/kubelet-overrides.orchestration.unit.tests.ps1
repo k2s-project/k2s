@@ -30,13 +30,6 @@ Describe 'kubelet override install orchestration' -Tag 'unit', 'ci', 'kubelet-ov
         $controlPlaneScript.IndexOf('EffectiveInstallConfigPath = $EffectiveInstallConfigPath') | Should -BeLessThan $controlPlaneScript.IndexOf('Set-UpMasterNode @masterNodeParams')
     }
 
-    It 'passes the effective snapshot through build-only control-plane setup' {
-        $buildOnlyScript = Read-RepositoryFile 'lib\scripts\windows\buildonly\install\Install.ps1'
-
-        $buildOnlyScript | Should -Match '\[string\]\s+\$EffectiveInstallConfigPath'
-        $buildOnlyScript | Should -Match 'EffectiveInstallConfigPath\s*=\s*\$EffectiveInstallConfigPath'
-    }
-
     It 'declares the additional hooks parameter on the full-upgrade function' {
         $upgradeScript = Read-RepositoryFile 'lib\scripts\windows\host\system\upgrade\Start-ClusterUpgrade.ps1'
 

@@ -70,23 +70,14 @@ function Set-Containerd-Config() {
 }
 
 function Restart-Services() {
-    param(
-        [Parameter()]
-        [String]
-        $setupType
-    )
     Write-Output 'Restarting services'
-    if ($setupType -ne $global:SetupType_BuildOnlyEnv) {
-        &$global:NssmInstallDirectory\nssm stop kubeproxy
-        &$global:NssmInstallDirectory\nssm stop kubelet
-    }
+    &$global:NssmInstallDirectory\nssm stop kubeproxy
+    &$global:NssmInstallDirectory\nssm stop kubelet
 
     &$global:NssmInstallDirectory\nssm restart containerd
 
-    if ($setupType -ne $global:SetupType_BuildOnlyEnv) {
-        &$global:NssmInstallDirectory\nssm start kubelet
-        &$global:NssmInstallDirectory\nssm start kubeproxy
-    }
+    &$global:NssmInstallDirectory\nssm start kubelet
+    &$global:NssmInstallDirectory\nssm start kubeproxy
 }
 
 $systemError = Test-SystemAvailability -Structured
@@ -167,7 +158,7 @@ $setupInfo = Get-SetupInfo
 $authJson = ExecCmdMaster 'sudo cat /root/.config/containers/auth.json' -NoLog | Out-String
 
 # Add dockerd parameters and restart docker daemon to push nondistributable artifacts and use insecure registry
-if ($setupInfo.Name -eq $global:SetupType_k2s -or $setupInfo.Name -eq $global:SetupType_BuildOnlyEnv) {
+if ($setupInfo.Name -eq $global:SetupType_k2s) {
     $storageLocalDrive = Get-StorageLocalDrive
     &"$global:NssmInstallDirectory\nssm" set docker AppParameters --exec-opt isolation=process --data-root "$storageLocalDrive\docker" --log-level debug --allow-nondistributable-artifacts "$RegistryName" --insecure-registry "$RegistryName" | Out-Null
     if ($(Get-Service -Name 'docker' -ErrorAction SilentlyContinue).Status -eq 'Running') {
@@ -182,7 +173,7 @@ if ($setupInfo.Name -eq $global:SetupType_k2s -or $setupInfo.Name -eq $global:Se
     # set authentication for containerd
     Set-Containerd-Config -RegistryName $RegistryName -authJson $authJson
 
-    Restart-Services -setupType $setupInfo.Name
+    Restart-Services
 }
 
 Set-ConfigValue -Path $global:SetupJsonFile -Key $global:ConfigKey_LoggedInRegistry -Value $RegistryName

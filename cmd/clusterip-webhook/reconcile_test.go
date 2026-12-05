@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -366,7 +367,7 @@ var _ = Describe("Service reconciliation", func() {
 			f.runPasses()
 
 			Expect(f.deleted()).To(HaveLen(1))
-			Expect(f.actions("create", "services")).To(Equal(2))
+			Expect(f.createAttempts()).To(HaveLen(2))
 			record := logs.record(message)
 			expectOutcome(record, level, restored)
 			Expect(record["error"]).To(ContainSubstring("denied"))
@@ -398,7 +399,7 @@ var _ = Describe("Service reconciliation", func() {
 		f.runPasses()
 
 		Expect(time.Since(started)).To(BeNumerically(">=", defaultRecreateBudget.retryDelay))
-		Expect(f.actions("create", "services")).To(Equal(2))
+		Expect(f.createAttempts()).To(HaveLen(2))
 		Expect(f.created()).To(HaveLen(1))
 		Expect(f.created()[0].service.Spec.ClusterIP).To(BeEmpty())
 	})
@@ -411,7 +412,7 @@ var _ = Describe("Service reconciliation", func() {
 		f.runPasses()
 
 		Expect(f.deleted()).To(HaveLen(1))
-		Expect(f.actions("create", "services")).To(Equal(1))
+		Expect(f.createAttempts()).To(HaveLen(1))
 		Expect(f.created()).To(BeEmpty())
 	})
 
@@ -533,6 +534,293 @@ var _ = Describe("Service reconciliation", func() {
 		Expect(f.markers.canIssue()).To(BeFalse())
 		response := f.admit(newService("team-a", "web", map[string]string{"app": "web"}))
 		Expect(patchPaths(response)).To(Equal([]string{"/spec/clusterIP"}))
+	})
+
+	Describe("dry-run of a recreate", func() {
+		const skipped = "[Reconcile] Leaving Service unchanged, a dry-run create of its replacement failed"
+		gr := servicesResource.GroupResource()
+		servicesURL := "https://kube-apiserver/api/v1/namespaces/team-a/services?dryRun=All&fieldManager=" + webhookFieldManager
+
+		DescribeTable("never deletes a Service whose replacement the kube-apiserver does not admit",
+			func(err error) {
+				f := newClusterFixture()
+				svc := f.windowsScenario()
+				before := f.services()
+				logs := captureLogs()
+				f.failDryRuns(err)
+
+				f.runPasses()
+
+				Expect(f.dryRuns()).To(HaveLen(1))
+				Expect(f.serviceWrites()).To(BeEmpty())
+				Expect(f.deleted()).To(BeEmpty())
+				Expect(f.created()).To(BeEmpty())
+				Expect(f.services()).To(Equal(before))
+				record := logs.record(skipped)
+				Expect(record).To(HaveKeyWithValue(slog.LevelKey, "WARN"))
+				Expect(record).To(HaveKeyWithValue("namespace", svc.Namespace))
+				Expect(record).To(HaveKeyWithValue("name", svc.Name))
+				Expect(record).To(HaveKeyWithValue("clusterIP", svc.Spec.ClusterIP))
+				Expect(record).To(HaveKeyWithValue("error", err.Error()))
+				Expect(logs.records("[Reconcile] Recreated Service")).To(BeEmpty())
+			},
+			Entry("for an owner reference that blocks the deletion of an owner whose finalizers the webhook may not update",
+				ownerReferenceDenial()),
+			Entry("for an owner reference that blocks the deletion of an owner of an unknown kind",
+				k8serrors.NewForbidden(gr, "web", errors.New("cannot set blockOwnerDeletion in this case because cannot find "+
+					`RESTMapping for APIVersion example.com/v1 Kind App: no matches for kind "App" in version "example.com/v1"`))),
+			Entry("for another admission plugin", forbidden()),
+			Entry("for the webhook, which has no free IP", webhookDenial("clusterip.k2s.io", metav1.Status{
+				Message: "failed to allocate ClusterIP for windows service: no free IPs in windows subnet (range 172.21.1.50 - 172.21.1.254)",
+			})),
+			Entry("for a webhook that reports that the Service exists",
+				webhookDenial("deny.example.com", alreadyExists().(k8serrors.APIStatus).Status())),
+			Entry("for a webhook that reports an exhausted quota",
+				webhookDenial("deny.example.com", quotaExceeded().(k8serrors.APIStatus).Status())),
+			Entry("for a policy", policyDenial(metav1.StatusReasonInvalid, http.StatusUnprocessableEntity,
+				"Services must not block the deletion of their owner")),
+			Entry("for a policy that reports an exhausted quota", policyDenial(metav1.StatusReasonForbidden, http.StatusForbidden,
+				"exceeded quota: team-quota, requested: services=1, used: services=1, limited: services=1")),
+			Entry("for a ResourceQuota whose usage is unknown",
+				k8serrors.NewForbidden(gr, "web", errors.New("status unknown for quota: team-quota, resources: services"))),
+			Entry("for a resource that no ResourceQuota covers",
+				k8serrors.NewForbidden(gr, "web", errors.New("insufficient quota to consume: services"))),
+			Entry("for a ResourceQuota that cannot be evaluated",
+				k8serrors.NewForbidden(gr, "web", errors.New("failed quota: team-quota: no evaluator for services"))),
+			Entry("for an exhausted quota of another Service", k8serrors.NewForbidden(gr, "api",
+				errors.New("exceeded quota: team-quota, requested: services=1, used: services=1, limited: services=1"))),
+			Entry("for another Service that exists", k8serrors.NewAlreadyExists(gr, "api")),
+			Entry("for a Service that is being deleted", beingDeleted()),
+			Entry("as invalid", k8serrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Service").GroupKind(), "web",
+				field.ErrorList{field.Invalid(field.NewPath("spec", "clusterIPs").Index(0), "172.21.1.50",
+					"failed to allocate IP 172.21.1.50: provided IP is not in the valid range. The range of valid IPs is 172.21.0.0/24")})),
+			Entry("as a bad request", k8serrors.NewBadRequest("the server rejected our request for an unknown reason")),
+			Entry("for an internal error", k8serrors.NewInternalError(errors.New("etcdserver: request timed out"))),
+			Entry("while the kube-apiserver is unavailable", k8serrors.NewServiceUnavailable("unavailable")),
+			Entry("while the kube-apiserver throttles requests",
+				k8serrors.NewTooManyRequests("the server has received too many requests and has asked us to try again later", 1)),
+			Entry("as unauthorized", k8serrors.NewUnauthorized("Unauthorized")),
+			Entry("by the authorization", k8serrors.NewForbidden(gr, "", errors.New(`User "system:serviceaccount:k2s-webhook:clusterip-webhook" `+
+				`cannot create resource "services" in API group "" in the namespace "team-a"`))),
+			Entry("after a timeout", &url.Error{Op: "Post", URL: servicesURL, Err: context.DeadlineExceeded}),
+			Entry("after a connection reset", &url.Error{Op: "Post", URL: servicesURL,
+				Err: errors.New("read tcp 172.21.0.5:41234->172.21.0.1:443: read: connection reset by peer")}),
+		)
+
+		DescribeTable("checks an owner reference that blocks the deletion of its owner before the delete",
+			func(permitted bool) {
+				f := newClusterFixture()
+				svc := f.windowsScenario()
+				svc.OwnerReferences = []metav1.OwnerReference{{
+					APIVersion: "example.com/v1", Kind: "App", Name: "web", UID: "owner",
+					Controller: new(true), BlockOwnerDeletion: new(true),
+				}}
+				f.updateService(svc)
+				before := f.services()
+				logs := captureLogs()
+				// The OwnerReferencesPermissionEnforcement admission plugin denies a
+				// create, dry-run or not, of a Service with an owner reference that
+				// blocks the deletion of its owner, unless the webhook may update the
+				// finalizers of the owner.
+				f.clientset.PrependReactor("create", "services", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					sent := action.(k8stesting.CreateAction).GetObject().(*corev1.Service)
+					blocking := slices.ContainsFunc(sent.OwnerReferences, func(ref metav1.OwnerReference) bool {
+						return ref.BlockOwnerDeletion != nil && *ref.BlockOwnerDeletion
+					})
+					if blocking && !permitted {
+						return true, nil, ownerReferenceDenial()
+					}
+					return false, nil, nil
+				})
+
+				f.runPasses()
+
+				dryRuns := f.dryRuns()
+				Expect(dryRuns).To(HaveLen(1))
+				Expect(dryRuns[0].GetObject()).To(HaveField("OwnerReferences", Equal(svc.OwnerReferences)))
+				if !permitted {
+					Expect(f.serviceWrites()).To(BeEmpty())
+					Expect(f.services()).To(Equal(before))
+					Expect(logs.record(skipped)).To(HaveKeyWithValue("error", ownerReferenceDenial().Error()))
+					return
+				}
+				Expect(f.serviceWrites()).To(Equal([]string{"delete", "create"}))
+				created := f.created()
+				Expect(created).To(HaveLen(1))
+				Expect(created[0].service.OwnerReferences).To(Equal(svc.OwnerReferences))
+				Expect(f.services()).To(HaveKeyWithValue("team-a/web", HaveField("OwnerReferences", Equal(svc.OwnerReferences))))
+				Expect(logs.records(skipped)).To(BeEmpty())
+			},
+			Entry("and recreates the Service if the webhook may update the finalizers of the owner", true),
+			Entry("and leaves the Service unchanged if the webhook may not", false),
+		)
+
+		DescribeTable("deletes a Service only after a dry-run of its replacement",
+			func(prepare func(f *clusterFixture)) {
+				f := newClusterFixture()
+				svc := f.windowsScenario()
+				logs := captureLogs()
+				prepare(f)
+
+				f.runPasses()
+
+				var requests []string
+				for _, action := range f.clientset.Actions() {
+					verb := action.GetVerb()
+					if action.GetResource().Resource != "services" || verb == "get" || verb == "list" || verb == "watch" {
+						continue
+					}
+					if isDryRunCreate(action) {
+						verb = "dry-run " + verb
+					}
+					requests = append(requests, verb)
+				}
+				Expect(requests).To(Equal([]string{"dry-run create", "delete", "create"}))
+				dryRun := f.dryRuns()[0]
+				Expect(dryRun.GetNamespace()).To(Equal(svc.Namespace))
+				Expect(dryRun.GetCreateOptions()).To(Equal(
+					metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}, FieldManager: webhookFieldManager}))
+				created := f.created()
+				Expect(created).To(HaveLen(1))
+				Expect(dryRun.GetObject()).To(Equal(created[0].service))
+				Expect(f.deleted()).To(Equal([]deleteRecord{{
+					namespace:     svc.Namespace,
+					name:          svc.Name,
+					preconditions: &metav1.Preconditions{UID: new(svc.UID), ResourceVersion: new(svc.ResourceVersion)},
+				}}))
+				Expect(logs.records(skipped)).To(BeEmpty())
+				Expect(logs.records("[Reconcile] Recreated Service")).To(HaveLen(1))
+			},
+			Entry("that the kube-apiserver admits", func(f *clusterFixture) {
+				f.clientset.PrependReactor("create", "services", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if isDryRunCreate(action) {
+						return true, action.(k8stesting.CreateAction).GetObject(), nil
+					}
+					return false, nil, nil
+				})
+			}),
+			Entry("that fails only because the Service exists", func(*clusterFixture) {}),
+			Entry("that fails only because the Service uses up a ResourceQuota of the namespace", func(f *clusterFixture) {
+				f.failDryRuns(quotaExceeded())
+			}),
+		)
+
+		It("requests no node ports, which the Service holds, but keeps them for the replacement", func() {
+			f := newClusterFixture()
+			svc := f.windowsScenario()
+			svc.Spec.Type = corev1.ServiceTypeNodePort
+			svc.Spec.Ports = []corev1.ServicePort{
+				{Name: "http", Protocol: corev1.ProtocolTCP, Port: 80, TargetPort: intstr.FromInt32(8080), NodePort: 30080},
+				{Name: "https", Protocol: corev1.ProtocolTCP, Port: 443, TargetPort: intstr.FromInt32(8443), NodePort: 30443},
+			}
+			f.updateService(svc)
+
+			f.runPasses()
+
+			created := f.created()
+			Expect(created).To(HaveLen(1))
+			Expect(created[0].service.Spec.Ports).To(Equal(svc.Spec.Ports))
+			Expect(f.services()).To(HaveKeyWithValue("team-a/web", HaveField("Spec.Ports", Equal(svc.Spec.Ports))))
+			dryRuns := f.dryRuns()
+			Expect(dryRuns).To(HaveLen(1))
+			expected := created[0].service.DeepCopy()
+			for i := range expected.Spec.Ports {
+				expected.Spec.Ports[i].NodePort = 0
+			}
+			Expect(dryRuns[0].GetObject()).To(Equal(expected))
+		})
+
+		DescribeTable("does not recreate a Service that changes during the dry-run",
+			func(change func(f *clusterFixture, svc *corev1.Service) error, reason string) {
+				f := newClusterFixture()
+				svc := f.windowsScenario()
+				logs := captureLogs()
+				var once sync.Once
+				var changeErr error
+				f.clientset.PrependReactor("create", "services", func(action k8stesting.Action) (bool, runtime.Object, error) {
+					if isDryRunCreate(action) {
+						once.Do(func() { changeErr = change(f, svc) })
+					}
+					return false, nil, nil
+				})
+
+				f.runPasses()
+
+				Expect(changeErr).NotTo(HaveOccurred())
+				Expect(f.dryRuns()).To(HaveLen(1))
+				Expect(f.serviceWrites()).To(Equal([]string{"delete"}))
+				Expect(f.deleted()).To(BeEmpty())
+				Expect(f.created()).To(BeEmpty())
+				Expect(logs.record("[Reconcile] Service changed or was deleted concurrently, skipping")).To(
+					HaveKeyWithValue("reason", ContainSubstring(reason)))
+			},
+			Entry("by an update", func(f *clusterFixture, svc *corev1.Service) error {
+				updated := svc.DeepCopy()
+				updated.Labels = map[string]string{"changed": "true"}
+				updated.ResourceVersion = nextResourceVersion(svc.ResourceVersion)
+				return f.clientset.Tracker().Update(servicesResource, updated, updated.Namespace)
+			}, "precondition"),
+			Entry("by a delete", func(f *clusterFixture, svc *corev1.Service) error {
+				return f.clientset.Tracker().Delete(servicesResource, svc.Namespace, svc.Name)
+			}, "not found"),
+			Entry("by a recreate", func(f *clusterFixture, svc *corev1.Service) error {
+				if err := f.clientset.Tracker().Delete(servicesResource, svc.Namespace, svc.Name); err != nil {
+					return err
+				}
+				successor := svc.DeepCopy()
+				successor.UID = "successor"
+				return f.clientset.Tracker().Add(successor)
+			}, "precondition"),
+		)
+
+		It("does not delete a Service once it is stopped during the dry-run", func() {
+			f := newClusterFixture()
+			f.windowsScenario()
+			before := f.services()
+			logs := captureLogs()
+			f.clientset.PrependReactor("create", "services", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				if isDryRunCreate(action) {
+					f.reconciler.stop()
+				}
+				return false, nil, nil
+			})
+
+			f.runPasses()
+
+			Expect(f.dryRuns()).To(HaveLen(1))
+			Expect(f.serviceWrites()).To(BeEmpty())
+			Expect(f.services()).To(Equal(before))
+			Expect(logs.records(skipped)).To(BeEmpty())
+		})
+
+		It("lets a shutdown cancel a dry-run that hangs", func() {
+			f := newClusterFixture()
+			f.windowsScenario()
+			before := f.services()
+			logs := captureLogs()
+			sent := make(chan struct{})
+			var once sync.Once
+			clientset := &deadlineClientset{Clientset: f.clientset, hangDryRuns: true, beforeCreate: func(*corev1.Service) {
+				once.Do(func() { close(sent) })
+			}}
+			f.reconciler.clientset = clientset
+			f.reconciler.start()
+			Eventually(sent).Should(BeClosed())
+			started := time.Now()
+
+			f.reconciler.shutdown(reconcilerShutdownTimeout)
+
+			Expect(time.Since(started)).To(BeNumerically("<", time.Second))
+			Expect(f.reconciler.done).To(BeClosed())
+			creates := clientset.recorded()
+			Expect(creates).To(HaveLen(1))
+			Expect(creates[0].dryRun).To(BeTrue())
+			Expect(creates[0].left).To(BeNumerically("~", preflightTimeout, time.Second))
+			Expect(creates[0].err).To(MatchError(context.Canceled))
+			Expect(f.serviceWrites()).To(BeEmpty())
+			Expect(f.services()).To(Equal(before))
+			Expect(logs.records(skipped)).To(BeEmpty())
+		})
 	})
 
 	Describe("retries of a recreate", func() {
@@ -1020,7 +1308,7 @@ var _ = Describe("Service reconciliation", func() {
 				record := logs.record("[Reconcile] Failed to restore Service, it must be recreated manually")
 				expectOutcome(record, "ERROR", false)
 				Expect(record).To(HaveKeyWithValue("restoreError", ContainSubstring("provided IP is already allocated")))
-				Expect(f.actions("create", "services")).To(Equal(2))
+				Expect(f.createAttempts()).To(HaveLen(2))
 				services := f.services()
 				Expect(services).NotTo(HaveKey("team-a/web"))
 				Expect(services).To(HaveKeyWithValue("team-b/api", And(
@@ -1234,7 +1522,7 @@ var _ = Describe("Service reconciliation", func() {
 			logs := captureLogs()
 			// The kube-apiserver is unavailable for 10 probes, then admits them
 			// without the webhook until it reaches the admission server.
-			f.failCreates(slices.Repeat([]error{k8serrors.NewServiceUnavailable("unavailable")}, 10)...)
+			f.failDryRuns(slices.Repeat([]error{k8serrors.NewServiceUnavailable("unavailable")}, 10)...)
 			probes := 0
 			rec.clientset = &deadlineClientset{Clientset: f.clientset, beforeCreate: func(sent *corev1.Service) {
 				probes++
@@ -1581,8 +1869,17 @@ func (f *clusterFixture) registerReactors() {
 	f.clientset.PrependReactor("create", "services", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		create := action.(k8stesting.CreateActionImpl)
 		sent := create.GetObject().(*corev1.Service).DeepCopy()
-		// A dry-run create is admitted but never persisted.
-		if slices.Contains(create.GetCreateOptions().DryRun, metav1.DryRunAll) {
+		// A dry-run create is admitted but never persisted. As in the
+		// kube-apiserver, it fails before the admission if it requests a node
+		// port that a stored Service holds, and its last check fails if the
+		// Service exists.
+		if isDryRunCreate(action) {
+			if err := f.nodePortAllocated(sent); err != nil {
+				return true, nil, err
+			}
+			if _, err := f.clientset.Tracker().Get(servicesResource, create.GetNamespace(), sent.Name); err == nil {
+				return true, nil, k8serrors.NewAlreadyExists(servicesResource.GroupResource(), sent.Name)
+			}
 			return true, sent, nil
 		}
 		svc := sent.DeepCopy()
@@ -1599,12 +1896,25 @@ func (f *clusterFixture) registerReactors() {
 	})
 }
 
-// failCreates makes the next creates of Services fail with errs, in order.
+// failCreates makes the next creates of Services that are no dry-run fail with
+// errs, in order.
 func (f *clusterFixture) failCreates(errs ...error) {
-	f.clientset.PrependReactor("create", "services", func(k8stesting.Action) (bool, runtime.Object, error) {
+	f.failNext(false, errs)
+}
+
+// failDryRuns makes the next dry-run creates of Services fail with errs, in
+// order.
+func (f *clusterFixture) failDryRuns(errs ...error) {
+	f.failNext(true, errs)
+}
+
+// failNext makes the next creates of Services fail with errs, in order, that
+// are a dry-run if dryRun is set and no dry-run otherwise.
+func (f *clusterFixture) failNext(dryRun bool, errs []error) {
+	f.clientset.PrependReactor("create", "services", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
-		if len(errs) == 0 {
+		if isDryRunCreate(action) != dryRun || len(errs) == 0 {
 			return false, nil, nil
 		}
 		err := errs[0]
@@ -1613,11 +1923,22 @@ func (f *clusterFixture) failCreates(errs ...error) {
 	})
 }
 
-// onCreate lets decide fail every create of a Service: the create fails with
-// the error that decide returns for the sent Service, or proceeds if it is nil.
-// decide runs while the clientset is locked, so it may only use the tracker.
+// isDryRunCreate reports whether action is a dry-run create, which the
+// kube-apiserver admits but never persists.
+func isDryRunCreate(action k8stesting.Action) bool {
+	create, ok := action.(k8stesting.CreateActionImpl)
+	return ok && slices.Contains(create.GetCreateOptions().DryRun, metav1.DryRunAll)
+}
+
+// onCreate lets decide fail every create of a Service that is no dry-run: the
+// create fails with the error that decide returns for the sent Service, or
+// proceeds if it is nil. decide runs while the clientset is locked, so it may
+// only use the tracker.
 func (f *clusterFixture) onCreate(decide func(*corev1.Service) error) {
 	f.clientset.PrependReactor("create", "services", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if isDryRunCreate(action) {
+			return false, nil, nil
+		}
 		if err := decide(action.(k8stesting.CreateAction).GetObject().(*corev1.Service)); err != nil {
 			return true, nil, err
 		}
@@ -1643,6 +1964,30 @@ func (f *clusterFixture) enforceUniqueClusterIPs() {
 		}
 		return nil
 	})
+}
+
+// nodePortAllocated returns the error of the kube-apiserver for a dry-run
+// create of sent that requests a node port that a stored Service holds: unlike
+// a clusterIP, a dry-run checks that a requested node port is free. It runs
+// while the clientset is locked, so it only uses the tracker.
+func (f *clusterFixture) nodePortAllocated(sent *corev1.Service) error {
+	list, err := f.clientset.Tracker().List(servicesResource, corev1.SchemeGroupVersion.WithKind("Service"), "")
+	if err != nil {
+		return err
+	}
+	for i, port := range sent.Spec.Ports {
+		if port.NodePort == 0 {
+			continue
+		}
+		for _, stored := range list.(*corev1.ServiceList).Items {
+			if slices.ContainsFunc(stored.Spec.Ports, func(held corev1.ServicePort) bool { return held.NodePort == port.NodePort }) {
+				return k8serrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Service").GroupKind(), sent.Name,
+					field.ErrorList{field.Invalid(field.NewPath("spec", "ports").Index(i).Child("nodePort"), port.NodePort,
+						"provided port is already allocated")})
+			}
+		}
+	}
+	return nil
 }
 
 func (f *clusterFixture) nextUID() types.UID {
@@ -1809,24 +2154,38 @@ func (f *clusterFixture) actions(verb, resource string) int {
 	return count
 }
 
-// createAttempts returns the Services that creates sent, including failed ones.
+// createAttempts returns the Services that creates sent, including failed ones
+// but no dry-runs.
 func (f *clusterFixture) createAttempts() []*corev1.Service {
 	var attempts []*corev1.Service
 	for _, action := range f.clientset.Actions() {
-		if create, ok := action.(k8stesting.CreateAction); ok && action.GetResource().Resource == "services" {
+		if create, ok := action.(k8stesting.CreateAction); ok && action.GetResource().Resource == "services" &&
+			!isDryRunCreate(action) {
 			attempts = append(attempts, create.GetObject().(*corev1.Service).DeepCopy())
 		}
 	}
 	return attempts
 }
 
+// dryRuns returns the dry-run creates of Services, including failed ones.
+func (f *clusterFixture) dryRuns() []k8stesting.CreateActionImpl {
+	var dryRuns []k8stesting.CreateActionImpl
+	for _, action := range f.clientset.Actions() {
+		if isDryRunCreate(action) && action.GetResource().Resource == "services" {
+			dryRuns = append(dryRuns, action.(k8stesting.CreateActionImpl))
+		}
+	}
+	return dryRuns
+}
+
 // serviceWrites returns the verbs of the requests that changed Services,
-// including failed ones.
+// including failed ones. Dry-runs change nothing.
 func (f *clusterFixture) serviceWrites() []string {
 	var verbs []string
 	for _, action := range f.clientset.Actions() {
 		verb := action.GetVerb()
-		if action.GetResource().Resource == "services" && verb != "get" && verb != "list" && verb != "watch" {
+		if action.GetResource().Resource == "services" && verb != "get" && verb != "list" && verb != "watch" &&
+			!isDryRunCreate(action) {
 			verbs = append(verbs, verb)
 		}
 	}
@@ -2033,6 +2392,42 @@ func quotaExceeded() error {
 		errors.New("exceeded quota: team-quota, requested: services=1, used: services=1, limited: services=1"))
 }
 
+// ownerReferenceDenial is the error of the OwnerReferencesPermissionEnforcement
+// admission plugin for a Service web with an owner reference that blocks the
+// deletion of an owner whose finalizers the webhook may not update.
+func ownerReferenceDenial() error {
+	return k8serrors.NewForbidden(servicesResource.GroupResource(), "web", errors.New(
+		"cannot set blockOwnerDeletion if an ownerReference refers to a resource you can't set finalizers on: , <nil>"))
+}
+
+// beingDeleted is the error of the kube-apiserver for a create of a Service web
+// while a Service web exists that is being deleted.
+func beingDeleted() error {
+	err := k8serrors.NewAlreadyExists(servicesResource.GroupResource(), "web")
+	err.ErrStatus.Message = "object is being deleted: " + err.ErrStatus.Message
+	return err
+}
+
+// webhookDenial is the error of the kube-apiserver for a request that the
+// admission webhook name denied with result.
+func webhookDenial(name string, result metav1.Status) error {
+	result.Code = max(result.Code, http.StatusBadRequest)
+	result.Status = metav1.StatusFailure
+	result.Message = fmt.Sprintf("admission webhook %q denied the request: %s", name, result.Message)
+	return &k8serrors.StatusError{ErrStatus: result}
+}
+
+// policyDenial is the error of the kube-apiserver for a Service web that a
+// ValidatingAdmissionPolicy denied with reason, its code and message.
+func policyDenial(reason metav1.StatusReason, code int32, message string) error {
+	message = "ValidatingAdmissionPolicy 'deny' with binding 'deny' denied request: " + message
+	err := k8serrors.NewForbidden(servicesResource.GroupResource(), "web", errors.New(message))
+	err.ErrStatus.Reason = reason
+	err.ErrStatus.Code = code
+	err.ErrStatus.Details.Causes = append(err.ErrStatus.Details.Causes, metav1.StatusCause{Message: message})
+	return err
+}
+
 // clusterIPAllocated is the error of the kube-apiserver for a Service name that
 // requests the clusterIP ip of another Service.
 func clusterIPAllocated(name, ip string) error {
@@ -2139,13 +2534,15 @@ func reservedUntil(allocator *IPAllocator, ip string) time.Time {
 // deadlineClientset honors the deadlines of Service requests, which the fake
 // clientset ignores: a create that hang selects waits for its deadline, as one
 // to an unresponsive kube-apiserver does, and a delete waits deleteDelay first.
-// It records the deadline, the time left until it when the create was sent and
-// the result of every create. afterDelete runs after every successful delete
-// and beforeCreate before every create; both run outside the lock of the fake
-// clientset, so they may admit Services.
+// Dry-run creates pass through unless hangDryRuns makes all of them wait. It
+// records the dry-run, the deadline, the time left until it when the create
+// was sent and the result of every create that may wait. afterDelete runs after
+// every successful delete and beforeCreate before every create; both run
+// outside the lock of the fake clientset, so they may admit Services.
 type deadlineClientset struct {
 	*fake.Clientset
 	hang         func(*corev1.Service) bool
+	hangDryRuns  bool
 	deleteDelay  time.Duration
 	afterDelete  func()
 	beforeCreate func(*corev1.Service)
@@ -2155,6 +2552,7 @@ type deadlineClientset struct {
 }
 
 type deadlineCreate struct {
+	dryRun   bool
 	restore  bool
 	deadline time.Time
 	left     time.Duration
@@ -2189,11 +2587,15 @@ func (s *deadlineServices) Create(ctx context.Context, svc *corev1.Service, opts
 	if s.clientset.beforeCreate != nil {
 		s.clientset.beforeCreate(svc)
 	}
+	dryRun := slices.Contains(opts.DryRun, metav1.DryRunAll)
+	if dryRun && !s.clientset.hangDryRuns {
+		return s.ServiceInterface.Create(ctx, svc, opts)
+	}
 	deadline, _ := ctx.Deadline()
 	left := time.Until(deadline)
 	var created *corev1.Service
 	var err error
-	if s.clientset.hang != nil && s.clientset.hang(svc) {
+	if dryRun || s.clientset.hang != nil && s.clientset.hang(svc) {
 		<-ctx.Done()
 		err = &url.Error{Op: "Post", URL: "https://kube-apiserver/api/v1/namespaces/" + svc.Namespace + "/services", Err: ctx.Err()}
 	} else {
@@ -2201,7 +2603,7 @@ func (s *deadlineServices) Create(ctx context.Context, svc *corev1.Service, opts
 	}
 	s.clientset.mu.Lock()
 	s.clientset.creates = append(s.clientset.creates,
-		deadlineCreate{restore: svc.Spec.ClusterIP != "", deadline: deadline, left: left, err: err})
+		deadlineCreate{dryRun: dryRun, restore: svc.Spec.ClusterIP != "", deadline: deadline, left: left, err: err})
 	s.clientset.mu.Unlock()
 	return created, err
 }

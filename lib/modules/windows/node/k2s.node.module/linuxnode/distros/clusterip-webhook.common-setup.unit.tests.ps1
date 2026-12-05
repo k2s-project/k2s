@@ -1268,4 +1268,29 @@ Describe 'Shared webhook client authentication helpers for update and certificat
             { Assert-ClusterIPWebhookVerifyResult -Result $result -Operation 'Update' } | Should -Throw '*clusterip-webhook-auth.sh verify failed. Update aborted; no automatic rollback is performed.*'
         }
     }
+
+    It 'reports that the run may still be active for <Label>' -ForEach @(
+        @{ Label = 'a run past the local deadline'; Status = 'Unknown'; State = 'Running'; Expected = $true }
+        @{ Label = 'a run whose observation failed'; Status = 'Unknown'; State = 'Undetermined'; Expected = $true }
+        @{ Label = 'an unrecognized remote process state'; Status = 'Unknown'; State = 'Other'; Expected = $true }
+        @{ Label = 'a missing remote process state'; Status = 'Unknown'; State = $null; Expected = $true }
+        @{ Label = 'a run blocked by another active run'; Status = 'Busy'; State = 'NotStarted'; Expected = $true }
+        @{ Label = 'a confirmed failure'; Status = 'Failed'; State = 'Exited'; Expected = $false }
+        @{ Label = 'a confirmed success'; Status = 'Succeeded'; State = 'Exited'; Expected = $false }
+        @{ Label = 'a run that was not started'; Status = 'StagingFailed'; State = 'NotStarted'; Expected = $false }
+        @{ Label = 'a run that vanished'; Status = 'Unknown'; State = 'Vanished'; Expected = $false }
+    ) {
+        InModuleScope $moduleName -Parameters @{ Status = $Status; State = $State; Expected = $Expected } {
+            param($Status, $State, $Expected)
+            $result = New-TestAuthResult -Command 'ensure-apiserver' -Status $Status -RemoteProcessState $State
+
+            Test-ClusterIPWebhookAuthRunActive -Result $result | Should -Be $Expected
+        }
+    }
+
+    It 'reports that the run may still be active if there is no result' {
+        InModuleScope $moduleName {
+            Test-ClusterIPWebhookAuthRunActive -Result $null | Should -BeTrue
+        }
+    }
 }

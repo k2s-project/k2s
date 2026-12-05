@@ -38,6 +38,12 @@ const (
 	// reconcilerShutdownTimeout lets an ongoing recreate finish on shutdown.
 	reconcilerShutdownTimeout = recreateTimeout + time.Second
 
+	// preflightTimeout bounds the dry-run create that precedes the delete of a
+	// recreate. It exceeds the timeout of the webhook, so that a dry-run that the
+	// webhook answers slowly still gets the decision of the kube-apiserver. A
+	// shutdown cancels the dry-run, so it does not delay the shutdown.
+	preflightTimeout = 15 * time.Second
+
 	reconcilePassTimeout = 30 * time.Second
 	sweepTimeout         = 30 * time.Second
 
@@ -567,13 +573,28 @@ func within(a, b time.Time, d time.Duration) bool {
 
 // recreate replaces svc with a copy without clusterIP, so that the admission of
 // the copy assigns an IP of the Windows subnet. All fields but the identity,
-// the status, the clusterIP and the marker are preserved. The delete only
-// succeeds if svc is unchanged; if the copy cannot be created, svc is created
-// again with its original clusterIP, which the webhook assigns to no other
-// Service meanwhile. Only creates follow the delete, so a Service that another
-// client creates with the same name meanwhile is never changed.
+// the status, the clusterIP and the marker are preserved. svc is only deleted
+// once a dry-run create of the copy, without its node ports, passed the checks
+// of the kube-apiserver that would otherwise reject the copy and the restore
+// alike, e.g. the OwnerReferencesPermissionEnforcement of owner references that
+// block the deletion of their owner. The delete only succeeds if svc is
+// unchanged; if the copy cannot be created, svc is created again with its
+// original clusterIP, which the webhook assigns to no other Service meanwhile.
+// Only creates follow the delete, so a Service that another client creates
+// with the same name meanwhile is never changed.
 func (r *reconciler) recreate(svc *corev1.Service) {
 	if r.stopCtx.Err() != nil {
+		return
+	}
+	logArgs := []any{"name", svc.Name, "namespace", svc.Namespace, "clusterIP", svc.Spec.ClusterIP}
+	replacement := replacementService(svc)
+	err := r.preflight(replacement)
+	if r.stopCtx.Err() != nil {
+		return
+	}
+	if err != nil {
+		slog.Warn("[Reconcile] Leaving Service unchanged, a dry-run create of its replacement failed",
+			append(logArgs, "error", err)...)
 		return
 	}
 	// A shutdown must not interrupt the critical section between the delete and
@@ -587,10 +608,9 @@ func (r *reconciler) recreate(svc *corev1.Service) {
 	// clusterIP is reserved before the delete and as long as a restore may run.
 	release := r.allocator.reserve(svc.Spec.ClusterIP, deadline)
 	defer release()
-	logArgs := []any{"name", svc.Name, "namespace", svc.Namespace, "clusterIP", svc.Spec.ClusterIP}
 
 	uid, resourceVersion := svc.UID, svc.ResourceVersion
-	err := r.clientset.CoreV1().Services(svc.Namespace).Delete(ctx, svc.Name, metav1.DeleteOptions{
+	err = r.clientset.CoreV1().Services(svc.Namespace).Delete(ctx, svc.Name, metav1.DeleteOptions{
 		Preconditions: &metav1.Preconditions{UID: &uid, ResourceVersion: &resourceVersion},
 	})
 	switch {
@@ -607,7 +627,6 @@ func (r *reconciler) recreate(svc *corev1.Service) {
 	// so the delete uses up the time of the replacement first. The reserve of the
 	// rollback only shrinks if the delete takes longer than timeout-rollbackReserve.
 	replaceCtx, replaceCancel := context.WithDeadline(ctx, deadline.Add(-r.budget.rollbackReserve))
-	replacement := replacementService(svc)
 	created, err := r.createService(replaceCtx, replacement, "replace")
 	replaceCancel()
 	switch {
@@ -635,6 +654,61 @@ func (r *reconciler) recreate(svc *corev1.Service) {
 	default:
 		slog.Error("[Reconcile] Failed to restore Service, it must be recreated manually",
 			append(logArgs, "restoreError", restoreErr, "restored", false)...)
+	}
+}
+
+// preflight sends a dry-run create of replacement, which the kube-apiserver
+// authorizes, admits and validates like a create but never persists. While the
+// Service that replacement replaces exists, the dry-run passes every check but
+// the last one, which fails with AlreadyExists. preflight returns nil if the
+// dry-run succeeded or failed only for a reason that the delete of the Service
+// removes, see resolvedByDelete. Otherwise it returns the error, e.g. the
+// denial of an admission plugin, policy or webhook, or a timeout. A shutdown
+// cancels the dry-run.
+//
+// The dry-run requests no node ports: the Service still holds them, and a
+// dry-run rejects a requested node port that is allocated before it runs any
+// admission. Without node ports, it allocates placeholders instead.
+func (r *reconciler) preflight(replacement *corev1.Service) error {
+	ctx, cancel := context.WithTimeout(r.stopCtx, preflightTimeout)
+	defer cancel()
+	dryRun := replacement.DeepCopy()
+	for i := range dryRun.Spec.Ports {
+		dryRun.Spec.Ports[i].NodePort = 0
+	}
+	_, err := r.clientset.CoreV1().Services(replacement.Namespace).Create(ctx, dryRun,
+		metav1.CreateOptions{DryRun: []string{metav1.DryRunAll}, FieldManager: webhookFieldManager})
+	if err == nil || resolvedByDelete(err, replacement.Name) {
+		return nil
+	}
+	return err
+}
+
+// resolvedByDelete reports whether err rejected a create of the Service name
+// only because the Service exists or uses up a ResourceQuota of the namespace,
+// which createService retries until the quota controller accounts for the
+// delete. The kube-apiserver checks both after every admission plugin, policy
+// and webhook that may deny the create otherwise. Both errors must match
+// exactly what the kube-apiserver reports: the denials of webhooks and policies
+// name their source in front of their message, so they cannot pass for either.
+func resolvedByDelete(err error, name string) bool {
+	var apiStatus k8serrors.APIStatus
+	if !errors.As(err, &apiStatus) {
+		return false
+	}
+	status := apiStatus.Status()
+	if status.Details == nil || status.Details.Group != corev1.GroupName || status.Details.Kind != "services" ||
+		status.Details.Name != name {
+		return false
+	}
+	services := corev1.Resource("services")
+	switch status.Reason {
+	case metav1.StatusReasonAlreadyExists:
+		return status.Message == k8serrors.NewAlreadyExists(services, name).Error()
+	case metav1.StatusReasonForbidden:
+		return strings.HasPrefix(status.Message, k8serrors.NewForbidden(services, name, errors.New("exceeded quota: ")).Error())
+	default:
+		return false
 	}
 }
 

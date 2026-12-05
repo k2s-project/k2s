@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -154,6 +155,14 @@ var _ = Describe("webhook manifests", func() {
 			Expect(requirement.Key).To(Equal(corev1.LabelMetadataName), hook.Name)
 			Expect(requirement.Operator).To(Equal(metav1.LabelSelectorOpNotIn), hook.Name)
 			Expect(requirement.Values).To(ConsistOf(excludedNamespaces), hook.Name)
+		}
+	})
+
+	It("time out both webhooks before the dry-run that precedes a recreate", func() {
+		Expect(webhooks.Webhooks).To(HaveLen(2))
+		for _, hook := range webhooks.Webhooks {
+			Expect(hook.TimeoutSeconds).NotTo(BeNil(), hook.Name)
+			Expect(time.Duration(*hook.TimeoutSeconds)*time.Second).To(BeNumerically("<", preflightTimeout), hook.Name)
 		}
 	})
 

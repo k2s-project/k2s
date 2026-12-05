@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: © 2026 The K2s Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Result reporting of renew.ps1 (k2s system certificate renew): the outcome is reported to the CLI exactly once, and no
-# output of a renewal step can turn a failed renewal into a reported success. renew.ps1 itself is never run: its
-# functions are loaded from the AST, the real Send-ToCli and New-Error build the CLI messages, and every step that would
-# reach the control-plane node (SSH, kubectl, Hyper-V, WSL) is a stub replaced by a mock.
+# Result reporting of renew.ps1 (k2s system certificate renew): the outcome is reported to the CLI exactly once, no
+# output of a renewal step can turn a failed renewal into a reported success, and the control plane is not stopped while
+# a clusterip-webhook-auth.sh run may still be active. renew.ps1 itself is never run: its functions are loaded from the
+# AST, the real Send-ToCli and New-Error build the CLI messages, and every step that would reach the control-plane node
+# (SSH, kubectl, Hyper-V, WSL) is a stub replaced by a mock.
 
 BeforeAll {
     $libRoot = "$PSScriptRoot\..\..\..\..\.."
@@ -34,6 +35,7 @@ BeforeAll {
     $definitions = @(
         Get-FunctionDefinition -Path "$PSScriptRoot\renew.ps1" -Name @(
             'Send-ErrorToCli',
+            'Stop-ControlPlaneIfStartedByThisScript',
             'Invoke-CertificateRenewalInControlPlane',
             'Invoke-WebhookClientCertificateRenewal',
             'Test-ClusterIPWebhookDeployed',
@@ -41,7 +43,8 @@ BeforeAll {
         Get-FunctionDefinition -Path "$libRoot\modules\windows\node\k2s.node.module\linuxnode\distros\common-setup.module.psm1" -Name @(
             'Format-ClusterIPWebhookAuthValue',
             'Get-ClusterIPWebhookAuthResultDetail',
-            'Assert-ClusterIPWebhookAuthResult')
+            'Assert-ClusterIPWebhookAuthResult',
+            'Test-ClusterIPWebhookAuthRunActive')
         Get-FunctionDefinition -Path "$libRoot\modules\windows\node\k2s.node.module\linuxnode\distros\clusterip-webhook-auth.module.psm1" -Name @(
             'New-WebhookAuthResult',
             'Set-WebhookAuthStatus',
@@ -59,7 +62,10 @@ BeforeAll {
 
     function Write-Log { param([string[]]$Messages, [switch]$Console, [switch]$Error) }
     function Start-ControlPlaneIfNotRunning { }
-    function Stop-ControlPlaneIfStartedByThisScript { }
+    # Shadow wsl.exe and the Hyper-V cmdlet: the real commands must never run.
+    function wsl { param([Parameter(ValueFromRemainingArguments = $true)]$Arguments) }
+    function Stop-VM { param([string]$Name) }
+    function Remove-KubeSwitch { }
     function Assert-CertificateExpiry { }
     function Assert-KubeApiServerHealth { param([int]$MaxWaitSeconds, [int]$RetryIntervalSeconds) }
     function Invoke-CertificateRenewalForKubeletInControlPlane { }
@@ -412,10 +418,13 @@ Describe 'renew.ps1 renewal steps' -Tag 'unit', 'ci', 'certificate' {
 
     # A step that reports a failure as output would leave its result to the caller's reading of the captured output;
     # the steps therefore return nothing and report failures only by throwing, and never write a CLI message themselves.
-    It 'Invoke-WebhookClientCertificateRenewal returns no output when the renewal succeeds' {
-        $captured = @(Invoke-WebhookClientCertificateRenewal)
+    It 'Invoke-WebhookClientCertificateRenewal returns no output and no active run when the renewal succeeds' {
+        $activeRunState = 'not set'
+
+        $captured = @(Invoke-WebhookClientCertificateRenewal -ActiveRunState ([ref]$activeRunState))
 
         $captured.Count | Should -Be 0
+        $activeRunState | Should -BeNullOrEmpty
     }
 
     It 'Invoke-WebhookClientCertificateRenewal throws and writes no CLI message when renew ends with exit code 6' {
@@ -423,9 +432,10 @@ Describe 'renew.ps1 renewal steps' -Tag 'unit', 'ci', 'certificate' {
         Mock Invoke-ClusterIPWebhookAuthCommand { $script:renewResult }
         $emitted = [System.Collections.Generic.List[object]]::new()
         $thrown = $null
+        $activeRunState = 'not set'
 
         try {
-            Invoke-WebhookClientCertificateRenewal | ForEach-Object { $emitted.Add($_) }
+            Invoke-WebhookClientCertificateRenewal -ActiveRunState ([ref]$activeRunState) | ForEach-Object { $emitted.Add($_) }
         }
         catch {
             $thrown = $_
@@ -434,6 +444,16 @@ Describe 'renew.ps1 renewal steps' -Tag 'unit', 'ci', 'certificate' {
         $thrown | Should -Not -BeNullOrEmpty
         $thrown.Exception.Message | Should -BeLike 'ClusterIP webhook client certificate renewal failed: *Manual recovery is required*'
         $emitted.Count | Should -Be 0
+        $activeRunState | Should -BeNullOrEmpty -Because 'the run has exited'
+    }
+
+    It 'Invoke-WebhookClientCertificateRenewal keeps the run active when its outcome stays unknown' {
+        Mock Invoke-ClusterIPWebhookAuthCommand { throw 'ssh.exe did not end within 120 seconds' }
+        $activeRunState = $null
+
+        { Invoke-WebhookClientCertificateRenewal -ActiveRunState ([ref]$activeRunState) } | Should -Throw 'ClusterIP webhook client certificate renewal failed: ssh.exe did not end within 120 seconds'
+
+        $activeRunState | Should -BeExactly "status 'Unknown', remote process state 'Undetermined'"
     }
 
     It 'Invoke-CertificateRenewalInControlPlane returns no output when kube-apiserver becomes healthy' {
@@ -456,5 +476,251 @@ Describe 'renew.ps1 renewal steps' -Tag 'unit', 'ci', 'certificate' {
 
         $thrown.Exception.Message | Should -BeExactly 'kube-apiserver is not healthy after certificate renewal in time'
         $emitted.Count | Should -Be 0
+    }
+}
+
+# The control plane and the vEthernet switch that the renewal started or created are stopped and removed at the end, but
+# not while the clusterip-webhook-auth.sh run of the client certificate renewal may still be active on the control-plane
+# node: that would interrupt the run while it may still be replacing, verifying or restoring the kube-apiserver client
+# certificate. Stop-ControlPlaneIfStartedByThisScript is not mocked here; wsl, Stop-VM and Remove-KubeSwitch are.
+Describe 'renew.ps1 control-plane cleanup' -Tag 'unit', 'ci', 'certificate' {
+    BeforeAll {
+        $script:controlPlaneGlobals = @('isWsl', 'isControlPlaneStartedByMe', 'isControlPlaneSwitchCreatedByMe', 'controlPlaneVMHostName', 'controlPlaneSwitchName')
+        $script:savedGlobals = @(Get-Variable -Name $script:controlPlaneGlobals -Scope Global -ErrorAction SilentlyContinue)
+
+        # Result of a renew run without an exit status, as Invoke-ClusterIPWebhookAuth reports it.
+        function New-RenewResultWithoutExitStatus {
+            param(
+                [Parameter(Mandatory = $true)][string]$Status,
+                [Parameter(Mandatory = $true)][string]$Reason,
+                [Parameter(Mandatory = $true)][string]$RemoteProcessState
+            )
+            $result = New-WebhookAuthResult -Arguments @('renew') -Attempt 1
+            $result.RunId = '20260101T000000Z-0123abcd'
+            $result.RunDirectory = '/var/lib/k2s/webhook-auth/runs/20260101T000000Z-0123abcd'
+            $result.RemoteProcessState = $RemoteProcessState
+            Set-WebhookAuthStatus -Result $result -Status $Status -Reason $Reason -Message "renew: $Reason"
+            return $result
+        }
+
+        # The [ClusterIP-Webhook][Warn] lines written to the console.
+        function Get-ConsoleWarning {
+            return @($script:logged | Where-Object { $_.Console -and $_.Message.StartsWith('[ClusterIP-Webhook][Warn] ') } | ForEach-Object { $_.Message })
+        }
+    }
+
+    AfterAll {
+        Remove-Variable -Name $script:controlPlaneGlobals -Scope Global -ErrorAction SilentlyContinue
+        foreach ($variable in $script:savedGlobals) {
+            Set-Variable -Name $variable.Name -Value $variable.Value -Scope Global
+        }
+    }
+
+    BeforeEach {
+        $EncodeStructuredOutput = $true
+        $MessageType = 'CmdResult'
+        $Force = $false
+        $global:isWsl = $false
+        $global:isControlPlaneStartedByMe = $false
+        $global:isControlPlaneSwitchCreatedByMe = $false
+        $global:controlPlaneVMHostName = 'KubeMaster'
+        $global:controlPlaneSwitchName = 'KubeSwitch'
+        # By default this command starts the control-plane VM and creates its switch (see Start-ControlPlaneIfNotRunning).
+        $script:startedByMe = $true
+        $script:switchCreatedByMe = $true
+        $script:logged = [System.Collections.Generic.List[object]]::new()
+
+        Mock Write-Log { $script:logged.Add([pscustomobject]@{ Message = "$Messages"; Console = [bool]$Console }) }
+        Mock Start-ControlPlaneIfNotRunning {
+            $global:isControlPlaneStartedByMe = $script:startedByMe
+            $global:isControlPlaneSwitchCreatedByMe = $script:switchCreatedByMe
+        }
+        Mock Assert-CertificateExpiry { $true }
+        Mock Assert-KubeApiServerHealth { $true }
+        Mock Invoke-WebhookCertificateRenewal { $true }
+        Mock Invoke-CmdOnControlPlaneViaSSHKey { [pscustomobject]@{ Success = $true; Output = 'deployment.apps/clusterip-webhook'; ExitCode = 0 } }
+        Mock Invoke-ClusterIPWebhookAuthCommand { New-RenewResult -ExitCode 0 -Log $script:SuccessLog }
+        Mock wsl { }
+        Mock Stop-VM { }
+        Mock Remove-KubeSwitch { }
+    }
+
+    Context 'the clusterip-webhook-auth.sh run may still be active' {
+        It 'keeps the control plane and the switch that this command started when <Case>' -TestCases @(
+            @{ Case = 'the run is still running at the deadline'; Status = 'Unknown'; Reason = 'Timeout'; RemoteProcessState = 'Running' }
+            @{ Case = 'the state of the run is undetermined'; Status = 'Unknown'; Reason = 'NoAnswer'; RemoteProcessState = 'Undetermined' }
+            @{ Case = 'observing the run failed locally'; Status = 'Unknown'; Reason = 'LocalError'; RemoteProcessState = 'Undetermined' }
+            @{ Case = 'another run is in progress'; Status = 'Busy'; Reason = 'RunInProgress'; RemoteProcessState = 'NotStarted' }
+            @{ Case = 'another run holds the lock'; Status = 'Busy'; Reason = 'Locked'; RemoteProcessState = 'Exited' }
+        ) {
+            $script:renewResult = if ($Reason -ceq 'Locked') {
+                New-RenewResult -ExitCode 1 -Log @("[ClusterIPWebhookAuth] ERROR: $script:LockMessage")
+            }
+            else {
+                New-RenewResultWithoutExitStatus -Status $Status -Reason $Reason -RemoteProcessState $RemoteProcessState
+            }
+            $script:renewResult.Status | Should -BeExactly $Status
+            Mock Invoke-ClusterIPWebhookAuthCommand { $script:renewResult }
+
+            $run = Invoke-RenewalUnderTest
+
+            $run.Messages.Count | Should -Be 1
+            $run.Results[0].Error.Code | Should -BeExactly 'certificate-renew-failure'
+            Should -Invoke Stop-VM -Times 0 -Exactly
+            Should -Invoke wsl -Times 0 -Exactly
+            Should -Invoke Remove-KubeSwitch -Times 0 -Exactly
+            $warnings = Get-ConsoleWarning
+            $warnings.Count | Should -Be 4
+            $warnings[0] | Should -BeLike "*may still be active on the control-plane node (status '$Status', remote process state '$RemoteProcessState')*The control plane must keep running until the run has reached a final state."
+            $warnings[1] | Should -BeLike "*control plane 'KubeMaster' that this command started is therefore not stopped."
+            $warnings[2] | Should -BeLike "*switch 'KubeSwitch' that this command created is therefore not removed."
+            $warnings[3] | Should -BeLike '*Manual recovery may be required*/var/lib/k2s/webhook-auth/runs*'
+        }
+
+        It 'keeps the control plane and the switch that this command started when <Case>' -TestCases @(
+            @{ Case = 'the command fails and the outcome is unknown' }
+            @{ Case = 'the command returns no result' }
+            @{ Case = 'the command returns two results' }
+        ) {
+            switch ($Case) {
+                'the command fails and the outcome is unknown' {
+                    Mock Invoke-ClusterIPWebhookAuthCommand { throw '[ClusterIP-Webhook] clusterip-webhook-auth.sh renew could not be run to completion: ssh.exe did not end within 120 seconds' }
+                }
+                'the command returns no result' {
+                    Mock Invoke-ClusterIPWebhookAuthCommand { }
+                }
+                'the command returns two results' {
+                    Mock Invoke-ClusterIPWebhookAuthCommand { New-RenewResult -ExitCode 0 -Log $script:SuccessLog; New-RenewResult -ExitCode 0 -Log $script:SuccessLog }
+                }
+            }
+
+            $run = Invoke-RenewalUnderTest
+
+            $run.Messages.Count | Should -Be 1
+            $run.Results[0].Error.Code | Should -BeExactly 'certificate-renew-failure'
+            Should -Invoke Stop-VM -Times 0 -Exactly
+            Should -Invoke wsl -Times 0 -Exactly
+            Should -Invoke Remove-KubeSwitch -Times 0 -Exactly
+            $warnings = Get-ConsoleWarning
+            $warnings.Count | Should -Be 4
+            $warnings[0] | Should -BeLike "*(status 'Unknown', remote process state 'Undetermined')*"
+        }
+
+        It 'does not shut down the WSL instance that this command started' {
+            $global:isWsl = $true
+            $script:switchCreatedByMe = $false
+            $script:renewResult = New-RenewResultWithoutExitStatus -Status 'Unknown' -Reason 'Timeout' -RemoteProcessState 'Running'
+            Mock Invoke-ClusterIPWebhookAuthCommand { $script:renewResult }
+
+            $run = Invoke-RenewalUnderTest
+
+            $run.Messages.Count | Should -Be 1
+            Should -Invoke wsl -Times 0 -Exactly
+            Should -Invoke Stop-VM -Times 0 -Exactly
+            Should -Invoke Remove-KubeSwitch -Times 0 -Exactly
+            $warnings = Get-ConsoleWarning
+            $warnings.Count | Should -Be 3
+            $warnings[1] | Should -BeLike "*control plane 'KubeMaster' that this command started is therefore not stopped."
+        }
+
+        It 'leaves a control plane that was already running untouched' {
+            $script:startedByMe = $false
+            $script:switchCreatedByMe = $false
+            $script:renewResult = New-RenewResultWithoutExitStatus -Status 'Unknown' -Reason 'Timeout' -RemoteProcessState 'Running'
+            Mock Invoke-ClusterIPWebhookAuthCommand { $script:renewResult }
+
+            $run = Invoke-RenewalUnderTest
+
+            $run.Messages.Count | Should -Be 1
+            Should -Invoke Stop-VM -Times 0 -Exactly
+            Should -Invoke wsl -Times 0 -Exactly
+            Should -Invoke Remove-KubeSwitch -Times 0 -Exactly
+            $warnings = Get-ConsoleWarning
+            $warnings.Count | Should -Be 2
+            $warnings[0] | Should -BeLike '*may still be active*'
+            $warnings[1] | Should -BeLike '*Manual recovery may be required*'
+        }
+    }
+
+    Context 'the clusterip-webhook-auth.sh run has ended or was not started' {
+        It 'stops the control plane and removes the switch that this command started after a successful renewal' {
+            $run = Invoke-RenewalUnderTest
+
+            $run.Messages.Count | Should -Be 1
+            $run.Results[0].Error | Should -BeNullOrEmpty
+            Should -Invoke Invoke-ClusterIPWebhookAuthCommand -Times 1 -Exactly
+            Should -Invoke Stop-VM -Times 1 -Exactly -ParameterFilter { $Name -ceq 'KubeMaster' }
+            Should -Invoke Remove-KubeSwitch -Times 1 -Exactly
+            Should -Invoke wsl -Times 0 -Exactly
+            @(Get-ConsoleWarning).Count | Should -Be 0
+        }
+
+        It 'stops the control plane and removes the switch that this command started after <Case>' -TestCases @(
+            @{ Case = 'a failed renewal (exit code 1)'; ExitCode = 1 }
+            @{ Case = 'a restored client certificate (exit code 5)'; ExitCode = 5 }
+            @{ Case = 'an unconfirmed restore (exit code 6)'; ExitCode = 6 }
+            @{ Case = 'a run ended by a signal (exit code 143)'; ExitCode = 143 }
+            @{ Case = 'a vanished run'; ExitCode = $null; Status = 'Unknown'; Reason = 'ProcessVanished'; RemoteProcessState = 'Vanished' }
+            @{ Case = 'a run that could not be staged'; ExitCode = $null; Status = 'StagingFailed'; Reason = 'Staging'; RemoteProcessState = 'NotStarted' }
+        ) {
+            $script:renewResult = if ($null -ne $ExitCode) {
+                New-RenewResult -ExitCode $ExitCode
+            }
+            else {
+                New-RenewResultWithoutExitStatus -Status $Status -Reason $Reason -RemoteProcessState $RemoteProcessState
+            }
+            Mock Invoke-ClusterIPWebhookAuthCommand { $script:renewResult }
+
+            $run = Invoke-RenewalUnderTest
+
+            $run.Messages.Count | Should -Be 1
+            $run.Results[0].Error.Code | Should -BeExactly 'certificate-renew-failure'
+            Should -Invoke Stop-VM -Times 1 -Exactly -ParameterFilter { $Name -ceq 'KubeMaster' }
+            Should -Invoke Remove-KubeSwitch -Times 1 -Exactly
+            @(Get-ConsoleWarning).Count | Should -Be 0
+        }
+
+        It 'shuts down the WSL instance that this command started after a confirmed failure' {
+            $global:isWsl = $true
+            $script:switchCreatedByMe = $false
+            $script:renewResult = New-RenewResult -ExitCode 1
+            Mock Invoke-ClusterIPWebhookAuthCommand { $script:renewResult }
+
+            $run = Invoke-RenewalUnderTest
+
+            $run.Messages.Count | Should -Be 1
+            Should -Invoke wsl -Times 1 -Exactly -ParameterFilter { @($Arguments) -ceq '--shutdown' }
+            Should -Invoke Remove-KubeSwitch -Times 0 -Exactly
+        }
+
+        It 'stops the control plane and removes the switch that this command started when a step before the webhook fails' {
+            Mock Assert-CertificateExpiry { throw 'certificate check failed' }
+
+            $run = Invoke-RenewalUnderTest
+
+            $run.Messages.Count | Should -Be 1
+            $run.Results[0].Error.Message | Should -BeExactly 'certificate check failed'
+            Should -Invoke Invoke-ClusterIPWebhookAuthCommand -Times 0 -Exactly
+            Should -Invoke Stop-VM -Times 1 -Exactly
+            Should -Invoke Remove-KubeSwitch -Times 1 -Exactly
+        }
+
+        It 'leaves a control plane that was already running untouched after <Case>' -TestCases @(
+            @{ Case = 'a successful renewal'; ExitCode = 0 }
+            @{ Case = 'a failed renewal'; ExitCode = 1 }
+        ) {
+            $script:startedByMe = $false
+            $script:switchCreatedByMe = $false
+            $script:renewResult = if ($ExitCode -eq 0) { New-RenewResult -ExitCode 0 -Log $script:SuccessLog } else { New-RenewResult -ExitCode $ExitCode }
+            Mock Invoke-ClusterIPWebhookAuthCommand { $script:renewResult }
+
+            $run = Invoke-RenewalUnderTest
+
+            $run.Messages.Count | Should -Be 1
+            Should -Invoke Stop-VM -Times 0 -Exactly
+            Should -Invoke wsl -Times 0 -Exactly
+            Should -Invoke Remove-KubeSwitch -Times 0 -Exactly
+            @(Get-ConsoleWarning).Count | Should -Be 0
+        }
     }
 }

@@ -1810,6 +1810,26 @@ function Assert-ClusterIPWebhookVerifyResult {
     Assert-ClusterIPWebhookAuthResult -Result $Result -Command 'verify' -Operation $Operation
 }
 
+<#
+.SYNOPSIS
+Whether a clusterip-webhook-auth.sh run may still be active on the control-plane node after a failed command.
+.DESCRIPTION
+Only the remote process states Exited, NotStarted and Vanished show that the run has ended or never started. Running,
+Undetermined, any other state and a missing result (Invoke-ClusterIPWebhookAuthCommand threw) mean that the run may
+still change kube-apiserver or its client credentials. Busy means that another run holds the lock and is still active.
+While this returns $true, the caller must not stop the control plane or roll back.
+#>
+function Test-ClusterIPWebhookAuthRunActive {
+    param([AllowNull()]$Result)
+    if ($null -eq $Result -or @($Result).Count -ne 1) {
+        return $true
+    }
+    if ("$($Result.Status)" -ceq 'Busy') {
+        return $true
+    }
+    return ("$($Result.RemoteProcessState)" -cnotin @('Exited', 'NotStarted', 'Vanished'))
+}
+
 function Set-K2sLinuxKubeletOverride {
     param(
         [Parameter(Mandatory = $true)]
@@ -3182,4 +3202,5 @@ Set-CrioOfflineImageRetention,
 Export-SystemImageArchivesToWindowsHost,
 Invoke-ClusterIPWebhookAuthCommand,
 Assert-ClusterIPWebhookAuthResult,
-Assert-ClusterIPWebhookVerifyResult
+Assert-ClusterIPWebhookVerifyResult,
+Test-ClusterIPWebhookAuthRunActive

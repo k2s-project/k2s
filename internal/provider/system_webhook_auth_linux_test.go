@@ -8,6 +8,7 @@ package provider
 import (
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -85,9 +86,9 @@ var _ = Describe("linuxSystemProvider.renewWebhookClientCertificate", func() {
 
 var _ = Describe("linuxSystemProvider.renewWebhookCertificates", func() {
 	const (
-		query   = "kubectl get deployment clusterip-webhook -n k2s-webhook --ignore-not-found -o name"
-		restart = "kubectl rollout restart deployment/clusterip-webhook -n k2s-webhook"
-		status  = "kubectl rollout status deployment/clusterip-webhook -n k2s-webhook --timeout=120s"
+		query   = "kubectl --kubeconfig /etc/kubernetes/admin.conf get deployment clusterip-webhook -n k2s-webhook --ignore-not-found -o name"
+		restart = "kubectl --kubeconfig /etc/kubernetes/admin.conf rollout restart deployment/clusterip-webhook -n k2s-webhook"
+		status  = "kubectl --kubeconfig /etc/kubernetes/admin.conf rollout status deployment/clusterip-webhook -n k2s-webhook --timeout=120s"
 	)
 	var (
 		original   func(string, ...string) ([]byte, error)
@@ -134,6 +135,15 @@ var _ = Describe("linuxSystemProvider.renewWebhookCertificates", func() {
 
 		Expect(err).ToNot(HaveOccurred())
 		Expect(calls).To(Equal([]string{query, restart, status, renew + " --force"}))
+	})
+
+	It("uses the local admin kubeconfig even when KUBECONFIG of the caller points to another cluster", func() {
+		GinkgoT().Setenv("KUBECONFIG", filepath.Join(GinkgoT().TempDir(), "other-cluster.conf"))
+
+		err := (&linuxSystemProvider{installDir: installDir}).renewWebhookCertificates(false)
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(calls).To(Equal([]string{query, restart, status, renew}))
 	})
 
 	It("finds the deployment next to warnings of kubectl", func() {

@@ -246,7 +246,9 @@ func (p *linuxSystemProvider) CertificateRenew(cfg SystemCertRenewConfig) error 
 
 // renewWebhookCertificates renews the serving certificate of the clusterip-webhook by restarting its deployment (the
 // init container generates a fresh certificate on each Pod start), then the client certificate with which
-// kube-apiserver authenticates to the webhook. Both are skipped only when the deployment does not exist.
+// kube-apiserver authenticates to the webhook. Both are skipped only when the deployment does not exist. kubectl uses
+// the admin kubeconfig of the local cluster, so the KUBECONFIG or current context of the caller cannot select another
+// cluster.
 func (p *linuxSystemProvider) renewWebhookCertificates(force bool) error {
 	slog.Info("[System] Renewing clusterip-webhook certificate")
 	deployed, err := clusterIPWebhookDeployed()
@@ -260,12 +262,12 @@ func (p *linuxSystemProvider) renewWebhookCertificates(force bool) error {
 		return nil
 	}
 
-	if out, err := linuxRunCombinedOutput("kubectl", "rollout", "restart",
+	if out, err := linuxRunCombinedOutput("kubectl", "--kubeconfig", linuxAdminKubeconfig, "rollout", "restart",
 		"deployment/clusterip-webhook", "-n", "k2s-webhook"); err != nil {
 		return fmt.Errorf("failed to restart clusterip-webhook deployment: %w\n%s", err, out)
 	}
 
-	if out, err := linuxRunCombinedOutput("kubectl", "rollout", "status",
+	if out, err := linuxRunCombinedOutput("kubectl", "--kubeconfig", linuxAdminKubeconfig, "rollout", "status",
 		"deployment/clusterip-webhook", "-n", "k2s-webhook", "--timeout=120s"); err != nil {
 		return fmt.Errorf("clusterip-webhook deployment did not become ready: %w\n%s", err, out)
 	}
@@ -274,12 +276,12 @@ func (p *linuxSystemProvider) renewWebhookCertificates(force bool) error {
 	return p.renewWebhookClientCertificate(force)
 }
 
-// clusterIPWebhookDeployed reports whether the clusterip-webhook deployment exists. kubectl exits with 1 for every
-// error, so a missing deployment is recognised only by the empty output of --ignore-not-found; a failed query or
-// unexpected output is an error and never means "not deployed".
+// clusterIPWebhookDeployed reports whether the clusterip-webhook deployment exists in the local cluster. kubectl exits
+// with 1 for every error, so a missing deployment is recognised only by the empty output of --ignore-not-found; a
+// failed query or unexpected output is an error and never means "not deployed".
 func clusterIPWebhookDeployed() (bool, error) {
-	out, err := linuxRunCombinedOutput("kubectl", "get", "deployment", "clusterip-webhook",
-		"-n", "k2s-webhook", "--ignore-not-found", "-o", "name")
+	out, err := linuxRunCombinedOutput("kubectl", "--kubeconfig", linuxAdminKubeconfig, "get", "deployment",
+		"clusterip-webhook", "-n", "k2s-webhook", "--ignore-not-found", "-o", "name")
 	if err != nil {
 		return false, fmt.Errorf("kubectl get failed: %w\n%s", err, out)
 	}

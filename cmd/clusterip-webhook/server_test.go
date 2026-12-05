@@ -27,6 +27,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -89,6 +90,12 @@ var _ = Describe("client CA file", func() {
 			Expect(err).NotTo(HaveOccurred())
 			return append(certificatePEM(ca.certificate), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: key})...)
 		}, `contains a "EC PRIVATE KEY" block`),
+		Entry("when it contains a block of another type", func() []byte {
+			return pem.EncodeToMemory(&pem.Block{Type: "TRUSTED CERTIFICATE", Bytes: newTestCA(nil).certificate.Raw})
+		}, `contains a "TRUSTED CERTIFICATE" block`),
+		Entry("when a certificate has PEM headers", func() []byte {
+			return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Headers: map[string]string{"Comment": "client CA"}, Bytes: newTestCA(nil).certificate.Raw})
+		}, "has PEM headers"),
 		Entry("when it contains a certificate that is not a CA", func() []byte {
 			return certificatePEM(newTestCA(nil).issue(nil).Leaf)
 		}, "is not a CA certificate"),
@@ -102,6 +109,89 @@ var _ = Describe("client CA file", func() {
 				ca.NotBefore, ca.NotAfter = time.Now().Add(time.Hour), time.Now().Add(2*time.Hour)
 			}).certificate)
 		}, "is only valid from"),
+	)
+
+	// Each entry returns the valid certificates before the offending content,
+	// the offending content and the valid certificates after it. pem.Decode
+	// skips such content, so the valid certificates alone would be trusted.
+	DescribeTable("is refused at the line where malformed PEM data or other content starts",
+		func(content func(ca func() []byte) (valid, invalid, rest []byte)) {
+			valid, invalid, rest := content(func() []byte { return certificatePEM(newTestCA(nil).certificate) })
+			path := filepath.Join(GinkgoT().TempDir(), "ca.crt")
+			Expect(os.WriteFile(path, slices.Concat(valid, invalid, rest), 0o600)).To(Succeed())
+
+			clientCAs, err := loadClientCAs(path)
+
+			line := bytes.Count(valid, []byte("\n")) + 1
+			Expect(err).To(MatchError(ContainSubstring("contains malformed PEM data or content other than certificates starting at line %d", line)))
+			Expect(clientCAs).To(BeNil())
+		},
+		Entry("when text precedes the certificates", func(ca func() []byte) ([]byte, []byte, []byte) {
+			return nil, []byte("# client CA\n"), ca()
+		}),
+		Entry("when text separates the certificates", func(ca func() []byte) ([]byte, []byte, []byte) {
+			return ca(), []byte("not a certificate\n"), ca()
+		}),
+		Entry("when text follows the certificates", func(ca func() []byte) ([]byte, []byte, []byte) {
+			return ca(), []byte("not a certificate\n"), nil
+		}),
+		Entry("when the last certificate is truncated", func(ca func() []byte) ([]byte, []byte, []byte) {
+			return ca(), truncatedPEM(ca()), nil
+		}),
+		Entry("when a truncated certificate precedes another one", func(ca func() []byte) ([]byte, []byte, []byte) {
+			return ca(), truncatedPEM(ca()), ca()
+		}),
+		Entry("when the base64 data of a certificate is damaged", func(ca func() []byte) ([]byte, []byte, []byte) {
+			return ca(), bytes.Replace(ca(), []byte("\n"), []byte("\n!"), 1), ca()
+		}),
+		Entry("when the END line of a certificate does not match its BEGIN line", func(ca func() []byte) ([]byte, []byte, []byte) {
+			return ca(), bytes.Replace(ca(), []byte("END CERTIFICATE"), []byte("END X509 CRL"), 1), ca()
+		}),
+		Entry("when text follows the END line of a certificate", func(ca func() []byte) ([]byte, []byte, []byte) {
+			return ca(), bytes.Replace(ca(), []byte("END CERTIFICATE-----"), []byte("END CERTIFICATE----- CA 2"), 1), nil
+		}),
+		Entry("when the END line of a certificate runs into the next certificate", func(ca func() []byte) ([]byte, []byte, []byte) {
+			return ca(), bytes.TrimSuffix(ca(), []byte("CERTIFICATE-----\n")), ca()
+		}),
+		Entry("when a certificate is indented", func(ca func() []byte) ([]byte, []byte, []byte) {
+			return ca(), slices.Concat([]byte("  "), bytes.ReplaceAll(ca(), []byte("\n"), []byte("\n  "))), nil
+		}),
+		Entry("when it starts with a byte order mark", func(ca func() []byte) ([]byte, []byte, []byte) {
+			return nil, slices.Concat([]byte("\xef\xbb\xbf"), ca()), ca()
+		}),
+		Entry("when it ends with a truncated private key", func(ca func() []byte) ([]byte, []byte, []byte) {
+			key, err := x509.MarshalECPrivateKey(newTestKey())
+			Expect(err).NotTo(HaveOccurred())
+			return ca(), truncatedPEM(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: key})), nil
+		}),
+	)
+
+	DescribeTable("trusts every CA certificate",
+		func(bundle func(first, second []byte) []byte) {
+			first, second := newTestCA(nil), newTestCA(nil)
+			path := filepath.Join(GinkgoT().TempDir(), "ca.crt")
+			Expect(os.WriteFile(path, bundle(certificatePEM(first.certificate), certificatePEM(second.certificate)), 0o600)).To(Succeed())
+
+			clientCAs, err := loadClientCAs(path)
+
+			Expect(err).NotTo(HaveOccurred())
+			verify := func(ca testCA) error {
+				_, err := ca.issue(nil).Leaf.Verify(x509.VerifyOptions{Roots: clientCAs, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+				return err
+			}
+			Expect(verify(first)).To(Succeed())
+			Expect(verify(second)).To(Succeed())
+			Expect(verify(newTestCA(nil))).To(MatchError(ContainSubstring("certificate signed by unknown authority")))
+		},
+		Entry("when it holds several certificates", func(first, second []byte) []byte {
+			return slices.Concat(first, second)
+		}),
+		Entry("when blank lines and CRLF line endings surround the certificates", func(first, second []byte) []byte {
+			return bytes.ReplaceAll(slices.Concat([]byte("\n"), first, []byte("\n \t\n"), second, []byte("\n")), []byte("\n"), []byte("\r\n"))
+		}),
+		Entry("when its last line has no line break", func(first, second []byte) []byte {
+			return bytes.TrimSuffix(slices.Concat(first, second), []byte("\n"))
+		}),
 	)
 
 	It("is refused when it is missing", func() {
@@ -287,6 +377,19 @@ var _ = Describe("webhook start-up", func() {
 
 		Expect(exitCode).To(Equal(1), output)
 		Expect(output).To(ContainSubstring("is not a CA certificate"))
+		Expect(output).NotTo(ContainSubstring(nextStep))
+	})
+
+	It("fails when malformed PEM data follows the CA certificate", func() {
+		path := filepath.Join(GinkgoT().TempDir(), "ca.crt")
+		content := slices.Concat(certificatePEM(newTestCA(nil).certificate), truncatedPEM(certificatePEM(newTestCA(nil).certificate)))
+		Expect(os.WriteFile(path, content, 0o600)).To(Succeed())
+
+		exitCode, output := runWebhook("--client-ca-file=" + path)
+
+		Expect(exitCode).To(Equal(1), output)
+		Expect(output).To(ContainSubstring("Failed to load client CA"))
+		Expect(output).To(ContainSubstring("malformed PEM data"))
 		Expect(output).NotTo(ContainSubstring(nextStep))
 	})
 
@@ -713,6 +816,12 @@ func signCertificate(template, issuer *x509.Certificate, key, issuerKey *ecdsa.P
 
 func certificatePEM(certificate *x509.Certificate) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Raw})
+}
+
+// truncatedPEM returns the BEGIN line and the next two lines of a PEM block, as
+// if the file had been cut off.
+func truncatedPEM(block []byte) []byte {
+	return bytes.Join(bytes.SplitAfter(block, []byte("\n"))[:3], nil)
 }
 
 // runWebhook starts main() with the given arguments in a child process and

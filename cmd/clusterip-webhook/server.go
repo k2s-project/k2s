@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -22,42 +23,56 @@ const (
 
 // loadClientCAs reads the CA certificates that the client certificate of the
 // kube-apiserver must chain to. The file must contain nothing but currently
-// valid CA certificates, so that the admission listener never starts with a
-// missing, empty or unintended trust anchor.
+// valid CA certificates, separated by whitespace at most, so that the
+// admission listener never starts with a missing, empty, incomplete or
+// unintended trust anchor. Errors name the line of the offending content.
 func loadClientCAs(path string) (*x509.CertPool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("read client CA file: %w", err)
 	}
 
+	pemBegin := []byte("-----BEGIN ")
+	if !bytes.Contains(data, pemBegin) {
+		return nil, fmt.Errorf("client CA file %q contains no certificate", path)
+	}
+
+	// pem.Decode silently skips text and blocks that it cannot decode, and
+	// returns the next block that it can. A block is therefore only accepted
+	// if the data consumed by pem.Decode starts with its BEGIN line and holds
+	// no other one. Only RFC 7468 whitespace may surround the blocks. As data
+	// holds a BEGIN line, the loop adds a certificate or fails, so the
+	// returned pool is never empty.
+	const whitespace = "\t\n\v\f\r "
 	pool := x509.NewCertPool()
 	now := time.Now()
-	found := false
-	for {
-		var block *pem.Block
-		block, data = pem.Decode(data)
-		if block == nil {
-			break
+	rest := bytes.TrimLeft(data, whitespace)
+	for len(rest) > 0 {
+		line := bytes.Count(data[:len(data)-len(rest)], []byte("\n")) + 1
+		block, next := pem.Decode(rest)
+		consumed := rest[:len(rest)-len(next)]
+		if block == nil || !bytes.HasPrefix(consumed, pemBegin) || bytes.Count(consumed, pemBegin) != 1 {
+			return nil, fmt.Errorf("client CA file %q contains malformed PEM data or content other than certificates starting at line %d", path, line)
 		}
 		if block.Type != "CERTIFICATE" {
-			return nil, fmt.Errorf("client CA file %q contains a %q block, only certificates are allowed", path, block.Type)
+			return nil, fmt.Errorf("client CA file %q contains a %q block at line %d, only certificates are allowed", path, block.Type, line)
+		}
+		if len(block.Headers) != 0 {
+			return nil, fmt.Errorf("certificate at line %d in client CA file %q has PEM headers, which are not allowed", line, path)
 		}
 		cert, err := x509.ParseCertificate(block.Bytes)
 		if err != nil {
-			return nil, fmt.Errorf("parse certificate in client CA file %q: %w", path, err)
+			return nil, fmt.Errorf("parse certificate at line %d in client CA file %q: %w", line, path, err)
 		}
 		if !cert.BasicConstraintsValid || !cert.IsCA {
-			return nil, fmt.Errorf("certificate %q in client CA file %q is not a CA certificate", cert.Subject, path)
+			return nil, fmt.Errorf("certificate %q at line %d in client CA file %q is not a CA certificate", cert.Subject, line, path)
 		}
 		if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
-			return nil, fmt.Errorf("CA certificate %q in client CA file %q is only valid from %s to %s",
-				cert.Subject, path, cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
+			return nil, fmt.Errorf("CA certificate %q at line %d in client CA file %q is only valid from %s to %s",
+				cert.Subject, line, path, cert.NotBefore.Format(time.RFC3339), cert.NotAfter.Format(time.RFC3339))
 		}
 		pool.AddCert(cert)
-		found = true
-	}
-	if !found {
-		return nil, fmt.Errorf("client CA file %q contains no certificate", path)
+		rest = bytes.TrimLeft(next, whitespace)
 	}
 
 	return pool, nil

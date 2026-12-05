@@ -92,7 +92,6 @@ Linux host support is experimental: the Linux provider registry prints an `[EXPE
 | Host (default) | `k2s` | Windows | Linux VM (control plane + worker) | Full mixed-OS cluster |
 | Host + Linux-Only | `k2s` + `--linux-only` | Windows | Linux VM (control plane only) | Linux-only workloads |
 | Host + WSL 2 | `k2s` + `--wsl` | Windows | Linux VM via WSL 2 | Lighter footprint, shared kernel |
-| Development-Only | `buildonly` | Windows | Linux VM | Container image building only, no K8s |
 | Linux Host | `k2s` | Linux (Debian 13) | Windows VM (worker, optional) | **Experimental** — Inverted setup, Linux-native control plane |
 
 See [Hosting Variants](../user-guide/hosting-variants.md) and the [Features Matrix](hosting-variants-features-matrix.md) for detailed comparisons.
@@ -154,8 +153,8 @@ The Go CLI uses a **provider pattern** to abstract all platform-specific operati
 │  StructuredResult          │ │   lifecycle)              │
 │                            │ │  Status, addons, checks → │
 │  Supports all setup types  │ │  Go + kubectl, crictl,    │
-│  (k2s, linux-only,         │ │  buildah, nerdctl, ssh    │
-│  buildonly)                │ │  No PowerShell dependency │
+│  (k2s, linux-only)         │ │  buildah, nerdctl, ssh    │
+│                            │ │  No PowerShell dependency │
 └────────────────────────────┘ └───────────────────────────┘
 ```
 
@@ -338,7 +337,7 @@ See [Security Features](../security/security-features.md) for details.
 | **CLI orchestration** | `lib/scripts/windows/host/` | Top-level Windows scripts invoked by `k2s.exe`: install, start, stop, uninstall, status, image management, system operations, and shared script helpers. |
 | **Host provisioning** | `smallsetup/` | Windows host environment bootstrap: loopback adapter, HNS network, kubeadm flags, Go build script (`common/BuildGoExe.ps1`), debug helpers, network repair scripts. |
 | **Addon lifecycle** | `addons/` | Per-addon Enable/Disable/Backup/Restore/Update/Get-Status scripts and Kubernetes manifests. |
-| **Multi-variant installs** | `lib/scripts/windows/buildonly/`, `lib/scripts/windows/linuxonly/` | Variant-specific install/uninstall/start/stop scripts. |
+| **Linux-only installs** | `lib/scripts/windows/linuxonly/` | Variant-specific install/uninstall/start/stop scripts. |
 | **Worker node setup** | `lib/scripts/windows/worker/` | Setup scripts for Windows-hosted Windows and Linux worker nodes. |
 | **Control plane** | `lib/scripts/control-plane/` | Control-plane Install/Start/Stop/Uninstall scripts. |
 | **Packaging** | `lib/scripts/windows/host/system/package/` | Full and delta package creation, image acquisition, signing, Debian diff, addon packaging. |
@@ -358,7 +357,7 @@ legacy `lib/scripts/{k2s,linuxonly,buildonly,worker}/` and
 
 | Host | Script locations | Module locations | Implementation boundary |
 |---|---|---|---|
-| Windows | `lib/scripts/windows/{host,linuxonly,buildonly,worker}/` | `lib/modules/windows/{common,infra,cluster,node}/` | Go providers dispatch to PowerShell entry scripts; PowerShell modules own host operations. |
+| Windows | `lib/scripts/windows/{host,linuxonly,worker}/` | `lib/modules/windows/{common,infra,cluster,node}/` | Go providers dispatch to PowerShell entry scripts; PowerShell modules own host operations. |
 | Debian 13 | `lib/scripts/linux/debian/{host,linuxonly,worker}/` | `lib/modules/linux/{common,infra,cluster,node,networking,services}/` | Go providers dispatch lifecycle operations to Bash entry scripts; Bash modules own install, start, stop, uninstall, and compact. `k2s status` remains Go-native to preserve typed status output. `worker/` contains worker-node automation (`bare-metal/Add.sh`). |
 
 `cfg/nodeextension/<os>/` contains only operating-system-specific assets used

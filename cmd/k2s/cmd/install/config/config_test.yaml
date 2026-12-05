@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-kind: buildonly
+kind: k2s
 apiVersion: v1
 nodes:
   - role: control-plane # required

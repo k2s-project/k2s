@@ -105,7 +105,6 @@ $global:L2BridgeSwitchName = 'cbr0'
 $global:SetupJsonFile = "$global:K2sConfigDir\setup.json"
 $global:KubernetesImagesJson = "$global:K2sConfigDir\kubernetes_images.json"
 $global:SetupType_k2s = 'k2s'
-$global:SetupType_BuildOnlyEnv = 'BuildOnlyEnv'
 $global:ConfigKey_LoggedInRegistry = 'LoggedInRegistry'
 $global:ConfigKey_UsedStorageLocalDriveLetter = 'UsedStorageLocalDriveLetter'
 $global:ConfigKey_ControlPlaneNodeHostname = 'ControlPlaneNodeHostname'

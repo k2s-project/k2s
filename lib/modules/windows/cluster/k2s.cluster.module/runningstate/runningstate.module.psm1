@@ -61,7 +61,7 @@ function Get-RunningState {
         [Parameter(Mandatory = $false)]
         [string]$SetupName = $(throw 'SetupName not specified')
     )
-    if ($SetupName -ne 'k2s' -and $SetupName -ne 'BuildOnlyEnv') {
+    if ($SetupName -ne 'k2s') {
         throw "cannot get running state for invalid setup type '$SetupName'"
     }   
 

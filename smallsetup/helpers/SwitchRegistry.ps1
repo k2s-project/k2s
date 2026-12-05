@@ -186,7 +186,7 @@ Login-Buildah -registry $RegistryName
 Write-Log "buildah registry login completed in $([int]$buildahLoginStopwatch.Elapsed.TotalSeconds)s." -Console
 
 # Add dockerd parameters and restart docker daemon to push nondistributable artifacts and use insecure registry
-if ($setupInfo.Name -eq $global:SetupType_k2s -or $setupInfo.Name -eq $global:SetupType_BuildOnlyEnv) {
+if ($setupInfo.Name -eq $global:SetupType_k2s) {
     $storageLocalDrive = Get-StorageLocalDrive
     Write-DockerServiceDiagnostics -Stage 'before-docker-config'
     Write-Log "Configuring docker daemon for registry '$RegistryName'" -Console

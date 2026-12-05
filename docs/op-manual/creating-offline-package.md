@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 ## *K2s* Offline Package
 *K2s* provides support for creating an offline installation package[^1].
 
-[^1]: Creating of and installing from an offline package is currently supported for [Host Variant](../user-guide/hosting-variants.md#host-default) and [Development-Only](../user-guide/hosting-variants.md#development-only) only.
+[^1]: Creating of and installing from an offline package is currently supported for the [Host Variant](../user-guide/hosting-variants.md#host-default) only.
 
 No *K2s* cluster must be installed in order to create an offline package.
 
@@ -40,7 +40,7 @@ The `--addons-list` flag works with both *Dev* (default) and *Lite* profiles.
 
 The *Lite* profile reduces package size by excluding optional build artifacts and large intermediate artifacts. Documentation and test code for delivered components remain included: when all addons are packaged, addon tests are included as well; when `--addons-list` limits the delivery, only tests for the selected addons are kept.
 
-When running the aforementioned command and no *K2s* variant has been installed on the current system yet, the [Development-Only Variant](../user-guide/hosting-variants.md#development-only) will be installed in order to create an offline package (which requires an internet connection). If all dependencies are already available locally due to prior installation of *K2s*, the offline package creation does not require internet connection.
+When no *K2s* variant is installed on the current system yet, package creation downloads the artifacts it needs, which requires an internet connection. If all dependencies are already available locally due to a previous installation of *K2s*, the offline package creation does not require an internet connection.
 
 ??? info "Offline Package Creation Diagram"
 ```mermaid

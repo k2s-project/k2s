@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: © 2025 The K2s Authors
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
 # SPDX-License-Identifier: Apache-2.0
 
 <#
@@ -360,12 +360,26 @@ $debianPackageDiff = $null
 $offlineDebInfo = $null
 $imageDiffResult = $null
 $guestConfigDiff = $null
+$linuxContainerdStack = $null
 if ($SpecialSkippedFiles -contains 'Kubemaster-Base.vhdx') {
         $vhdxPhase = Start-Phase 'VHDXAnalysis'
         Write-Log '[VHDXAnalysis] Analyzing Debian packages in Kubemaster-Base.vhdx...' -Console
                 $debianPackageDiff = Get-SkippedFileDebianPackageDiff -OldRoot $oldExtract -NewRoot $newExtract -FileName 'Kubemaster-Base.vhdx' -QueryImages:(-not $SkipImageDelta) -QueryConfigHashes -KeepNewVmAlive:$true
         if ($debianPackageDiff.Processed) {
             Write-Log ("[VHDXAnalysis] Debian package diff: Added={0} Changed={1} Removed={2}" -f $debianPackageDiff.AddedCount, $debianPackageDiff.ChangedCount, $debianPackageDiff.RemovedCount) -Console
+
+            if ($debianPackageDiff.NewVmContext) {
+                try {
+                    $linuxContainerdStack = Get-GuestContainerdStack -VmContext $debianPackageDiff.NewVmContext
+                }
+                catch {
+                    Remove-K2sHvEnvironment -Context $debianPackageDiff.NewVmContext
+                    throw
+                }
+            }
+            else {
+                Write-Log '[ContainerdStack][Warning] The new base image VM is not available; the delta cannot update clusters whose Linux nodes run containerd' -Console
+            }
 
             # Process image delta if enabled
             if (-not $SkipImageDelta) {
@@ -750,6 +764,7 @@ $manifestContext = @{
     OfflineDebInfo      = $offlineDebInfo
     ImageDiffResult     = $imageDiffResult
     GuestConfigDiff     = $guestConfigDiff
+    LinuxContainerdStack = $linuxContainerdStack
 }
 $manifestPath = New-DeltaManifest -Context $manifestContext
 Stop-Phase 'Manifest' $manifestPhase

@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: © 2025 The K2s Authors
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
 # SPDX-License-Identifier: Apache-2.0
 
 # Guest configuration file diff helpers for delta packaging
@@ -58,6 +58,48 @@ function Test-GuestConfigSkippedPath {
     }
 
     return $false
+}
+
+<#
+.SYNOPSIS
+    Reads the versions of the containerd stack (containerd, runc, nerdctl, BuildKit) in the running guest VM.
+
+.DESCRIPTION
+    The delta manifest records these versions: a cluster whose Linux nodes run containerd accepts only a
+    delta that was built from a base image with the same stack.
+
+.PARAMETER VmContext
+    PSCustomObject with VM connection context (GuestIp, ...) of the running VM.
+
+.OUTPUTS
+    Ordered table of component name to version, or $null if the base image has no containerd stack.
+    Throws if the stack cannot be read or is incomplete.
+#>
+function Get-GuestContainerdStack {
+    param(
+        [Parameter(Mandatory = $true)]
+        [pscustomobject] $VmContext
+    )
+
+    $probe = Invoke-K2sGuestCmd -GuestIp $VmContext.GuestIp -Command (Get-ContainerdStackProbeCommand)
+    if (-not $probe.Success) {
+        throw "[ContainerdStack] Reading the containerd stack of the new base image failed: $($probe.ErrorMessage)"
+    }
+
+    $stack = ConvertFrom-ContainerdStackProbeOutput -Output $probe.Output
+    switch ($stack.State) {
+        'Present' {
+            Write-Log ('[ContainerdStack] containerd stack of the new base image: {0}' -f (($stack.Versions.Keys | ForEach-Object { "$_ $($stack.Versions[$_])" }) -join ', ')) -Console
+            return $stack.Versions
+        }
+        'Absent' {
+            Write-Log '[ContainerdStack][Warning] The new base image has no containerd stack; the delta cannot update clusters whose Linux nodes run containerd' -Console
+            return $null
+        }
+        default {
+            throw "[ContainerdStack] The containerd stack of the new base image is incomplete: $($stack.Errors -join '; ')"
+        }
+    }
 }
 
 <#

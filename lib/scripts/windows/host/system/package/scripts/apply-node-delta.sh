@@ -5,6 +5,10 @@
 # Apply node delta package updates
 # This script is copied into a node delta package and executed on the Linux worker node
 # to apply package changes (add/remove/upgrade), import bundled images, and refresh kubelet runtime state.
+#
+# Usage: apply-node-delta.sh [--linux-runtime crio|containerd] [os dir]
+# Without --linux-runtime the runtime is taken from the K2s setup of the node, or detected: a running
+# containerd that K2s installed means containerd, otherwise CRI-O.
 
 set -euo pipefail
 
@@ -18,11 +22,36 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
+if ! declare -F k2s_log >/dev/null; then
+    k2s_log() { local level="$1"; shift; echo "[node-delta][$level] $*" >&2; }
+fi
+# bundled into the node delta package by New-K2sNodeDeltaPackage.ps1 (lib/modules/linux/node/runtime.sh)
+source "$SCRIPT_DIR/runtime.sh"
+
 PKG_ROOT=packages
 REMOVED_FILE=packages.removed
 IMAGES_REMOVED_FILE=images.removed
 IMAGES_DIR=images
-OS_DIR="${1:-}"
+OS_DIR=''
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --linux-runtime)
+            K2S_LINUX_RUNTIME="${2:?--linux-runtime needs crio or containerd}"
+            shift 2
+            ;;
+        *)
+            OS_DIR="$1"
+            shift
+            ;;
+    esac
+done
+
+if [[ -z "${K2S_LINUX_RUNTIME:-}" && ! -f "${K2S_CONFIG_DIR:-/var/lib/k2s}/setup.json" ]] \
+    && k2s_runtime_containerd_is_managed && systemctl is-active --quiet containerd; then
+    K2S_LINUX_RUNTIME=containerd
+fi
+k2s_runtime_load
+echo "[node-delta] Linux container runtime: $(k2s_runtime_name)"
 
 remove_image_best_effort() {
     local image_ref="$1"
@@ -66,6 +95,14 @@ else
     fi
 fi
 
+# a reinstalled CRI-O package can enable its service again; a node runs exactly one runtime
+if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    if ! k2s_runtime_disable crio; then
+        echo "[node-delta][error] CRI-O is still active on a containerd node" >&2
+        exit 1
+    fi
+fi
+
 # Purge removed packages (supports package names and .deb filenames)
 if [[ -f "$REMOVED_FILE" ]]; then
     echo "[node-delta] Purging removed packages"
@@ -105,7 +142,11 @@ if [[ -d "$IMAGES_DIR" ]]; then
         echo "[node-delta] Loading ${#TARFILES[@]} container images"
         for tarfile in "${TARFILES[@]}"; do
             echo "[node-delta] Importing image: $(basename "$tarfile")"
-            if ! buildah pull oci-archive:"$tarfile" 2>&1; then
+            if ! bash -c "$(k2s_runtime_image_import_command "$tarfile")" 2>&1; then
+                if [[ "$(k2s_runtime_name)" == containerd ]]; then
+                    echo "[node-delta][error] Failed to import image: $(basename "$tarfile")" >&2
+                    exit 1
+                fi
                 echo "[node-delta][warn] Failed to import image: $(basename "$tarfile")"
             fi
         done

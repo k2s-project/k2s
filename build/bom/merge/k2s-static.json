@@ -557,6 +557,190 @@
       "type": "application"
     },
     {
+      "group": "https://github.com/containerd/containerd/releases/download/v2.4.3/containerd-2.4.3-linux-amd64.tar.gz",
+      "name": "containerd",
+      "version": "v2.4.3",
+      "description": "",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0",
+            "url": "https://github.com/containerd/containerd/blob/main/LICENSE"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "sw360:projectName",
+          "value": "k2s:core:pkg:executables"
+        }
+      ],
+      "purl": "pkg:github/containerd/containerd@v2.4.3",
+      "type": "application"
+    },
+    {
+      "group": "https://github.com/opencontainers/runc/releases/download/v1.5.3/runc.amd64",
+      "name": "runc",
+      "version": "v1.5.3",
+      "description": "",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0",
+            "url": "https://github.com/opencontainers/runc/blob/main/LICENSE"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "sw360:projectName",
+          "value": "k2s:core:pkg:executables"
+        }
+      ],
+      "purl": "pkg:github/opencontainers/runc@v1.5.3",
+      "type": "application"
+    },
+    {
+      "group": "https://github.com/containerd/nerdctl/releases/download/v2.4.2/nerdctl-2.4.2-linux-amd64.tar.gz",
+      "name": "nerdctl",
+      "version": "v2.4.2",
+      "description": "",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0",
+            "url": "https://github.com/containerd/nerdctl/blob/main/LICENSE"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "sw360:projectName",
+          "value": "k2s:core:pkg:executables"
+        }
+      ],
+      "purl": "pkg:github/containerd/nerdctl@v2.4.2",
+      "type": "application"
+    },
+    {
+      "group": "https://github.com/moby/buildkit/releases/download/v0.35.1/buildkit-v0.35.1.linux-amd64.tar.gz",
+      "name": "buildkit",
+      "version": "v0.35.1",
+      "description": "",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0",
+            "url": "https://github.com/moby/buildkit/blob/master/LICENSE"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "sw360:projectName",
+          "value": "k2s:core:pkg:executables"
+        }
+      ],
+      "purl": "pkg:github/moby/buildkit@v0.35.1",
+      "type": "application"
+    },
+    {
+      "group": "https://github.com/containerd/containerd/releases/download/v2.4.3/containerd-2.4.3-linux-arm64.tar.gz",
+      "name": "containerd",
+      "version": "v2.4.3",
+      "description": "",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0",
+            "url": "https://github.com/containerd/containerd/blob/main/LICENSE"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "sw360:projectName",
+          "value": "k2s:core:pkg:executables"
+        }
+      ],
+      "purl": "pkg:github/containerd/containerd@v2.4.3",
+      "type": "application"
+    },
+    {
+      "group": "https://github.com/opencontainers/runc/releases/download/v1.5.3/runc.arm64",
+      "name": "runc",
+      "version": "v1.5.3",
+      "description": "",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0",
+            "url": "https://github.com/opencontainers/runc/blob/main/LICENSE"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "sw360:projectName",
+          "value": "k2s:core:pkg:executables"
+        }
+      ],
+      "purl": "pkg:github/opencontainers/runc@v1.5.3",
+      "type": "application"
+    },
+    {
+      "group": "https://github.com/containerd/nerdctl/releases/download/v2.4.2/nerdctl-2.4.2-linux-arm64.tar.gz",
+      "name": "nerdctl",
+      "version": "v2.4.2",
+      "description": "",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0",
+            "url": "https://github.com/containerd/nerdctl/blob/main/LICENSE"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "sw360:projectName",
+          "value": "k2s:core:pkg:executables"
+        }
+      ],
+      "purl": "pkg:github/containerd/nerdctl@v2.4.2",
+      "type": "application"
+    },
+    {
+      "group": "https://github.com/moby/buildkit/releases/download/v0.35.1/buildkit-v0.35.1.linux-arm64.tar.gz",
+      "name": "buildkit",
+      "version": "v0.35.1",
+      "description": "",
+      "scope": "required",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0",
+            "url": "https://github.com/moby/buildkit/blob/master/LICENSE"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "sw360:projectName",
+          "value": "k2s:core:pkg:executables"
+        }
+      ],
+      "purl": "pkg:github/moby/buildkit@v0.35.1",
+      "type": "application"
+    },
+    {
       "group": "https://github.com/stedolan/jq/releases/download/jq-1.8.2/jq-win64.exe",
       "name": "jq",
       "version": "v1.8.2",

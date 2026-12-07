@@ -1352,6 +1352,49 @@ Describe 'PrepareClusterUpgrade PV backup validation' -Tag 'unit', 'ci', 'upgrad
 		Join-Path $backupDir 'pv\pv-a-backup-metadata.json' | Should -Exist
 		$pvBackupPath.Value | Should -Be (Join-Path $backupDir 'pv')
 	}
+
+	Context 'image backup' {
+		BeforeEach {
+			Mock -ModuleName $moduleName Backup-AllPersistentVolumes { return (New-PVBackupReport) }
+			Mock -ModuleName $moduleName Get-CrictlExePath { return 'C:\k\bin\crictl.exe' }
+			Mock -ModuleName $moduleName Get-K2sImageList { return @(@{ repository = 'app'; tag = 'v1'; node = 'kubemaster' }, @{ repository = 'win'; tag = 'v1'; node = 'host' }) }
+			Mock -ModuleName $moduleName Test-BackupDiskSpace { return $true }
+			$imagesBackupPath = [ref]''
+		}
+
+		It 'aborts before the uninstall when <Name>' -TestCases @(
+			@{ Name = 'an image export fails'; Result = @{ Success = $false; Images = @(@{ Repository = 'app'; Tag = 'v1' }); FailedImages = @(@{ Repository = 'win'; Tag = 'v1' }) }; Expected = '*The following user images could not be exported: win:v1*' },
+			@{ Name = 'the backup reports a failure without failed images'; Result = @{ Success = $false; Images = @(); FailedImages = @() }; Expected = '*could not be exported*' }
+		) {
+			param($Result, $Expected)
+			$script:imageBackupMockResult = $Result
+			Mock -ModuleName $moduleName Backup-K2sImages { return $script:imageBackupMockResult }
+
+			{ PrepareClusterUpgrade -SkipResources -BackupDir $backupDir -coresVM ([ref]0) -memoryVM ([ref]0) -storageVM ([ref]0) -enabledAddonsList ([ref]$null) -hooksBackupPath ([ref]'') -logFilePathBeforeUninstall ([ref]'') -imagesBackupPath $imagesBackupPath -pvBackupPath $pvBackupPath } | Should -Throw "$Expected*Upgrade aborted before uninstalling the current cluster*--skip-images*"
+
+			Should -Invoke -ModuleName $moduleName Backup-LogFile -Exactly 0 -Scope It
+		}
+
+		It 'aborts before exporting any image when the disk space is insufficient' {
+			Mock -ModuleName $moduleName Test-BackupDiskSpace { return $false }
+			Mock -ModuleName $moduleName Backup-K2sImages { }
+
+			{ PrepareClusterUpgrade -SkipResources -BackupDir $backupDir -coresVM ([ref]0) -memoryVM ([ref]0) -storageVM ([ref]0) -enabledAddonsList ([ref]$null) -hooksBackupPath ([ref]'') -logFilePathBeforeUninstall ([ref]'') -imagesBackupPath $imagesBackupPath -pvBackupPath $pvBackupPath } | Should -Throw '*Insufficient disk space for the backup of 2 user images*Upgrade aborted before uninstalling*'
+
+			Should -Invoke -ModuleName $moduleName Backup-K2sImages -Exactly 0 -Scope It
+			Should -Invoke -ModuleName $moduleName Backup-LogFile -Exactly 0 -Scope It
+		}
+
+		It 'continues when every user image was exported' {
+			Mock -ModuleName $moduleName Backup-K2sImages { return @{ Success = $true; Images = @(@{}, @{}); FailedImages = @() } }
+
+			$result = PrepareClusterUpgrade -SkipResources -BackupDir $backupDir -coresVM ([ref]0) -memoryVM ([ref]0) -storageVM ([ref]0) -enabledAddonsList ([ref]$null) -hooksBackupPath ([ref]'') -logFilePathBeforeUninstall ([ref]'') -imagesBackupPath $imagesBackupPath -pvBackupPath $pvBackupPath
+
+			$result | Should -BeTrue
+			$imagesBackupPath.Value | Should -Be (Join-Path $backupDir 'images')
+			Should -Invoke -ModuleName $moduleName Backup-LogFile -Exactly 1 -Scope It
+		}
+	}
 }
 
 Describe 'Invoke-PVBackup' -Tag 'unit', 'ci', 'upgrade' {
@@ -1722,6 +1765,60 @@ Describe 'PerformClusterUpgrade PV restore error handling' -Tag 'unit', 'ci', 'u
 		Should -Invoke -ModuleName $moduleName Restore-AllPersistentVolumes -Exactly 0 -Scope It
 		@($restoreErrors.Value).Count | Should -Be 0
 		Should -Invoke -ModuleName $moduleName Write-Log -Exactly 1 -Scope It -ParameterFilter { $Messages -match 'skipping PV restore' }
+	}
+
+	Context 'image restore' {
+		BeforeEach {
+			$imagesDir = Join-Path $backupDir 'images'
+			New-Item -Path $imagesDir -ItemType Directory -Force | Out-Null
+			Mock -ModuleName $moduleName Remove-OldImageBackups
+			Mock -ModuleName $moduleName Restore-AllPersistentVolumes { return @{ 'pv-a' = $true; 'pv-b' = $false; 'pv-c' = $true } }
+		}
+
+		It 'records each failed image with its retry command next to the PV restore errors' {
+			Mock -ModuleName $moduleName Restore-K2sImages {
+				return @{ Success = $false; RestoredImages = @(); FailedImages = @(
+						@{ Repository = 'app'; Tag = 'v1'; Node = 'kubemaster'; TarFile = 'images\images\app-v1.tar'; Error = 'import failed' },
+						@{ Repository = 'win'; Tag = 'v2'; Node = 'host'; TarFile = 'images\images\win-v2.tar'; Error = 'import failed' }
+					) }
+			}
+
+			PerformClusterUpgrade -ExecuteHooks -K2sPathToInstallFrom 'C:\K2sPath' -Config 'config.yaml' -BackupDir $backupDir -memoryVM @{ Startup = '4GB'; DynamicMemoryEnabled = $false } -coresVM '2' -storageVM '100GB' -enabledAddonsList ([System.Collections.ArrayList]@()) -hooksBackupPath (Join-Path $backupDir 'hooks') -logFilePathBeforeUninstall (Join-Path $backupDir 'k2s-before-uninstall.log') -imagesBackupPath $imagesDir -pvBackupPath $pvDir -resourceRestoreErrors $restoreErrors
+
+			$restoreErrors.Value | Should -Be @(
+				"User image 'app:v1' was not restored: import failed. Retry with: k2s image import -t `"$(Join-Path $backupDir 'images\images\app-v1.tar')`"",
+				"User image 'win:v2' was not restored: import failed. Retry with: k2s image import -t `"$(Join-Path $backupDir 'images\images\win-v2.tar')`" -w",
+				"Persistent volume 'pv-b' could not be restored"
+			)
+			Should -Invoke -ModuleName $moduleName Write-Log -Exactly 1 -Scope It -ParameterFilter { $Messages -match "\[ImageRestore\] ERROR: User image 'app:v1' was not restored" }
+		}
+
+		It 'records the exception when the image restore throws, without failing the upgrade' {
+			Mock -ModuleName $moduleName Restore-K2sImages { throw 'k2s.exe not found' }
+
+			{ PerformClusterUpgrade -ExecuteHooks -K2sPathToInstallFrom 'C:\K2sPath' -Config 'config.yaml' -BackupDir $backupDir -memoryVM @{ Startup = '4GB'; DynamicMemoryEnabled = $false } -coresVM '2' -storageVM '100GB' -enabledAddonsList ([System.Collections.ArrayList]@()) -hooksBackupPath (Join-Path $backupDir 'hooks') -logFilePathBeforeUninstall (Join-Path $backupDir 'k2s-before-uninstall.log') -imagesBackupPath $imagesDir -pvBackupPath $pvDir -resourceRestoreErrors $restoreErrors } | Should -Not -Throw
+
+			$restoreErrors.Value[0] | Should -BeLike "Image restore failed: k2s.exe not found*'$imagesDir'"
+			$restoreErrors.Value[1] | Should -Be "Persistent volume 'pv-b' could not be restored"
+		}
+
+		It 'records the reason when the restore fails without failed images' {
+			Mock -ModuleName $moduleName Restore-K2sImages { return @{ Success = $false; Error = 'Backup manifest not found'; RestoredImages = @(); FailedImages = @() } }
+
+			PerformClusterUpgrade -ExecuteHooks -K2sPathToInstallFrom 'C:\K2sPath' -Config 'config.yaml' -BackupDir $backupDir -memoryVM @{ Startup = '4GB'; DynamicMemoryEnabled = $false } -coresVM '2' -storageVM '100GB' -enabledAddonsList ([System.Collections.ArrayList]@()) -hooksBackupPath (Join-Path $backupDir 'hooks') -logFilePathBeforeUninstall (Join-Path $backupDir 'k2s-before-uninstall.log') -imagesBackupPath $imagesDir -pvBackupPath $pvDir -resourceRestoreErrors $restoreErrors
+
+			$restoreErrors.Value[0] | Should -Be "User images were not restored from '$imagesDir': Backup manifest not found"
+		}
+
+		It 'keeps the image restore errors when a later step fails' {
+			Mock -ModuleName $moduleName Restore-K2sImages { return @{ Success = $false; RestoredImages = @(); FailedImages = @(@{ Repository = 'app'; Tag = 'v1'; Node = 'kubemaster'; TarFile = 'images\images\app-v1.tar'; Error = 'import failed' }) } }
+			Mock -ModuleName $moduleName Invoke-UpgradeBackupRestoreHooks { throw 'hook failed' }
+
+			{ PerformClusterUpgrade -ExecuteHooks -K2sPathToInstallFrom 'C:\K2sPath' -Config 'config.yaml' -BackupDir $backupDir -memoryVM @{ Startup = '4GB'; DynamicMemoryEnabled = $false } -coresVM '2' -storageVM '100GB' -enabledAddonsList ([System.Collections.ArrayList]@()) -hooksBackupPath (Join-Path $backupDir 'hooks') -logFilePathBeforeUninstall (Join-Path $backupDir 'k2s-before-uninstall.log') -imagesBackupPath $imagesDir -pvBackupPath $pvDir -resourceRestoreErrors $restoreErrors } | Should -Throw '*hook failed*'
+
+			@($restoreErrors.Value).Count | Should -Be 1
+			$restoreErrors.Value[0] | Should -BeLike "User image 'app:v1' was not restored*"
+		}
 	}
 }
 

@@ -59,13 +59,12 @@ Describe 'Start-ClusterUpgrade backup cleanup' -Tag 'unit', 'ci', 'upgrade' {
 		Should -Invoke Write-Log -Exactly 1 -Scope It -ParameterFilter { $Messages -match "Keeping backup directory 'C:\\Backup' because some backed-up resources could not be restored" }
 	}
 
-	It 'rolls back and keeps the backup when the upgrade fails but the rollback succeeds' {
+	It 'rolls back, keeps the backup and fails the upgrade when the upgrade fails but the rollback succeeds' {
 		Mock PerformClusterUpgrade { $script:performCalls.Add($ExecuteHooks.IsPresent) | Out-Null; throw 'upgrade failed' } -ParameterFilter { $ExecuteHooks }
 		Mock PerformClusterUpgrade { $script:performCalls.Add($ExecuteHooks.IsPresent) | Out-Null; $resourceRestoreErrors.Value = @() } -ParameterFilter { -not $ExecuteHooks }
 
-		$result = Start-ClusterUpgrade -BackupDir 'C:\Backup'
+		{ Start-ClusterUpgrade -BackupDir 'C:\Backup' } | Should -Throw "*the previous cluster was restored. Backup directory: 'C:\Backup'. Error: upgrade failed*"
 
-		$result | Should -BeNullOrEmpty
 		$script:performCalls | Should -Be @($true, $false)
 		Should -Invoke PerformClusterUpgrade -Exactly 1 -Scope It -ParameterFilter { -not $ExecuteHooks -and $K2sPathToInstallFrom -eq 'C:\k2s-old' }
 		Should -Invoke Remove-ExportedClusterResources -Exactly 0 -Scope It
@@ -97,7 +96,7 @@ Describe 'Start-ClusterUpgrade backup cleanup' -Tag 'unit', 'ci', 'upgrade' {
 		Mock PerformClusterUpgrade { $resourceRestoreErrors.Value = @("Persistent volume 'pv-b' could not be restored"); throw 'upgrade failed' } -ParameterFilter { $ExecuteHooks }
 		Mock PerformClusterUpgrade { $resourceRestoreErrors.Value = @() } -ParameterFilter { -not $ExecuteHooks }
 
-		Start-ClusterUpgrade -BackupDir 'C:\Backup' | Out-Null
+		{ Start-ClusterUpgrade -BackupDir 'C:\Backup' } | Should -Throw '*upgrade failed*'
 
 		Should -Invoke Remove-ExportedClusterResources -Exactly 0 -Scope It
 	}
@@ -106,7 +105,7 @@ Describe 'Start-ClusterUpgrade backup cleanup' -Tag 'unit', 'ci', 'upgrade' {
 		Mock PerformClusterUpgrade { throw 'upgrade failed' } -ParameterFilter { $ExecuteHooks }
 		Mock PerformClusterUpgrade { $resourceRestoreErrors.Value = @('Backed-up ClusterIssuers were not restored') } -ParameterFilter { -not $ExecuteHooks }
 
-		Start-ClusterUpgrade -BackupDir 'C:\Backup' | Out-Null
+		{ Start-ClusterUpgrade -BackupDir 'C:\Backup' } | Should -Throw '*upgrade failed*'
 
 		Should -Invoke Remove-ExportedClusterResources -Exactly 0 -Scope It
 	}
@@ -386,12 +385,11 @@ Describe 'Start-ClusterUpgrade PV backup and restore safety with the upgrade mod
 		Should -Invoke -ModuleName $upgradeModuleName Write-Log -Exactly 1 -Scope It -ParameterFilter { $Messages -match '\[PVRestore\] ERROR: PV restore failed: restore crashed' }
 	}
 
-	It 'keeps the backup directory when the upgrade fails and the rollback succeeds' {
+	It 'keeps the backup directory and fails the upgrade when the upgrade fails and the rollback succeeds' {
 		$script:failingInstallCalls = 1
 
-		$result = Invoke-StartClusterUpgradeInModule -BackupDir $backupDir
+		{ Invoke-StartClusterUpgradeInModule -BackupDir $backupDir } | Should -Throw '*the previous cluster was restored*'
 
-		$result | Should -BeNullOrEmpty
 		$script:events | Should -Be @('backup', 'uninstall', 'install', 'uninstall', 'install', 'restore')
 		Test-Path (Join-Path $backupDir 'pv\pv-a-backup.tar.gz') | Should -BeTrue
 		Test-Path (Join-Path $backupDir 'pv\pv-b-backup.tar.gz') | Should -BeTrue

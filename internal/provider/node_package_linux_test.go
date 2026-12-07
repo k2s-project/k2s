@@ -7,6 +7,8 @@ package provider
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -222,6 +224,54 @@ func TestValidateRequiredDebPackages(t *testing.T) {
 	}
 	if err := validateRequiredDebPackages(dir, []string{"cri-o", "cri-tools", "kubeadm", "kubectl", "kubelet"}); err == nil || !strings.Contains(err.Error(), "cri-o") {
 		t.Fatalf("validateRequiredDebPackages() error = %v, want missing cri-o package", err)
+	}
+}
+
+func TestValidateContainerdArtifacts(t *testing.T) {
+	writeArtifacts := func(t *testing.T, names ...string) string {
+		dir := t.TempDir()
+		var sums strings.Builder
+		for _, name := range names {
+			content := []byte("artifact " + name)
+			if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sum := sha256.Sum256(content)
+			sums.WriteString(hex.EncodeToString(sum[:]) + "  " + name + "\n")
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SHA256SUMS"), []byte(sums.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	artifacts := []string{"containerd-2.4.3-linux-amd64.tar.gz", "runc.amd64", "nerdctl-2.4.2-linux-amd64.tar.gz", "buildkit-v0.35.1.linux-amd64.tar.gz"}
+
+	if err := validateContainerdArtifacts(writeArtifacts(t, artifacts...)); err != nil {
+		t.Fatalf("complete artifacts: got %v", err)
+	}
+
+	dir := writeArtifacts(t, artifacts...)
+	if err := os.WriteFile(filepath.Join(dir, "runc.amd64"), []byte("tampered"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateContainerdArtifacts(dir); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("tampered artifact: got %v, want checksum mismatch", err)
+	}
+
+	dir = writeArtifacts(t, artifacts...)
+	if err := os.Remove(filepath.Join(dir, "nerdctl-2.4.2-linux-amd64.tar.gz")); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateContainerdArtifacts(dir); err == nil || !strings.Contains(err.Error(), "nerdctl") {
+		t.Fatalf("missing artifact: got %v, want missing nerdctl", err)
+	}
+
+	if err := validateContainerdArtifacts(writeArtifacts(t, artifacts[:3]...)); err == nil || !strings.Contains(err.Error(), "instead of 4") {
+		t.Fatalf("incomplete checksum file: got %v, want artifact count error", err)
+	}
+
+	if err := validateContainerdArtifacts(t.TempDir()); err == nil {
+		t.Fatal("missing SHA256SUMS: got nil error")
 	}
 }
 

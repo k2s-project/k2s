@@ -15,17 +15,26 @@ The node package zip (created by 'k2s system package --node-package') must conta
     images/                 - Container images exported as OCI-archive .tar files
 
 Supported OS families
-    debian  - Debian 12/13, Ubuntu (packages installed via dpkg + apt-get, images via buildah)
+    debian  - Debian 12/13, Ubuntu (packages installed via dpkg + apt-get, images imported with the
+              container runtime of the node: buildah for CRI-O, ctr for containerd)
     windows - Not yet supported (reserved for future use)
+
+Worker nodes that run containerd
+    A full node package also carries packages/<distKey>/containerd/ (containerd, runc, nerdctl, BuildKit);
+    its binaries replace those of the node while the node is drained, the K2s configuration stays.
+    A node delta package never changes the containerd stack: its LinuxContainerdStack must equal the
+    stack installed on the node, otherwise the upgrade stops before the node is cordoned.
 
 The script:
     1. Validates that the zip file exists.
-    2. Looks up the node in the cluster; reads its IP and OS type from Kubernetes.
+    2. Looks up the node in the cluster; reads its IP, OS type and container runtime from Kubernetes.
     3. Extracts the zip to a temp directory.
     4. Detects the exact distribution (e.g. debian12) via SSH and validates a matching folder
          exists in the zip - throws an error if not found (no silent fallback).
+         On containerd nodes, checks the containerd stack of the package (see above).
     5. Cordons the node (stops new pods being scheduled) and drains it (evicts existing pods).
-    6. OS-specific: copies and installs packages, imports container images, restarts the service.
+    6. OS-specific: copies and installs packages, upgrades the containerd stack (full package on
+         containerd nodes), imports container images, restarts the services.
     7. Uncordons the node (re-enables scheduling).
     8. Waits for the node to report Ready.
 
@@ -151,13 +160,16 @@ function Invoke-DebianPackagePurge {
 }
 
 # ===========================================================================
-# Helper: Copy OCI-archive .tar images to a Linux node and load via buildah.
+# Helper: Copy OCI-archive .tar images to a Linux node and import them with the container runtime
+# of the node. A failed import is fatal on containerd nodes.
 # ===========================================================================
 function Import-OciImages {
     param(
         [string] $UserName,
         [string] $IpAddress,
-        [string] $ImagesDir
+        [string] $ImagesDir,
+        [ValidateSet('containerd', 'crio')]
+        [string] $Runtime = 'crio'
     )
 
     $tars = Get-ChildItem -Path $ImagesDir -Filter '*.tar' -File
@@ -178,15 +190,164 @@ function Import-OciImages {
         Copy-ToRemoteComputerViaSshKey -Source $tar.FullName -Target $remotePath `
             -UserName $UserName -IpAddress $IpAddress
 
-        Write-Log "[NodeUpgrade] Loading '$($tar.Name)' via buildah" -Console
-        (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo buildah pull oci-archive:$remotePath 2>&1" `
-            -UserName $UserName -IpAddress $IpAddress -Retries 2 -Timeout 120).Output | Write-Log -Console
+        Write-Log "[NodeUpgrade] Loading '$($tar.Name)' with $Runtime" -Console
+        $import = Invoke-CmdOnVmViaSSHKey -CmdToExecute (Get-LinuxContainerRuntimeImageImportCommand -ArchivePath $remotePath -Runtime $Runtime) `
+            -UserName $UserName -IpAddress $IpAddress -Retries 2 -Timeout 120
+        $import.Output | Write-Log -Console
+        if ($Runtime -eq 'containerd' -and -not $import.Success) {
+            throw "[NodeUpgrade] Failed to import image '$($tar.Name)' into containerd on $IpAddress"
+        }
     }
 
     (Invoke-CmdOnVmViaSSHKey -CmdToExecute "rm -rf $remoteDir" `
         -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
 
     Write-Log '[NodeUpgrade] Container image import complete.' -Console
+}
+
+# ===========================================================================
+# Helper: Linux container runtime of a node, from the container runtime version that the
+# node reports to Kubernetes (e.g. 'containerd://2.4.3', 'cri-o://1.35.0').
+# ===========================================================================
+function Get-NodeLinuxContainerRuntime {
+    param(
+        [string] $ContainerRuntimeVersion
+    )
+
+    switch -Regex ("$ContainerRuntimeVersion".Trim()) {
+        '^containerd://' { return 'containerd' }
+        '^cri-o://' { return 'crio' }
+        default { throw "[NodeUpgrade] Unsupported container runtime '$ContainerRuntimeVersion' reported by the node." }
+    }
+}
+
+# ===========================================================================
+# Helper: Checks that a node delta package fits the containerd stack of a worker node.
+# A node delta never changes that stack (see Test-DeltaLinuxRuntimeCompatibility of the cluster delta).
+# DeltaStack is the LinuxContainerdStack of the delta manifest, InstalledStack the parsed probe output.
+# ===========================================================================
+function Test-NodeDeltaContainerdStack {
+    param(
+        $DeltaStack = $null,
+        $InstalledStack = $null
+    )
+
+    $fullUpgradeHint = "Use the full node package with 'k2s system upgrade --node' instead."
+    $delta = [ordered]@{}
+    if ($DeltaStack -is [System.Collections.IDictionary]) {
+        foreach ($key in $DeltaStack.Keys) { $delta[[string]$key] = [string]$DeltaStack[$key] }
+    }
+    elseif ($null -ne $DeltaStack) {
+        foreach ($property in $DeltaStack.PSObject.Properties) { $delta[$property.Name] = [string]$property.Value }
+    }
+    if ($delta.Count -eq 0) {
+        return [pscustomobject]@{ Compatible = $false; Message = "The node delta package does not contain the containerd stack, so it cannot update a worker node that runs containerd. $fullUpgradeHint" }
+    }
+
+    if ($null -eq $InstalledStack -or $InstalledStack.State -ne 'Present') {
+        $reason = if ($null -eq $InstalledStack) { 'unknown' } elseif ($InstalledStack.State -eq 'Absent') { 'containerd is not installed' } else { @($InstalledStack.Errors) -join '; ' }
+        return [pscustomobject]@{ Compatible = $false; Message = "The containerd stack of the worker node cannot be determined ($reason)." }
+    }
+
+    $installed = $InstalledStack.Versions
+    $differences = @()
+    foreach ($component in @(@($delta.Keys) + @($installed.Keys) | Select-Object -Unique)) {
+        $installedVersion = if ($installed.Contains($component)) { $installed[$component] } else { 'none' }
+        $deltaVersion = if ($delta.Contains($component)) { $delta[$component] } else { 'none' }
+        if ($installedVersion -ne $deltaVersion) {
+            $differences += "$component installed $installedVersion, delta $deltaVersion"
+        }
+    }
+    if ($differences.Count -gt 0) {
+        return [pscustomobject]@{ Compatible = $false; Message = "The node delta package changes the containerd stack of the worker node ($($differences -join '; ')), which a delta update does not support. $fullUpgradeHint" }
+    }
+
+    return [pscustomobject]@{ Compatible = $true; Message = $null }
+}
+
+# ===========================================================================
+# Helper: Reads the versions of the containerd stack installed on a worker node.
+# ===========================================================================
+function Get-NodeContainerdStack {
+    param(
+        [string] $UserName,
+        [string] $IpAddress
+    )
+
+    $probe = Invoke-CmdOnVmViaSSHKey -CmdToExecute (Get-ContainerdStackProbeCommand) `
+        -UserName $UserName -IpAddress $IpAddress -IgnoreErrors
+    return ConvertFrom-ContainerdStackProbeOutput -Output @($probe.Output)
+}
+
+# ===========================================================================
+# Helper: Replaces the binaries of the containerd stack on a drained worker node with those of a
+# full node package and restarts containerd and BuildKit. The K2s configuration of containerd stays.
+# ===========================================================================
+function Update-NodeContainerdBinaries {
+    param(
+        [string] $UserName,
+        [string] $IpAddress,
+        [string] $ArtifactsDir,
+        [string] $InstallScriptPath
+    )
+
+    $artifacts = @(Get-ChildItem -LiteralPath $ArtifactsDir -File)
+    Write-Log "[NodeUpgrade] Upgrading the containerd stack on $IpAddress from $($artifacts.Count) artifact file(s)" -Console
+
+    $remoteDir = '/tmp/k2s-node-upgrade-containerd'
+    (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo rm -rf $remoteDir; mkdir -p $remoteDir" `
+        -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
+
+    try {
+        foreach ($artifact in $artifacts) {
+            Write-Log "[NodeUpgrade] Copying '$($artifact.Name)'" -Console
+            Copy-ToRemoteComputerViaSshKey -Source $artifact.FullName -Target $remoteDir `
+                -UserName $UserName -IpAddress $IpAddress
+        }
+
+        Invoke-RemoteScript -LocalScriptPath $InstallScriptPath -UserName $UserName -IpAddress $IpAddress `
+            -Arguments @('--binaries-only', $remoteDir) -CleanupAfterExecution -Retries 0
+
+        $services = @(Get-LinuxContainerRuntimeServiceNames -Runtime 'containerd')
+        Write-Log "[NodeUpgrade] Restarting $($services -join ', ')" -Console
+        $restart = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo systemctl restart $($services -join ' ') 2>&1" `
+            -UserName $UserName -IpAddress $IpAddress
+        $restart.Output | Write-Log -Console
+        if (-not $restart.Success) {
+            throw "[NodeUpgrade] Failed to restart $($services -join ', ') on $IpAddress"
+        }
+        $ready = Invoke-CmdOnVmViaSSHKey -CmdToExecute (Get-LinuxContainerRuntimeReadinessCommand -Runtime 'containerd') `
+            -UserName $UserName -IpAddress $IpAddress
+        $ready.Output | Write-Log
+        if (-not $ready.Success) {
+            throw "[NodeUpgrade] containerd on $IpAddress does not answer after the upgrade"
+        }
+    }
+    finally {
+        (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo rm -rf $remoteDir" `
+            -UserName $UserName -IpAddress $IpAddress -IgnoreErrors).Output | Write-Log
+    }
+
+    Write-Log '[NodeUpgrade] containerd stack upgrade complete.' -Console
+}
+
+# ===========================================================================
+# Helper: Stops and disables CRI-O on a containerd worker node. A reinstalled CRI-O package can
+# enable its service again; a node runs exactly one container runtime.
+# ===========================================================================
+function Disable-NodeCrioRuntime {
+    param(
+        [string] $UserName,
+        [string] $IpAddress
+    )
+
+    foreach ($command in @(Get-LinuxContainerRuntimeDisableCommands -Runtime 'crio')) {
+        $result = Invoke-CmdOnVmViaSSHKey -CmdToExecute $command -UserName $UserName -IpAddress $IpAddress -IgnoreErrors
+        $result.Output | Write-Log
+        if (-not $result.Success) {
+            throw "[NodeUpgrade] CRI-O is still active on the containerd worker node $IpAddress"
+        }
+    }
 }
 
 $tempDir = $null
@@ -263,6 +424,14 @@ try {
         $nodeOs = 'linux'   # safe default for bare-metal Linux workers
     }
     Write-Log "[NodeUpgrade] Node OS (from cluster): $nodeOs" -Console
+
+    $nodeRuntime = ''
+    if ($nodeOs -eq 'linux') {
+        $containerRuntimeVersion = (Invoke-Kubectl -Params @('get', 'node', $NodeName, '-o',
+            'jsonpath={.status.nodeInfo.containerRuntimeVersion}')).Output
+        $nodeRuntime = Get-NodeLinuxContainerRuntime -ContainerRuntimeVersion "$containerRuntimeVersion"
+        Write-Log "[NodeUpgrade] Node container runtime (from cluster): $nodeRuntime" -Console
+    }
     # ------------------------------------------------------------------
     # Phase 3 - Extract node package
     # ------------------------------------------------------------------
@@ -345,6 +514,29 @@ try {
     }
     Write-Log "[NodeUpgrade] Package folder located: $distPackagesDir" -Console
 
+    # The containerd stack is checked before the node is cordoned, so that a package that does not fit
+    # leaves the node untouched.
+    $containerdArtifactsDir = Join-Path $distPackagesDir 'containerd'
+    $containerdInstallScript = ''
+    if ($nodeRuntime -eq 'containerd') {
+        if ($isDeltaUpgrade) {
+            $installedStack = Get-NodeContainerdStack -UserName $UserName -IpAddress $nodeIp
+            $stackCheck = Test-NodeDeltaContainerdStack -DeltaStack $deltaManifest.LinuxContainerdStack -InstalledStack $installedStack
+            if (-not $stackCheck.Compatible) {
+                throw "[NodeUpgrade] $($stackCheck.Message)"
+            }
+            Write-Log '[NodeUpgrade] The node delta package fits the containerd stack of the node.' -Console
+        }
+        else {
+            Assert-ContainerdArtifactsComplete -Path $containerdArtifactsDir
+            $containerdInstallScript = "$(Get-LinuxScriptPath -InstalledDistribution $distKey)\install-containerd-artifacts.sh"
+            if (-not (Test-Path -LiteralPath $containerdInstallScript)) {
+                throw "[NodeUpgrade] Script not found: $containerdInstallScript"
+            }
+            Write-Log "[NodeUpgrade] containerd artifacts located: $containerdArtifactsDir" -Console
+        }
+    }
+
     # ------------------------------------------------------------------
     # Phase 5 - Cordon and drain the node
     # ------------------------------------------------------------------
@@ -379,10 +571,19 @@ try {
             Write-Log '[NodeUpgrade] [debian] Installing packages' -Console
             Install-DebianPackages -UserName $UserName -IpAddress $nodeIp -DebPackagesDir $distPackagesDir
 
+            if ($nodeRuntime -eq 'containerd') {
+                Disable-NodeCrioRuntime -UserName $UserName -IpAddress $nodeIp
+                if (-not $isDeltaUpgrade) {
+                    Write-Log '[NodeUpgrade] [debian] Upgrading the containerd stack' -Console
+                    Update-NodeContainerdBinaries -UserName $UserName -IpAddress $nodeIp `
+                        -ArtifactsDir $containerdArtifactsDir -InstallScriptPath $containerdInstallScript
+                }
+            }
+
             # --- Container images ---
             Write-Log '[NodeUpgrade] [debian] Importing container images' -Console
             if (Test-Path $imagesDir) {
-                Import-OciImages -UserName $UserName -IpAddress $nodeIp -ImagesDir $imagesDir
+                Import-OciImages -UserName $UserName -IpAddress $nodeIp -ImagesDir $imagesDir -Runtime $nodeRuntime
             }
             else {
                 Write-Log "[NodeUpgrade] [debian] No 'images' directory in package - skipping image import." -Console

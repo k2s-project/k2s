@@ -4,7 +4,8 @@
 <#
 .SYNOPSIS
     Downloads all Kubernetes node packages (kubelet, kubeadm, kubectl, CRI-O, buildah)
-    and their dependencies for the specified Linux distribution, then bundles them into a zip file
+    and their dependencies for the specified Linux distribution, plus the containerd runtime
+    artifacts (containerd, runc, nerdctl, BuildKit), then bundles them into a zip file
     for offline installation.
 
 .DESCRIPTION
@@ -154,10 +155,12 @@ $packagesDir = Join-Path $stagingDir "packages"
 $packagesByOsDir = Join-Path $packagesDir $distributionKey
 $k8sPkgDir = Join-Path $packagesByOsDir "kubernetes"
 $buildahPkgDir = Join-Path $packagesByOsDir "buildah"
+$containerdPkgDir = Join-Path $packagesByOsDir "containerd"
 $gpuPkgDir = Join-Path $packagesByOsDir "nvidia-gpu"
 $imagesDir = Join-Path $stagingDir "images"
 $remoteK8sPkgDir = "/tmp/k2s-k8s-packages"
 $remoteBuildahPkgDir = "/tmp/k2s-buildah-packages"
+$remoteContainerdPkgDir = "/tmp/k2s-containerd-artifacts"
 $remoteGpuPkgDir = "/tmp/k2s-gpu-packages"
 $remoteImagesExportDir = "/tmp/k2s-images"
 $vmProvisioningStarted = $false
@@ -167,6 +170,7 @@ New-Item -Path $packagesDir -ItemType Directory -Force | Out-Null
 New-Item -Path $packagesByOsDir -ItemType Directory -Force | Out-Null
 New-Item -Path $k8sPkgDir -ItemType Directory -Force | Out-Null
 New-Item -Path $buildahPkgDir -ItemType Directory -Force | Out-Null
+New-Item -Path $containerdPkgDir -ItemType Directory -Force | Out-Null
 if ($IncludeGpu) {
     New-Item -Path $gpuPkgDir -ItemType Directory -Force | Out-Null
 }
@@ -256,6 +260,18 @@ try {
         -IpAddress             $guestIp `
         -Proxy                 $Proxy `
         -TargetPath            $remoteBuildahPkgDir `
+        -InstalledDistribution $distributionKey
+
+    # -----------------------------------------------------------------------
+    # Phase 5.5 - Download containerd runtime artifacts inside the VM
+    # -----------------------------------------------------------------------
+    Write-Log "[NodePkg] === Phase 5.5: Downloading containerd runtime artifacts inside VM ===" -Console
+    Get-ContainerdArtifactsFromInternet `
+        -UserName              $sshUser `
+        -UserPwd               $sshPwd `
+        -IpAddress             $guestIp `
+        -Proxy                 $Proxy `
+        -TargetPath            $remoteContainerdPkgDir `
         -InstalledDistribution $distributionKey
 
     # -----------------------------------------------------------------------
@@ -408,6 +424,14 @@ try {
         -IpAddress $guestIp `
         -UserName  $sshUser `
         -UserPwd   $sshPwd
+
+    Copy-FromRemoteComputerViaUserAndPwd `
+        -Source    "$remoteContainerdPkgDir/*" `
+        -Target    $containerdPkgDir `
+        -IpAddress $guestIp `
+        -UserName  $sshUser `
+        -UserPwd   $sshPwd
+    Assert-ContainerdArtifactsComplete -Path $containerdPkgDir
 
     if ($IncludeGpu) {
         Write-Log "[NodePkg] Copying GPU packages from VM to Windows..." -Console

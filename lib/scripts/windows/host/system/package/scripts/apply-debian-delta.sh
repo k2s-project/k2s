@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-FileCopyrightText: © 2025 The K2s Authors
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
 # SPDX-License-Identifier: Apache-2.0
 
 # Apply Debian delta package updates
@@ -14,6 +14,35 @@ if [[ $EUID -ne 0 ]]; then
     echo "Run as root" >&2
     exit 1
 fi
+
+# The launcher passes the container runtime of the Linux nodes: the node image carries CRI-O and
+# containerd, and the images of the delta must go to the store of the active one.
+LINUX_RUNTIME=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --linux-runtime)
+            if [[ $# -lt 2 ]]; then
+                echo "[debian-delta][error] --linux-runtime needs a value" >&2
+                exit 1
+            fi
+            LINUX_RUNTIME="$2"
+            shift 2
+            ;;
+        *)
+            echo "[debian-delta][error] Unknown argument: $1" >&2
+            exit 1
+            ;;
+    esac
+done
+case "$LINUX_RUNTIME" in
+    crio|containerd) ;;
+    *)
+        echo "[debian-delta][error] --linux-runtime must be 'crio' or 'containerd', got '${LINUX_RUNTIME}'" >&2
+        exit 1
+        ;;
+esac
+echo "[debian-delta] Linux container runtime: $LINUX_RUNTIME"
+CONTAINERD_CONFIG_FILE=/etc/containerd/config.toml
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
@@ -80,6 +109,20 @@ else
     echo "[debian-delta] No packages specified for install/upgrade"
 fi
 
+# An upgraded CRI-O package may enable and start CRI-O again; on a containerd node it must stay off,
+# so that kubeadm and crictl see a single CRI endpoint.
+if [[ "$LINUX_RUNTIME" == "containerd" ]]; then
+    systemctl disable --now crio >/dev/null 2>&1 || true
+    if systemctl is-active --quiet crio; then
+        echo "[debian-delta][error] CRI-O is still active on a containerd node" >&2
+        exit 1
+    fi
+    if ! systemctl is-active --quiet containerd; then
+        echo "[debian-delta][error] containerd is not active" >&2
+        exit 1
+    fi
+fi
+
 # Hard guard: if the package declares an expected Kubernetes version, the installed kubelet MUST match
 # it after the .deb install. Otherwise the package is incomplete (the Kubernetes .deb files were not
 # downloaded during package creation) and the kubeadm upgrade below would silently re-apply the OLD
@@ -114,11 +157,21 @@ if [[ -n "$KUBE_VERSION" ]]; then
             echo "[debian-delta] Loading ${#TARFILES[@]} container images for offline upgrade"
             for tarfile in "${TARFILES[@]}"; do
                 echo "[debian-delta] Importing image: $(basename "$tarfile")"
+                if [[ "$LINUX_RUNTIME" == "containerd" ]]; then
+                    # kubeadm needs these images offline, so a failed import stops the update
+                    if ! ctr -n k8s.io images import --local --sync-fs "$tarfile" 2>&1; then
+                        echo "[debian-delta][error] Failed to import image into containerd: $(basename "$tarfile")" >&2
+                        exit 1
+                    fi
                 # Use buildah to import OCI archive (matches K2s Linux image format)
-                if ! buildah pull oci-archive:"$tarfile" 2>&1; then
+                elif ! buildah pull oci-archive:"$tarfile" 2>&1; then
                     echo "[debian-delta][warn] Failed to import image: $(basename "$tarfile")"
                 fi
             done
+            if [[ "$LINUX_RUNTIME" == "containerd" ]]; then
+                # containerd does not write unpacked image files to the disk by itself
+                sync
+            fi
             echo "[debian-delta] Container images loaded successfully"
         fi
     fi
@@ -127,7 +180,33 @@ if [[ -n "$KUBE_VERSION" ]]; then
     systemctl daemon-reload
 
     KUBEADM_PAUSE_IMAGE="$(kubeadm config images list --kubernetes-version "v${KUBE_VERSION}" | grep '/pause:' | tail -n 1 || true)"
-    if [[ -n "$KUBEADM_PAUSE_IMAGE" ]]; then
+    if [[ -n "$KUBEADM_PAUSE_IMAGE" && "$LINUX_RUNTIME" == "containerd" ]]; then
+        echo "[debian-delta] Configuring containerd sandbox image from kubeadm: $KUBEADM_PAUSE_IMAGE"
+        if [[ ! -f "$CONTAINERD_CONFIG_FILE" ]]; then
+            echo "[debian-delta][error] containerd configuration not found: $CONTAINERD_CONFIG_FILE" >&2
+            exit 1
+        fi
+        if grep -qE '^[[:space:]]*sandbox_image[[:space:]]*=' "$CONTAINERD_CONFIG_FILE"; then
+            sed -i -E "s|^([[:space:]]*)sandbox_image[[:space:]]*=.*|\1sandbox_image = \"$KUBEADM_PAUSE_IMAGE\"|" "$CONTAINERD_CONFIG_FILE"
+        elif grep -qF '[plugins."io.containerd.grpc.v1.cri"]' "$CONTAINERD_CONFIG_FILE"; then
+            sed -i "/^\[plugins\.\"io\.containerd\.grpc\.v1\.cri\"\]/a\\  sandbox_image = \"$KUBEADM_PAUSE_IMAGE\"" "$CONTAINERD_CONFIG_FILE"
+        else
+            echo "[debian-delta][error] No CRI plugin section in $CONTAINERD_CONFIG_FILE to set the sandbox image" >&2
+            exit 1
+        fi
+        if ! systemctl restart containerd; then
+            echo "[debian-delta][error] Failed to restart containerd after sandbox image configuration" >&2
+            exit 1
+        fi
+        for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            crictl version >/dev/null 2>&1 && break
+            sleep 2
+        done
+        if ! crictl version >/dev/null 2>&1; then
+            echo "[debian-delta][error] containerd does not answer CRI requests after its restart" >&2
+            exit 1
+        fi
+    elif [[ -n "$KUBEADM_PAUSE_IMAGE" ]]; then
         echo "[debian-delta] Configuring CRI-O pause image from kubeadm: $KUBEADM_PAUSE_IMAGE"
         mkdir -p /etc/crio/crio.conf.d
         {
@@ -138,7 +217,7 @@ if [[ -n "$KUBE_VERSION" ]]; then
             echo "[debian-delta][warn] Failed to restart CRI-O after pause image configuration; continuing"
         fi
     else
-        echo "[debian-delta][warn] Could not resolve pause image from kubeadm; keeping CRI-O package default"
+        echo "[debian-delta][warn] Could not resolve pause image from kubeadm; keeping the $LINUX_RUNTIME default"
     fi
 
     # Verify kubeadm-required images are available before upgrade (informational)

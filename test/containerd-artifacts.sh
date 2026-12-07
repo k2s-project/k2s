@@ -91,6 +91,10 @@ write_checksum_file "$target" amd64
 grep -Fxq "$content_checksum  runc.amd64" "$target/SHA256SUMS"
 if grep -q 'arm64' "$target/SHA256SUMS"; then exit 1; fi
 pass 'lists exactly the artifacts of the node architecture in the checksum file'
+
+write_versions_file "$target"
+[[ "$(cat "$target/VERSIONS")" == "containerd $CONTAINERD_VERSION"$'\n'"runc $RUNC_VERSION"$'\n'"nerdctl $NERDCTL_VERSION"$'\n'"buildkit $BUILDKIT_VERSION" ]]
+pass 'records the version of each component of the containerd stack'
 unset -f curl pinned_checksum
 
 # --- install-containerd-artifacts.sh ------------------------------------------------------------
@@ -113,9 +117,14 @@ tar -czf "$source_path/containerd-9.9.9-linux-amd64.tar.gz" -C "$fixture/contain
 tar -czf "$source_path/nerdctl-9.9.9-linux-amd64.tar.gz" -C "$fixture/nerdctl" nerdctl
 tar -czf "$source_path/buildkit-v9.9.9.linux-amd64.tar.gz" -C "$fixture/buildkit" bin
 printf 'runc\n' > "$source_path/runc.amd64"
-for artifact in containerd-9.9.9-linux-amd64.tar.gz runc.amd64 nerdctl-9.9.9-linux-amd64.tar.gz buildkit-v9.9.9.linux-amd64.tar.gz; do
-    printf '%s  %s\n' "$(sha256sum "$source_path/$artifact" | cut -d ' ' -f 1)" "$artifact" >> "$source_path/SHA256SUMS"
-done
+write_fixture_checksums() {
+    local artifact
+    : > "$source_path/SHA256SUMS"
+    for artifact in containerd-9.9.9-linux-amd64.tar.gz runc.amd64 nerdctl-9.9.9-linux-amd64.tar.gz buildkit-v9.9.9.linux-amd64.tar.gz; do
+        printf '%s  %s\n' "$(sha256sum "$source_path/$artifact" | cut -d ' ' -f 1)" "$artifact" >> "$source_path/SHA256SUMS"
+    done
+}
+write_fixture_checksums
 
 verify_artifacts "$source_path"
 pass 'accepts intact artifacts'
@@ -233,6 +242,26 @@ if grep -q 'b3RoZXI=' "$TEST_DIR/output"; then exit 1; fi
 must_fail registry_credential "$TEST_DIR/missing.json"
 grep -Fq 'install the Kubernetes packages first' "$TEST_DIR/output"
 pass 'fails without a credential for the K2s registry and never uses the one of another registry'
+
+# --- upgrade of the binaries --------------------------------------------------------------------
+uname() { printf 'x86_64\n'; }
+systemctl() { printf '%s\n' "$*" >> "$TEST_DIR/systemctl-calls"; }
+printf 'runc\n' > "$source_path/runc.amd64"
+write_fixture_checksums
+printf '# K2s registry auth begin\n' >> "$root/etc/containerd/config.toml"
+cp "$root/etc/containerd/config.toml" "$TEST_DIR/config-before"
+rm -f "$root/usr/local/sbin/runc"
+upgrade_binaries "$source_path" "$root"
+[[ "$(cat "$root/usr/local/sbin/runc")" == runc ]]
+cmp -s "$TEST_DIR/config-before" "$root/etc/containerd/config.toml"
+[[ "$(cat "$TEST_DIR/systemctl-calls")" == daemon-reload ]]
+pass 'upgrades only the binaries of a containerd installed by K2s and keeps its configuration'
+
+must_fail upgrade_binaries "$source_path" "$clean_root"
+grep -Fq 'was not installed by K2s' "$TEST_DIR/output"
+[[ ! -e "$clean_root/usr/local/bin/containerd" ]]
+pass 'refuses to upgrade the binaries of a containerd that K2s did not install'
+unset -f uname systemctl
 
 # --- invariants of the script files -------------------------------------------------------------
 for script in download-containerd-artifacts.sh install-containerd-artifacts.sh; do

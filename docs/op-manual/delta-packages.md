@@ -116,11 +116,21 @@ The `delta-manifest.json` file describes the changes between versions. A typical
   "Changed": ["lib/existing-module.psm1"],
   "Removed": ["lib/deprecated-module.psm1"],
   "WholeDirectories": ["bin/kube", "bin/docker", "bin/cni", "bin/containerd"],
-  "DebianDeltaRelativePath": "debian-delta"
+  "DebianDeltaRelativePath": "debian-delta",
+  "LinuxContainerdStack": {
+    "containerd": "2.4.3",
+    "runc": "1.5.3",
+    "nerdctl": "2.4.2",
+    "buildkit": "0.35.1"
+  }
 }
 ```
 
 The Kubernetes versions are read from the source and target packages during delta creation. During application, *K2s* requires the live client and server versions to match `TargetKubernetesVersion` before persisting that value to `setup.json`. This check explicitly uses `bin\kube\kubectl.exe` and the `config` kubeconfig from the destination installation, not the old installation's client retained by already-loaded modules. The persisted value is read back from disk before the upgrade can report success. Delta packages created before these manifest fields existed continue to use `debian-delta/expected-k8s-version` when available.
+
+`LinuxContainerdStack` holds the versions of *containerd*, *runc*, *nerdctl* and *BuildKit* in the base image of the target package. It is empty for a base image without *containerd* (built by an earlier *K2s* version).
+
+The Linux container images of a delta are exported from the base image of the target package with *Buildah*, independent of the runtime of the cluster that applies the delta. On a cluster with *containerd*, they are imported with `ctr` into the image store of *containerd*.
 
 ## Applying a Delta Package
 
@@ -166,9 +176,23 @@ Because of this, extract the delta package to the location where you want the up
 !!! note "Rollback scope"
     If the update fails after the installation has been re-homed to the new folder, the Windows-side changes (service configuration, `setup.json`, kubeconfig) are automatically rolled back to the previous installation folder. Cluster/Linux-side changes (kubeadm upgrade, Debian package updates) are **not** reverted — this is consistent with the behavior of a full upgrade.
 
+### Clusters with containerd
+
+A delta update keeps the container runtime of the Linux nodes; it never switches between *CRI-O* and *containerd*. Use a full upgrade for that (see [Changing the Container Runtime of the Linux Nodes](upgrading-k2s.md#changing-the-container-runtime-of-the-linux-nodes)).
+
+On a cluster installed with `--linux-runtime containerd`, the delta package must have been created from a target package whose base image has the same *containerd* stack as the control plane: `LinuxContainerdStack` in `delta-manifest.json` must list the versions that run on the control plane. A delta package without `LinuxContainerdStack`, for example one created by an earlier *K2s* version, or with other versions, is rejected before anything is changed, with the message `No update changes have been applied` and the components that differ. Use the full package of the target version with `k2s system upgrade` instead.
+
+On such a cluster, the delta update
+
+- installs the Debian packages of the delta and keeps *CRI-O* disabled afterwards,
+- imports the Linux images of the delta into the image store of *containerd* (`ctr images import`); an image that cannot be imported fails the update,
+- leaves the *containerd*, *runc*, *nerdctl* and *BuildKit* binaries and the *containerd* configuration of the control plane unchanged.
+
+A cluster with *CRI-O* is updated as before.
+
 ## Node Packages
 
-Node packages contain the Linux packages and container images required to run *K2s* worker nodes (kubelet, kubeadm, kubectl, CRI-O, buildah). They are independent of the control-plane installation, allowing you to upgrade bare-metal or VM-based Linux worker nodes without touching the cluster control plane.
+Node packages contain the Linux packages and container images required to run *K2s* worker nodes (kubelet, kubeadm, kubectl, CRI-O, buildah), and the *containerd* stack for workers of a cluster with *containerd*. They are independent of the control-plane installation, allowing you to upgrade bare-metal or VM-based Linux worker nodes without touching the cluster control plane.
 
 Both full node packages and node delta packages are created with the `--node-package` flag.
 
@@ -184,6 +208,8 @@ k2s system package --node-package --os debian12 `
   --name "debian12-node.zip" `
   -p http://172.19.1.1:8181
 ```
+
+The package contains `packages/<os>/containerd/` with the release archives of *containerd*, *runc*, *nerdctl* and *BuildKit* in the versions that *K2s* pins, a `SHA256SUMS` file that the package build checks, and a `VERSIONS` file with the versions. A node package built by an earlier *K2s* version has no such folder.
 
 #### Full Node Package Parameters
 
@@ -230,6 +256,7 @@ deb12-node-delta-v1.7.0-to-v1.8.0.zip
 ├── delta-manifest.json      # Metadata and file lists (DeltaType: "node-package")
 ├── Apply-Delta.ps1          # Manual application helper (Windows host)
 ├── apply-node-delta.sh      # Manual application helper (Linux node)
+├── runtime.sh               # Container runtime helpers used by apply-node-delta.sh
 ├── verify-node-delta.sh     # Manual verification helper (Linux node)
 ├── packages/
 │   └── debian13/            # Changed and added .deb files only
@@ -243,6 +270,10 @@ deb12-node-delta-v1.7.0-to-v1.8.0.zip
 ```
 
 The `delta-manifest.json` uses `ManifestVersion: "2.0"` and `DeltaType: "node-package"` to distinguish it from a cluster delta manifest.
+
+A node delta package never contains the *containerd* stack. Its manifest records the versions of the stack of the target node package in `LinuxContainerdStack` (empty if the target package has none). The creation warns if the stack differs between the two node packages: worker nodes with *containerd* reject such a delta.
+
+To apply a node delta manually on the worker node, run `sudo ./apply-node-delta.sh` in the extracted package. It imports the images with the container runtime of the node, which it reads from the *K2s* setup of the node or detects; `--linux-runtime crio|containerd` sets it explicitly.
 
 ### Applying a Node Upgrade
 
@@ -273,6 +304,16 @@ k2s system upgrade --node k2s-nodepkg-debian13 --path "C:\ws\DeltaPackage\debian
 
 !!! note "`--node` and `--path` are paired flags"
     Both flags must always be specified together. Omitting one while providing the other results in an error.
+
+#### Worker Nodes with containerd
+
+The upgrade takes the container runtime from the node (`containerRuntimeVersion` in `kubectl get node`) and keeps it:
+
+- **Delta upgrade**: the `LinuxContainerdStack` of the node delta must match the *containerd* stack on the worker node. A node delta without it, or with other versions, is rejected before the node is cordoned; use the full node package instead.
+- **Full upgrade**: the node package must contain `packages/<os>/containerd/`, checked against its `SHA256SUMS` before the node is cordoned. While the node is drained, the upgrade installs the *containerd*, *runc*, *nerdctl* and *BuildKit* binaries from it, keeps the *K2s* configuration of *containerd* and restarts *containerd* and *BuildKit*.
+- In both modes, *CRI-O* stays disabled after the Debian packages are installed, and the images are imported into the image store of *containerd*; an image that cannot be imported fails the upgrade.
+
+A worker node with *CRI-O* is upgraded as before and keeps *CRI-O*. To move it to *containerd*, remove it with `k2s node remove` and add it again with `k2s node add` to a cluster with *containerd*.
 
 ## Best Practices
 

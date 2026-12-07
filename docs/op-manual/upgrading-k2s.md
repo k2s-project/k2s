@@ -84,6 +84,23 @@ The snapshot is internal, stored next to `setup.json`, and separate from `cfg\co
     ```
     
 
+### Changing the Container Runtime of the Linux Nodes
+
+Without `-c`, the upgraded cluster keeps the container runtime of its Linux nodes. To move a cluster from *CRI-O* to *containerd*, set `linuxRuntime` in the config file (see [Container Runtime of the Linux Nodes](installing-k2s.md#container-runtime-of-the-linux-nodes)):
+
+```yaml
+linuxRuntime: containerd
+```
+
+```console
+k2s system upgrade -c my-settings.yaml
+```
+
+The user images are exported with the previous runtime before the cluster is uninstalled and imported into the image store of the new runtime after the installation; they keep their names, also `localhost/...` names of images built with *Buildah*. With `--skip-images` they are not taken over.
+
+!!! note "Linux worker nodes added with `k2s node add`"
+    The upgrade does not change the runtime of Linux worker nodes on other machines. Remove them with `k2s node remove` before the upgrade and add them again with `k2s node add` afterwards; offline, use a node package built by the new *K2s* version.
+
 ### What the Command Does
 Internally the following high‑level steps are performed:
 1. Export all existing workloads (cluster‑scoped resources and namespaced resources).
@@ -98,8 +115,10 @@ Internally the following high‑level steps are performed:
 
 The backup directory is deleted only after a successful upgrade in which everything was restored. It is kept if a persistent volume or another backed-up resource could not be restored (including a missing or empty persistent volume backup), if the upgrade was rolled back, or if the rollback failed.
 
+Unless `--skip-images` is given, the user images (images that are not part of *K2s*) are exported to the backup directory before the cluster is uninstalled. If an image cannot be exported or the backup directory has too little free disk space, the upgrade stops before the cluster is uninstalled; free disk space and run the upgrade again, or run it with `--skip-images`. A user image that cannot be imported after the installation does not stop the upgrade: it is logged as an error with the `k2s image import` command that imports it again, and the backup directory is kept for that.
+
 ### Rollback Considerations
-If the new installation fails during a full upgrade, K2s attempts to reinstall the previous version with the staged previous effective configuration. If that rollback also fails:
+If the new installation fails during a full upgrade, K2s attempts to reinstall the previous version with the staged previous effective configuration. The upgrade reports a failure also when this rollback succeeds. If that rollback also fails:
 
 - Review logs under the K2s log directory.
 - Re-run with increased verbosity (if supported) or `--force` only after assessing the cause.
@@ -281,5 +300,7 @@ Unlike full upgrades, delta updates:
 4. Validate the cluster as described above
 
 > **⚠️ Note:** The `k2s system upgrade` command automatically detects whether to perform a full upgrade or delta update based on the presence of `delta-manifest.json` in the package directory.
+
+A delta update does not change the container runtime of the Linux nodes. On a cluster with *containerd*, it requires a delta package whose base image has the same *containerd* stack as the cluster; otherwise it stops before it changes anything (see [Clusters with containerd](delta-packages.md#clusters-with-containerd)).
 
 For complete documentation on creating and applying delta packages, see [Delta Packages](delta-packages.md).

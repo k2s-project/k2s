@@ -4,11 +4,16 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # install-containerd-artifacts.sh <source path> [proxy] [no proxy]
+# install-containerd-artifacts.sh --binaries-only <source path>
 #
 # Installs the containerd runtime from the artifacts fetched by download-containerd-artifacts.sh:
 # containerd, runc, nerdctl and BuildKit with their systemd units and configuration. The services
 # are neither enabled nor started: a node runs exactly one container runtime, which is enabled when
 # it is selected for the node.
+#
+# With --binaries-only the script upgrades a containerd that K2s installed: it replaces only the
+# binaries and keeps units and configuration, including the registry settings added later. The
+# caller restarts the services.
 #
 # Has to run after the Kubernetes packages are installed: it takes over the registry credential and
 # the pause image from that installation.
@@ -229,6 +234,14 @@ refuse_foreign_containerd() {
     done
 }
 
+require_managed_containerd() {
+    local root="${1:-}"
+    if ! sudo grep -qs '^# Managed by K2s' "$root$CONTAINERD_CONFIG_FILE"; then
+        fail "The containerd of this machine was not installed by K2s ('$root$CONTAINERD_CONFIG_FILE'), so its binaries cannot be upgraded"
+        return 1
+    fi
+}
+
 # Writes stdin to a root-owned file. The mode is set before the content is written.
 write_root_file() {
     local path="$1" mode="$2"
@@ -264,6 +277,11 @@ configure_runtime() {
 }
 
 main() {
+    if [[ "${1:-}" == --binaries-only ]]; then
+        shift
+        upgrade_binaries "$@"
+        return
+    fi
     local source_path="${1:?Argument missing: SourcePath}" proxy="${2:-}" no_proxy="${3:-$DEFAULT_NO_PROXY}"
     local arch registry_token
     arch="$(node_architecture)"
@@ -278,6 +296,19 @@ main() {
     sudo systemctl daemon-reload
 
     log 'containerd and BuildKit are installed; their services stay disabled until the runtime is selected'
+}
+
+upgrade_binaries() {
+    local source_path="${1:?Argument missing: SourcePath}" root="${2:-}" arch
+    arch="$(node_architecture)" || return 1
+
+    log "Upgrading the containerd runtime binaries for '$arch' from '$source_path'"
+    verify_artifacts "$source_path" || return 1
+    require_managed_containerd "$root" || return 1
+    install_binaries "$source_path" "$arch" "$root" || return 1
+    sudo systemctl daemon-reload || return 1
+
+    log 'The containerd runtime binaries are upgraded; restart containerd and BuildKit to use them'
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi

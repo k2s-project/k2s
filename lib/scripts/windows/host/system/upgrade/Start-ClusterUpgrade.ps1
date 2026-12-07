@@ -121,6 +121,7 @@ function Start-ClusterUpgrade {
 		[switch] $Force = $false
 	)
 	$errUpgrade = $null
+	$upgradeFailure = $null
 
 	$coresVM = [ref]''
 	$memoryVM = [ref]''
@@ -165,6 +166,7 @@ function Start-ClusterUpgrade {
 	}
 	catch {
 		Write-Log 'System upgrade failed, will rollback to previous state !'
+		$upgradeFailure = $_
 		$keepBackupReasons.Add("the upgrade failed: $_") | Out-Null
 		try {
 			 # backup log file since it will be deleted during uninstall
@@ -202,6 +204,10 @@ function Start-ClusterUpgrade {
 	}
 	if ( $errUpgrade ) {
 		return $false
+	}
+	if ( $upgradeFailure ) {
+		# the previous cluster runs again, but the requested upgrade did not happen
+		throw "System upgrade failed, the previous cluster was restored. Backup directory: '$BackupDir'. Error: $upgradeFailure"
 	}
 }
 

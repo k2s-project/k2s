@@ -14,7 +14,8 @@ BeforeAll {
     $functionNames = @(
         'Assert-ProvisioningCommandResult', 'Get-OfflineK2sDebPackagesPath', 'Get-ContainerdArtifactsPath',
         'Get-ContainerdArtifactsFromInternet', 'Install-ContainerdArtifacts', 'Get-KubernetesImages', 'Get-FlannelImages',
-        'Get-ClusterIPWebhookImages', 'Add-ContainerdRegistryMirrors', 'Add-ContainerdRuntimeToKubeNode', 'Invoke-CmdOnVmWithSSHPwd'
+        'Get-ClusterIPWebhookImages', 'Add-ContainerdRegistryMirrors', 'Add-ContainerdRuntimeToKubeNode', 'Invoke-CmdOnVmWithSSHPwd',
+        'Assert-ContainerdArtifactsComplete'
     )
     foreach ($name in $functionNames) {
         $functionAst = $ast.Find({
@@ -49,6 +50,48 @@ BeforeAll {
     $controlPlaneUserName = 'remote'
     $node = @{ UserName = 'image-user'; UserPwd = 'image-password'; IpAddress = '172.19.1.100' }
     $containerdSocket = 'unix:///run/containerd/containerd.sock'
+}
+
+Describe 'Assert-ContainerdArtifactsComplete' -Tag 'unit', 'ci', 'container-runtime' {
+    BeforeAll {
+        function New-ArtifactSet {
+            param([string[]] $Names)
+            $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            $lines = foreach ($name in $Names) {
+                $file = Join-Path $dir $name
+                [System.IO.File]::WriteAllText($file, "artifact $name")
+                '{0}  {1}' -f (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant(), $name
+            }
+            [System.IO.File]::WriteAllText((Join-Path $dir 'SHA256SUMS'), (($lines -join "`n") + "`n"))
+            $dir
+        }
+        $artifacts = @('containerd-2.4.3-linux-amd64.tar.gz', 'runc.amd64', 'nerdctl-2.4.2-linux-amd64.tar.gz', 'buildkit-v0.35.1.linux-amd64.tar.gz')
+    }
+
+    It 'accepts the four artifacts matching their checksums' {
+        { Assert-ContainerdArtifactsComplete -Path (New-ArtifactSet $artifacts) } | Should -Not -Throw
+    }
+
+    It 'rejects a tampered artifact' {
+        $dir = New-ArtifactSet $artifacts
+        [System.IO.File]::WriteAllText((Join-Path $dir 'runc.amd64'), 'tampered')
+        { Assert-ContainerdArtifactsComplete -Path $dir } | Should -Throw '*Checksum mismatch*runc.amd64*'
+    }
+
+    It 'rejects a missing artifact' {
+        $dir = New-ArtifactSet $artifacts
+        Remove-Item (Join-Path $dir 'nerdctl-2.4.2-linux-amd64.tar.gz')
+        { Assert-ContainerdArtifactsComplete -Path $dir } | Should -Throw '*Artifact not found*nerdctl*'
+    }
+
+    It 'rejects a checksum file not listing all four artifacts' {
+        { Assert-ContainerdArtifactsComplete -Path (New-ArtifactSet $artifacts[0..2]) } | Should -Throw '*instead of 4*'
+    }
+
+    It 'rejects a directory without checksum file' {
+        { Assert-ContainerdArtifactsComplete -Path $TestDrive } | Should -Throw '*Checksum file not found*'
+    }
 }
 
 Describe 'containerd runtime of the Linux node image' -Tag 'unit', 'ci', 'container-runtime' {

@@ -380,7 +380,7 @@ or in the install config file:
 linuxRuntime: containerd
 ```
 
-The runtime applies to all Linux nodes of the cluster and cannot be changed after installation. The option is available for all installation variants, including `k2s install buildonly` and the [Linux Host](#experimental-linux-host). On a *Windows* host, installing with either runtime works offline: the control-plane base image contains both. A base image that an earlier *K2s* version built has no *containerd*; build a new one with `--force-online-installation`.
+The runtime applies to all Linux nodes of the cluster. On a *Windows* host, a full upgrade changes it (see [Changing the Container Runtime of the Linux Nodes](upgrading-k2s.md#changing-the-container-runtime-of-the-linux-nodes)); otherwise it cannot be changed after installation. The option is available for all installation variants, including `k2s install buildonly` and the [Linux Host](#experimental-linux-host). On a *Windows* host, installing with either runtime works offline: the control-plane base image contains both. A base image that an earlier *K2s* version built has no *containerd*; build a new one with `--force-online-installation`.
 
 With *containerd*, `k2s image build` builds Linux images with *nerdctl* and *BuildKit* instead of *Buildah*. An image that is built or tagged with a name without a registry gets the registry `docker.io` (for example `docker.io/library/myimage:1`), as on the *Windows* nodes; with *CRI-O* it gets `localhost` (`localhost/myimage:1`). Use image names with a registry in your workloads to be independent of this.
 
@@ -388,9 +388,8 @@ With *containerd*, `k2s image build` builds Linux images with *nerdctl* and *Bui
     *containerd* is planned to become the default runtime of the Linux nodes. Until then, a cluster installed with `--linux-runtime containerd` has these limits:
 
     - A Linux machine that already has a containerd that *K2s* did not install, for example as part of Docker, cannot become a node: the installation on a Linux host and `k2s node add` stop before they change the machine.
-    - `k2s node add --node-package` is not supported, because node packages do not contain *containerd*; Linux nodes are added online.
     - The `gpu-node` addon and the GPU setup of Linux worker nodes are not available; a node with a GPU is added without GPU support.
-    - Delta packages do not update such a cluster.
+    - A delta package updates such a cluster only if its base image has the same versions of *containerd*, *runc*, *nerdctl* and *BuildKit* as the cluster; a newer version needs a full upgrade (see [Delta Packages](delta-packages.md#clusters-with-containerd)).
 
 ### Using Locally-Built Kubernetes Binaries
 

@@ -200,6 +200,13 @@ workloads and checks DNS, Service forwarding, cross-node connectivity and
 internet access. This is a core cluster test, not the complete addon or
 lifecycle test matrix.
 
+The input `linux_runtime` selects the container runtime of the Linux nodes:
+`default` installs without `--linux-runtime` and so tests the runtime that
+*K2s* selects by itself, `crio` and `containerd` pass the value to
+`k2s install --linux-runtime`. For `crio` and `containerd` the workflow
+fails if the Linux node reports another runtime. The Linux host workflow
+(`.github/workflows/ci-e2e-linux-cluster.yml`) has the same input.
+
 ### Runner Contract with the KubeVirt Dispatcher
 
 The default target is the **disposable x64 Windows 11 `cibox-win11` VM**
@@ -402,6 +409,9 @@ The **CI - E2E Nightly** workflow (`.github/workflows/ci-e2e-nightly.yml`) runs 
 - A failed repetition does not stop the following ones (`fail-fast: false`).
 - One Windows repetition is limited to 180 minutes (`windows_timeout_minutes`), so a hung run cannot block the
   repetitions after it. Adjust the value when measured run times require it.
+- One more Windows run, `Windows containerd (run 1)`, installs with `linux_runtime: containerd`. It starts after
+  the Windows repetitions, also when one of them failed, and has the same time limit. The Linux host variants run
+  with the default runtime only.
 - In nightly mode (`nightly: true`) a GitHub-hosted Linux runner without `/dev/kvm` fails the repetition with
   `NO_KVM` instead of re-dispatching the workflow. A re-dispatched run would start outside the nightly, and the
   original run would end green without testing anything.
@@ -411,7 +421,8 @@ The **CI - E2E Nightly** workflow (`.github/workflows/ci-e2e-nightly.yml`) runs 
 The morning e-mail of the K2s CI (`ci/email` in `k2s-support`) reports the results of the nightly per workflow
 (passed, failed, flaky, `NO_KVM`) next to the Argo workflow statistics. It identifies the jobs by their names,
 `Windows (run N)`, `Linux (run N)` and `Linux arm64 node (run N)`; keep these names unchanged or adapt the e-mail
-script together with them.
+script together with them. `Windows containerd (run 1)` has to be added to the e-mail script before the e-mail
+reports it.
 
 ## Main Script: execute_all_tests.ps1
 The main entry point for automated testing is the script `execute_all_tests.ps1`, whether being executed locally or in CI/CD workflows. It is not mandatory, but recommended to use this script instead of running *Pester* or *Ginkgo* commands directly due to the following features of the `execute_all_tests.ps1` script:

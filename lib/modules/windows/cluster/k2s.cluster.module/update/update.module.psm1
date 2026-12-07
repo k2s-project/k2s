@@ -60,6 +60,165 @@ function Get-UpdateVmModulePath {
 	return "$PSScriptRoot\..\..\..\node\k2s.node.module\linuxnode\vm\vm.module.psm1"
 }
 
+function Get-UpdateContainerRuntimeModulePath {
+	if ($script:runningFromDelta) {
+		$installFolder = Get-ClusterInstalledFolder
+		return Join-Path $installFolder 'lib\modules\windows\node\k2s.node.module\linuxnode\runtime\container-runtime.module.psm1'
+	}
+
+	return "$PSScriptRoot\..\..\..\node\k2s.node.module\linuxnode\runtime\container-runtime.module.psm1"
+}
+
+<#
+.SYNOPSIS
+	Returns the container runtime of the Linux nodes of the active installation.
+.DESCRIPTION
+	A delta update runs with the configuration module of the active installation. Installations from before
+	the selectable Linux container runtime do not provide Get-ConfigLinuxContainerRuntime and only support CRI-O.
+#>
+function Get-InstalledLinuxContainerRuntime {
+	if (Get-Command -Name Get-ConfigLinuxContainerRuntime -ErrorAction SilentlyContinue) {
+		return Get-ConfigLinuxContainerRuntime
+	}
+	return 'crio'
+}
+
+<#
+.SYNOPSIS
+	Returns the shell command that imports an image archive into the image store of the control plane.
+.DESCRIPTION
+	Uses the command builder of the active installation. Installations from before the selectable Linux
+	container runtime do not provide it; they only support CRI-O, which imports with Buildah.
+#>
+function Get-DeltaLinuxImageImportCommand {
+	param(
+		[Parameter(Mandatory = $true)][ValidateSet('containerd', 'crio')][string] $Runtime,
+		[Parameter(Mandatory = $true)][string] $ArchivePath
+	)
+	if (Get-Command -Name Get-LinuxContainerRuntimeImageImportCommand -ErrorAction SilentlyContinue) {
+		return Get-LinuxContainerRuntimeImageImportCommand -ArchivePath $ArchivePath -Runtime $Runtime
+	}
+	if ($Runtime -eq 'crio') {
+		return "sudo buildah pull oci-archive:$ArchivePath 2>&1"
+	}
+	throw 'The active installation cannot import images into containerd'
+}
+
+<#
+.SYNOPSIS
+	Returns the Linux images that a delta package adds or changes, as recorded in its manifest.
+.DESCRIPTION
+	Only names that can be passed to a remote shell command unquoted are returned.
+#>
+function Get-DeltaLinuxImageNames {
+	param(
+		[Parameter(Mandatory = $true)] $Manifest
+	)
+	if (-not ($Manifest.PSObject.Properties.Name -contains 'ContainerImageDiff') -or -not $Manifest.ContainerImageDiff) {
+		return @()
+	}
+	$images = @($Manifest.ContainerImageDiff.AddedImages) + @($Manifest.ContainerImageDiff.ChangedImages)
+	return @($images |
+			Where-Object { $_ -and $_.Platform -eq 'linux' -and $_.FullName -match '^[A-Za-z0-9./:@_-]+$' } |
+			ForEach-Object { $_.FullName } |
+			Sort-Object -Unique)
+}
+
+<#
+.SYNOPSIS
+	Reads the containerd stack installed on the control plane.
+.DESCRIPTION
+	Returns the result of ConvertFrom-ContainerdStackProbeOutput (State, Versions, Errors).
+	The probe uses the modules of the active installation, which created the running cluster.
+#>
+function Get-InstalledLinuxContainerdStack {
+	try {
+		if (-not (Get-Command -Name Invoke-CmdOnControlPlaneViaSSHKey -ErrorAction SilentlyContinue)) {
+			Import-Module (Get-UpdateVmModulePath) -ErrorAction Stop
+		}
+		if (-not (Get-Command -Name Get-ContainerdStackProbeCommand -ErrorAction SilentlyContinue)) {
+			Import-Module (Get-UpdateContainerRuntimeModulePath) -ErrorAction Stop
+		}
+	}
+	catch {
+		return [pscustomobject]@{ State = 'Invalid'; Versions = $null; Errors = @("the modules of the active installation cannot be loaded: $($_.Exception.Message)") }
+	}
+	if (-not (Get-Command -Name Get-ContainerdStackProbeCommand -ErrorAction SilentlyContinue)) {
+		return [pscustomobject]@{ State = 'Invalid'; Versions = $null; Errors = @('the active installation cannot report its containerd stack') }
+	}
+
+	$probe = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute (Get-ContainerdStackProbeCommand) -Timeout 2 -Retries 2 -IgnoreErrors:$true
+	if (-not $probe.Success) {
+		return [pscustomobject]@{ State = 'Invalid'; Versions = $null; Errors = @("the probe on the control plane failed with exit code $($probe.ExitCode): $($probe.Output)") }
+	}
+	return ConvertFrom-ContainerdStackProbeOutput -Output $probe.Output
+}
+
+<#
+.SYNOPSIS
+	Decides whether a delta package can update the Linux nodes of the cluster.
+.DESCRIPTION
+	CRI-O clusters are always supported. On containerd clusters the delta must record the containerd
+	stack of its base image (LinuxContainerdStack), and it must equal the installed stack: a delta never
+	changes the containerd stack, this needs the full package and 'k2s system upgrade'.
+	Returns an object with Compatible and Message.
+.PARAMETER Runtime
+	Linux container runtime of the cluster ('crio' or 'containerd').
+.PARAMETER DeltaStack
+	LinuxContainerdStack of the delta manifest, component name to version, or $null.
+.PARAMETER InstalledStack
+	Result of Get-InstalledLinuxContainerdStack; only read for containerd clusters.
+#>
+function Test-DeltaLinuxRuntimeCompatibility {
+	param (
+		[Parameter(Mandatory = $true)]
+		[string] $Runtime,
+		[Parameter(Mandatory = $false)]
+		$DeltaStack = $null,
+		[Parameter(Mandatory = $false)]
+		$InstalledStack = $null
+	)
+
+	$fullUpgradeHint = "Use the full K2s package with 'k2s system upgrade' instead."
+	if ($Runtime -eq 'crio') {
+		return [pscustomobject]@{ Compatible = $true; Message = $null }
+	}
+	if ($Runtime -ne 'containerd') {
+		return [pscustomobject]@{ Compatible = $false; Message = "A delta package cannot update a cluster whose Linux nodes run '$Runtime'." }
+	}
+
+	$delta = [ordered]@{}
+	if ($DeltaStack -is [System.Collections.IDictionary]) {
+		foreach ($key in $DeltaStack.Keys) { $delta[[string]$key] = [string]$DeltaStack[$key] }
+	}
+	elseif ($null -ne $DeltaStack) {
+		foreach ($property in $DeltaStack.PSObject.Properties) { $delta[$property.Name] = [string]$property.Value }
+	}
+	if ($delta.Count -eq 0) {
+		return [pscustomobject]@{ Compatible = $false; Message = "The delta package does not contain the containerd stack of the Linux nodes, so it cannot update a cluster whose Linux nodes run containerd. $fullUpgradeHint" }
+	}
+
+	if ($null -eq $InstalledStack -or $InstalledStack.State -ne 'Present') {
+		$reason = if ($null -eq $InstalledStack) { 'unknown' } elseif ($InstalledStack.State -eq 'Absent') { 'containerd is not installed' } else { @($InstalledStack.Errors) -join '; ' }
+		return [pscustomobject]@{ Compatible = $false; Message = "The containerd stack of the control plane cannot be determined ($reason)." }
+	}
+
+	$installed = $InstalledStack.Versions
+	$differences = @()
+	foreach ($component in @(@($delta.Keys) + @($installed.Keys) | Select-Object -Unique)) {
+		$installedVersion = if ($installed.Contains($component)) { $installed[$component] } else { 'none' }
+		$deltaVersion = if ($delta.Contains($component)) { $delta[$component] } else { 'none' }
+		if ($installedVersion -ne $deltaVersion) {
+			$differences += "$component installed $installedVersion, delta $deltaVersion"
+		}
+	}
+	if ($differences.Count -gt 0) {
+		return [pscustomobject]@{ Compatible = $false; Message = "The delta package changes the containerd stack of the Linux nodes ($($differences -join '; ')), which a delta update does not support. $fullUpgradeHint" }
+	}
+
+	return [pscustomobject]@{ Compatible = $true; Message = $null }
+}
+
 function Get-ProductVersionGivenKubePath {
 	param (
 		[Parameter(Mandatory = $false)]
@@ -987,13 +1146,6 @@ Current directory: $deltaRoot
 		return $false
 	}
 
-	# the update loads the Linux images with Buildah, which fills the image store of CRI-O only
-	$linuxRuntime = Get-ConfigLinuxContainerRuntime
-	if ($linuxRuntime -ne 'crio') {
-		Write-Log "[Update][Error] A delta package cannot update a cluster whose Linux nodes run '$linuxRuntime' yet. No update changes have been applied." -Console
-		return $false
-	}
-
 	$script:phaseId = 0
 	$script:totalPhases = 16
 	function _phase { 
@@ -1010,6 +1162,19 @@ Current directory: $deltaRoot
 	$manifestRaw = Get-Content -LiteralPath $manifestPath -Raw
 	try { $manifest = $manifestRaw | ConvertFrom-Json } catch { Write-Log ("[Update][Error] Manifest parse failed: {0}" -f $_.Exception.Message) -Console; return $false }
 	Write-Log ("[Update] Manifest loaded: Added={0} Changed={1} Removed={2}" -f $manifest.AddedCount, $manifest.ChangedCount, $manifest.RemovedCount) -Console:$consoleSwitch
+
+	$linuxRuntime = Get-InstalledLinuxContainerRuntime
+	$installedContainerdStack = $null
+	if ($linuxRuntime -eq 'containerd') {
+		$installedContainerdStack = Get-InstalledLinuxContainerdStack
+	}
+	$deltaContainerdStack = if ($manifest.PSObject.Properties.Name -contains 'LinuxContainerdStack') { $manifest.LinuxContainerdStack } else { $null }
+	$runtimeCompatibility = Test-DeltaLinuxRuntimeCompatibility -Runtime $linuxRuntime -DeltaStack $deltaContainerdStack -InstalledStack $installedContainerdStack
+	if (-not $runtimeCompatibility.Compatible) {
+		Write-Log "[Update][Error] $($runtimeCompatibility.Message) No update changes have been applied." -Console
+		return $false
+	}
+	Write-Log "[Update] Linux container runtime: $linuxRuntime" -Console:$consoleSwitch
 
 	# 2. Get target installation folder
 	_phase 'DetectTarget'
@@ -1120,7 +1285,7 @@ Current directory: $deltaRoot
 				Write-Log '[Update] Applying Debian delta while cluster is running...' -Console:$consoleSwitch
 				try {
 					# Direct invocation; module now provides Invoke-CommandInMasterVM
-					Invoke-CommandInMasterVM -ScriptPath $applyScript -WorkingDirectory $debDir -ShowLogs:$ShowLogs
+					Invoke-CommandInMasterVM -ScriptPath $applyScript -WorkingDirectory $debDir -ScriptArguments @('--linux-runtime', $linuxRuntime) -ShowLogs:$ShowLogs
 					Write-Log '[Update] Debian delta applied successfully.' -Console:$consoleSwitch
 				} catch { 
 					Write-Log ("[Update][Error] Debian delta execution failed: {0}" -f $_.Exception.Message) -Console
@@ -1566,7 +1731,7 @@ Current directory: $deltaRoot
 	# 8. Import container images from delta package.
 	#    Delta packaging stages images into image-delta/windows/images/*.tar and image-delta/linux/images/*.tar.
 	#    Linux images may already have been imported by Phase 4 (Invoke-CommandInMasterVM → apply-debian-delta.sh
-	#    → buildah pull). Phase 8 re-imports them as a safety net and also covers the case where
+	#    -> import into the active container runtime). Phase 8 re-imports them as a safety net and also covers the case where
 	#    Phase 4 was skipped because the cluster was not running at the time.
 	#    Windows images use ctr to import into the containerd k8s.io namespace — the same pattern used by
 	#    Invoke-DeployWindowsImages in downloader.module.psm1 and ImportImage.ps1.
@@ -1635,7 +1800,7 @@ Current directory: $deltaRoot
 	}
 
 	# --- 8b. Linux images ---
-	# Import Linux images into the control-plane VM via SCP + buildah.
+	# Import Linux images into the control-plane VM via SCP + the import command of the active container runtime.
 	# Phase 4 (DebianPackages) imports these as part of apply-debian-delta.sh when the cluster was running.
 	# This step acts as a safety net and also covers the scenario where the cluster was not running during Phase 4.
 	$linuxImagesDir = Join-Path $deltaRoot 'image-delta\linux\images'
@@ -1651,20 +1816,31 @@ Current directory: $deltaRoot
 						(Invoke-CmdOnControlPlaneViaSSHKey "sudo mkdir -p $remoteImgDir && sudo chown `$(whoami) $remoteImgDir" -Retries 2 -Timeout 2).Output | Out-Null
 						Copy-ToControlPlaneViaSSHKey -Source $linuxImagesDir -Target $remoteImgDir -IgnoreErrors:$false
 						$linuxLoadedCount = 0
+						$linuxFailedImages = @()
 						foreach ($ltar in $linuxTarFiles) {
 							$remoteTar = "$remoteImgDir/images/$($ltar.Name)"
 							Write-Log ("[Update] Loading Linux image: {0}" -f $ltar.Name) -Console:$consoleSwitch
-							$importResult = Invoke-CmdOnControlPlaneViaSSHKey "sudo buildah pull oci-archive:$remoteTar 2>&1" -Retries 2 -Timeout 120
-							if ($importResult.Output -notmatch 'error') {
+							$importCommand = Get-DeltaLinuxImageImportCommand -Runtime $linuxRuntime -ArchivePath $remoteTar
+							$importResult = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute $importCommand -Retries 2 -Timeout 120 -IgnoreErrors:$true
+							if ($importResult.Success) {
 								$linuxLoadedCount++
 								Write-Log ("[Update] Linux image loaded successfully: {0}" -f $ltar.Name) -Console:$consoleSwitch
 							} else {
-								Write-Log ("[Update][Warn] Linux image import may have failed for {0}: {1}" -f $ltar.Name, $importResult.Output) -Console:$consoleSwitch
+								$linuxFailedImages += $ltar.Name
+								Write-Log ("[Update][Warn] Linux image import failed for {0} (exit code {1}): {2}" -f $ltar.Name, $importResult.ExitCode, $importResult.Output) -Console:$consoleSwitch
 							}
 						}
 						# Clean up temporary images directory
 						(Invoke-CmdOnControlPlaneViaSSHKey "sudo rm -rf $remoteImgDir" -Retries 1 -Timeout 2 -IgnoreErrors:$true).Output | Out-Null
 						Write-Log ("[Update] Loaded {0} of {1} Linux container images" -f $linuxLoadedCount, $linuxTarFiles.Count) -Console:$consoleSwitch
+						$linuxMissingImages = @()
+						foreach ($linuxImageName in (Get-DeltaLinuxImageNames -Manifest $manifest)) {
+							$imageCheck = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute "sudo crictl inspecti $linuxImageName >/dev/null 2>&1" -Retries 1 -Timeout 2 -IgnoreErrors:$true -NoLog:$true
+							if (-not $imageCheck.Success) { $linuxMissingImages += $linuxImageName }
+						}
+						if ($linuxFailedImages.Count -gt 0 -or $linuxMissingImages.Count -gt 0) {
+							Write-Log ("[Update][Warn] Linux images not imported: archives [{0}], images missing in the {1} image store [{2}]. Import them with 'k2s image import' from the archives in {3}" -f ($linuxFailedImages -join ', '), $linuxRuntime, ($linuxMissingImages -join ', '), $linuxImagesDir) -Console
+						}
 					} catch {
 						Write-Log ("[Update][Warn] Failed to import Linux images: {0}" -f $_.Exception.Message) -Console:$consoleSwitch
 					}
@@ -1681,7 +1857,8 @@ Current directory: $deltaRoot
 
 	# --- 8c. CRI-O offline image retention (issue #3284) ---
 	# Disable CRI-O internal repair and install the pre-start storage check so an unclean
-	# shutdown does not wipe the image store. Applied only when the control plane is reachable.
+	# shutdown does not wipe the image store (CRI-O nodes only). The system image archives on the
+	# Windows host are refreshed for both runtimes. Applied only when the control plane is reachable.
 	if ($wasRunning) {
 		try {
 			if (-not (Get-Command -Name Set-CrioOfflineImageRetention -ErrorAction SilentlyContinue)) {
@@ -1689,14 +1866,18 @@ Current directory: $deltaRoot
 				if (Test-Path -LiteralPath $commonSetupModule) { Import-Module $commonSetupModule -Force -ErrorAction Stop }
 			}
 			if ((Get-Command -Name Set-CrioOfflineImageRetention -ErrorAction SilentlyContinue) -and (Get-Command -Name Invoke-CmdOnControlPlaneViaSSHKey -ErrorAction SilentlyContinue)) {
-				$crioRemoteCommand = {
-					param([string] $Command)
-					$result = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute $Command -Timeout 30 -Retries 2
-					$result.Output | Write-Log
-					if (-not $result.Success) { throw "Remote command failed: $Command" }
+				if ($linuxRuntime -eq 'crio') {
+					$crioRemoteCommand = {
+						param([string] $Command)
+						$result = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute $Command -Timeout 30 -Retries 2
+						$result.Output | Write-Log
+						if (-not $result.Success) { throw "Remote command failed: $Command" }
+					}
+					Set-CrioOfflineImageRetention -ExecuteRemoteCommand $crioRemoteCommand
+					Write-Log '[Update] CRI-O offline image retention configured (active on next CRI-O start)' -Console:$consoleSwitch
+				} else {
+					Write-Log "[Update] CRI-O offline image retention not applicable to the $linuxRuntime runtime" -Console:$consoleSwitch
 				}
-				Set-CrioOfflineImageRetention -ExecuteRemoteCommand $crioRemoteCommand
-				Write-Log '[Update] CRI-O offline image retention configured (active on next CRI-O start)' -Console:$consoleSwitch
 				if (Get-Command -Name Export-SystemImageArchivesToWindowsHost -ErrorAction SilentlyContinue) {
 					try {
 						# the module-level image directory may still point to the pre-relocation installation
@@ -1977,11 +2158,32 @@ function Get-GuestConfigApplyAllowlist {
 
 <#
 .SYNOPSIS
+	Returns the containerd runtime stack binaries under /usr/local/bin that a guest-config apply must never replace.
+.DESCRIPTION
+	The containerd stack is versioned as a unit and verified by the delta runtime guard; replacing single
+	binaries of the running stack would mix versions on the control plane node.
+.OUTPUTS
+	[string[]] Absolute guest paths.
+#>
+function Get-GuestConfigRuntimeStackPaths {
+	return @(
+		'/usr/local/bin/containerd',
+		'/usr/local/bin/containerd-shim-runc-v2',
+		'/usr/local/bin/ctr',
+		'/usr/local/bin/nerdctl',
+		'/usr/local/bin/buildkitd',
+		'/usr/local/bin/buildctl'
+	)
+}
+
+<#
+.SYNOPSIS
 	Tests whether a guest-config payload entry is permitted to be applied to the control plane VM.
 .DESCRIPTION
 	Accepts either a staging-relative path (e.g. 'usr/local/bin/helm', forward or back slashes) or an
 	absolute guest path (e.g. '/usr/local/bin/helm') and returns $true only when the corresponding
-	absolute path falls under one of the Get-GuestConfigApplyAllowlist prefixes.
+	absolute path falls under one of the Get-GuestConfigApplyAllowlist prefixes and is not one of the
+	Get-GuestConfigRuntimeStackPaths binaries.
 .PARAMETER Path
 	The relative or absolute path to test.
 .OUTPUTS
@@ -1992,6 +2194,7 @@ function Test-GuestConfigApplyAllowed {
 	if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
 	# Normalize to an absolute, forward-slash guest path.
 	$abs = '/' + (($Path -replace '\\', '/').TrimStart('/'))
+	if ((Get-GuestConfigRuntimeStackPaths) -ccontains $abs) { return $false }
 	foreach ($prefix in (Get-GuestConfigApplyAllowlist)) {
 		if ($abs.StartsWith($prefix, [System.StringComparison]::Ordinal)) { return $true }
 	}
@@ -2158,6 +2361,9 @@ function Invoke-CommandInMasterVM {
 		required). Defaults to the script's parent directory. Directory contents are placed under /tmp/k2s-delta-deb.
 	.PARAMETER ShowLogs
 		If set, echo remote stdout/stderr lines (underlying helpers already log; we add phase headers).
+	.PARAMETER ScriptArguments
+		Optional arguments passed to the script. Only letters, digits and the characters '.', '_', '=' and '-' are
+		allowed, because the arguments are placed into a quoted remote command line.
 	.PARAMETER TimeoutSeconds
 		Overall timeout for the remote execution attempt. Does not forcibly kill remote process beyond plink exit.
 	.PARAMETER RetryCount
@@ -2173,6 +2379,8 @@ function Invoke-CommandInMasterVM {
 		[Parameter(Mandatory=$true)][string] $ScriptPath,
 		[string] $WorkingDirectory = '',
 		[switch] $ShowLogs,
+		[ValidatePattern('^[A-Za-z0-9._=-]+$')]
+		[string[]] $ScriptArguments = @(),
 		[int] $TimeoutSeconds = 900,
 		[int] $RetryCount = 0,
 		[switch] $NoThrow
@@ -2310,7 +2518,8 @@ function Invoke-CommandInMasterVM {
 	(Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute $cleanupCmd -IgnoreErrors:$true -NoLog:$true).Output | Out-Null
 	
 	# Launch script in background with nohup, redirect all I/O, capture exit code to file
-	$bgCmd = "nohup sudo $remoteScriptPath >$remoteLogFile 2>&1 </dev/null; echo `$? >$remoteExitFile &"
+	$remoteCommandLine = (@($remoteScriptPath) + $ScriptArguments) -join ' '
+	$bgCmd = "nohup sudo $remoteCommandLine >$remoteLogFile 2>&1 </dev/null; echo `$? >$remoteExitFile &"
 	# Use sh -c to ensure proper background handling
 	$launchCmd = "sh -c '$bgCmd' </dev/null >/dev/null 2>&1"
 	

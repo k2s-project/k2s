@@ -8,6 +8,8 @@ package provider
 import (
 	"archive/zip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -61,6 +63,7 @@ var nodePackageTools = []struct{ command, debPackage string }{
 	{"apt-get", "apt"},
 	{"dpkg-deb", "dpkg"},
 	{"skopeo", "skopeo"},
+	{"curl", "curl"},
 }
 
 var hostAptFiles = []string{
@@ -197,6 +200,54 @@ func countDebFiles(dir string) int {
 		}
 	}
 	return count
+}
+
+var containerdChecksumLine = regexp.MustCompile(`^([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)$`)
+
+// validateContainerdArtifacts checks the SHA256SUMS written by download-containerd-artifacts.sh:
+// it lists exactly the four artifacts (containerd, runc, nerdctl, BuildKit), each present and matching.
+func validateContainerdArtifacts(dir string) error {
+	checksumFile := filepath.Join(dir, "SHA256SUMS")
+	data, err := os.ReadFile(checksumFile)
+	if err != nil {
+		return fmt.Errorf("containerd artifacts are incomplete: %w", err)
+	}
+	var entries []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			entries = append(entries, line)
+		}
+	}
+	if len(entries) != 4 {
+		return fmt.Errorf("%s lists %d artifacts instead of 4 (containerd, runc, nerdctl, BuildKit)", checksumFile, len(entries))
+	}
+	for _, entry := range entries {
+		m := containerdChecksumLine.FindStringSubmatch(entry)
+		if m == nil {
+			return fmt.Errorf("malformed line in %s: %q", checksumFile, entry)
+		}
+		actual, err := fileSHA256(filepath.Join(dir, m[2]))
+		if err != nil {
+			return fmt.Errorf("containerd artifact %s: %w", m[2], err)
+		}
+		if actual != m[1] {
+			return fmt.Errorf("checksum mismatch for containerd artifact %s: expected %s, got %s", m[2], m[1], actual)
+		}
+	}
+	return nil
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func validateBuildHostOS(targetOS, osReleasePath string) error {
@@ -643,8 +694,9 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 	packagesByOsDir := filepath.Join(stagingDir, "packages", osName)
 	k8sPkgDir := filepath.Join(packagesByOsDir, "kubernetes")
 	buildahPkgDir := filepath.Join(packagesByOsDir, "buildah")
+	containerdPkgDir := filepath.Join(packagesByOsDir, "containerd")
 	gpuPkgDir := filepath.Join(packagesByOsDir, "nvidia-gpu")
-	for _, d := range []string{k8sPkgDir, buildahPkgDir} {
+	for _, d := range []string{k8sPkgDir, buildahPkgDir, containerdPkgDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return fmt.Errorf("could not create %s: %w", d, err)
 		}
@@ -716,6 +768,15 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 	fmt.Println("[NodePkg] === Downloading buildah packages ===")
 	if err := runLoggedWithEnv(buildCtx, downloadEnv, "bash", filepath.Join(scriptsDir, "download-buildah-packages.sh"), buildahPkgDir, proxy); err != nil {
 		return fmt.Errorf("buildah package download failed: %w", err)
+	}
+
+	// The script picks the artifacts for this host's architecture, which equals --arch (checked above).
+	fmt.Println("[NodePkg] === Downloading containerd runtime artifacts ===")
+	if err := runLoggedWithEnv(buildCtx, downloadEnv, "bash", filepath.Join(scriptsDir, "download-containerd-artifacts.sh"), containerdPkgDir, proxy); err != nil {
+		return fmt.Errorf("containerd artifact download failed: %w", err)
+	}
+	if err := validateContainerdArtifacts(containerdPkgDir); err != nil {
+		return err
 	}
 
 	if includeGpu {

@@ -725,6 +725,7 @@ function Restore-K2sImages {
                     ImageId = $imageInfo.ImageId
                     Repository = $imageInfo.Repository
                     Tag = $imageInfo.Tag
+                    Node = $imageInfo.Node
                     TarFile = $imageInfo.TarFile
                     Error = $_.ToString()
                 }

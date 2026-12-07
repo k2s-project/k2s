@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: © 2025 The K2s Authors
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
 # SPDX-License-Identifier: Apache-2.0
 
 # Delta manifest construction helpers
@@ -109,6 +109,7 @@ function ConvertTo-GuestConfigDiffObject {
     - OfflineDebInfo: Offline deb acquisition info
     - ImageDiffResult: Container image diff result
     - GuestConfigDiff: Guest config diff result
+    - LinuxContainerdStack: Versions of the containerd stack of the new base image, or $null
 
 .OUTPUTS
     Path to the created manifest file.
@@ -169,6 +170,7 @@ function New-DeltaManifest {
         ContainerImageDiff       = (ConvertTo-ImageDiffObject -ImageDiffResult $Context.ImageDiffResult)
         GuestConfigDiff          = (ConvertTo-GuestConfigDiffObject -GuestConfigDiff $Context.GuestConfigDiff)
         GuestConfigRelativePath  = $(if ($Context.GuestConfigDiff -and $Context.GuestConfigDiff.Processed -and (Test-Path -LiteralPath (Join-Path $Context.StageDir 'guest-config'))) { 'guest-config' } else { $null })
+        LinuxContainerdStack     = $Context.LinuxContainerdStack
     }
 
     $manifestPath = Join-Path $Context.StageDir 'delta-manifest.json'

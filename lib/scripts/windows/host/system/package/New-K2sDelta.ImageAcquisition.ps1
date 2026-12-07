@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: © 2025 The K2s Authors
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
 #
 # SPDX-License-Identifier: Apache-2.0
 
@@ -378,6 +378,10 @@ function Copy-WindowsImageFromPackage {
 <#
 .SYNOPSIS
 Exports a Linux container image from buildah as OCI archive tar.
+
+.DESCRIPTION
+The archive records the full image name, so clusters with either Linux container runtime import it
+(CRI-O with 'buildah pull', containerd with 'ctr images import').
 
 .PARAMETER VmName
 Name of the temporary VM.

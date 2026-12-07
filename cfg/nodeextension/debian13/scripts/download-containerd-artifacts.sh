@@ -18,6 +18,8 @@ NERDCTL_VERSION='2.4.2'
 RUNC_VERSION='1.5.3'
 BUILDKIT_VERSION='0.35.1'
 CHECKSUM_FILE='SHA256SUMS'
+# '<component> <version>' per line; the node delta package records these as LinuxContainerdStack
+VERSIONS_FILE='VERSIONS'
 
 log() { printf '[ContainerdArtifacts] %s\n' "$*"; }
 fail() { log "ERROR: $*" >&2; return 1; }
@@ -109,6 +111,16 @@ write_checksum_file() {
     done < <(artifact_urls "$arch")
 }
 
+# Component names match the containerd stack probe of the Windows host (container-runtime.module.psm1).
+write_versions_file() {
+    local target_path="$1"
+    printf '%s %s\n' \
+        containerd "$CONTAINERD_VERSION" \
+        runc "$RUNC_VERSION" \
+        nerdctl "$NERDCTL_VERSION" \
+        buildkit "$BUILDKIT_VERSION" > "$target_path/$VERSIONS_FILE"
+}
+
 main() {
     local target_path="${1:?Argument missing: TargetPath}" proxy="${2:-}" arch url
     arch="$(node_architecture)"
@@ -119,6 +131,7 @@ main() {
         download_artifact "$url" "$target_path" "$proxy"
     done < <(artifact_urls "$arch")
     write_checksum_file "$target_path" "$arch"
+    write_versions_file "$target_path"
 
     log 'Containerd runtime artifacts downloaded and verified'
 }

@@ -1350,6 +1350,28 @@ function Get-PVBackupReportSummary {
 	}
 }
 
+# Returns one error per user image that Restore-K2sImages could not import, each with the command that retries it.
+function Get-ImageRestoreErrors {
+	param(
+		[Parameter(Mandatory = $true)]
+		$RestoreResult,
+		[Parameter(Mandatory = $true)]
+		[string] $ImagesBackupPath
+	)
+	$failedImages = @($RestoreResult.FailedImages | Where-Object { $null -ne $_ })
+	if ($failedImages.Count -eq 0) {
+		$reason = if ($RestoreResult.Error) { $RestoreResult.Error } else { 'unknown error' }
+		return @("User images were not restored from '$ImagesBackupPath': $reason")
+	}
+	$backupRoot = Split-Path -Parent $ImagesBackupPath
+	return @($failedImages | ForEach-Object {
+		$tarPath = Join-Path $backupRoot $_.TarFile
+		# Restore-K2sImages imports the images of every node other than the Linux control plane as Windows images
+		$windowsOption = if ($_.Node -and $_.Node -ne 'kubemaster') { ' -w' } else { '' }
+		"User image '$($_.Repository):$($_.Tag)' was not restored: $($_.Error). Retry with: k2s image import -t `"$tarPath`"$windowsOption"
+	})
+}
+
 # Logs the outcome of a summary from Get-PVBackupReportSummary and returns an error message if any discovered,
 # non-excluded PV was not backed up successfully, or $null if every such PV was backed up.
 function Get-PVBackupErrorMessage {
@@ -1597,27 +1619,24 @@ function PrepareClusterUpgrade {
 				if ($userImages.Count -gt 0) {
 					$hasSufficientSpace = Test-BackupDiskSpace -BackupDirectory $imagesBackupPath.Value -Images $userImages
 					if (-not $hasSufficientSpace) {
-						Write-Log "Warning: Insufficient disk space for image backup. Skipping image backup." -Console
-					} else {
-						Write-Log "Starting backup of $($userImages.Count) user images..." -Console
-						$imageBackupResult = Backup-K2sImages -BackupDirectory $imagesBackupPath.Value -Images $userImages -CrictlExePath $upgradeCrictlExe -CrictlConfigPath $upgradeCrictlConfig
-						
-						if ($imageBackupResult.Success) {
-							Write-Log "Image backup completed successfully" -Console
-							Write-Log "Actually backed up: $($imageBackupResult.Images.Count) images" -Console
-							Write-Log "Failed images: $($imageBackupResult.FailedImages.Count)" -Console
-						} else {
-							Write-Log "Image backup completed with some failures. Check backup logs for details." -Console
-						}
+						throw "Insufficient disk space for the backup of $($userImages.Count) user images in '$($imagesBackupPath.Value)'"
 					}
+					Write-Log "Starting backup of $($userImages.Count) user images..." -Console
+					$imageBackupResult = Backup-K2sImages -BackupDirectory $imagesBackupPath.Value -Images $userImages -CrictlExePath $upgradeCrictlExe -CrictlConfigPath $upgradeCrictlConfig
+					$failedBackupImages = @($imageBackupResult.FailedImages | ForEach-Object { "$($_.Repository):$($_.Tag)" })
+					if (-not $imageBackupResult.Success -or $failedBackupImages.Count -gt 0) {
+						throw "The following user images could not be exported: $($failedBackupImages -join ', ')"
+					}
+					Write-Log "Image backup completed successfully: $($imageBackupResult.Images.Count) images backed up" -Console
 				} else {
 					Write-Log "No user application images found to backup" -Console
 					$imagesBackupPath.Value = ""  # No images to backup
 				}
 			}
 			catch {
-				Write-Log "Warning: Image backup failed - $_. Continuing with upgrade..." -Console
-				$imagesBackupPath.Value = ""  # Mark as failed
+				# the images of the current cluster are lost with its uninstall, so the upgrade must not go on without them
+				Write-Log "[ImageBackup] ERROR: Image backup failed: $_" -Console
+				throw "Image backup failed: $_. Upgrade aborted before uninstalling the current cluster; the backup data is kept in '$BackupDir'. Free disk space and retry, or run the upgrade with '--skip-images' to upgrade without the user images."
 			}
 		}
 
@@ -1718,6 +1737,7 @@ function PerformClusterUpgrade {
 		Wait-ForAPIServerInGivenKubePath -KubePath $K2sPathToInstallFrom
 
 		# restore user application images FIRST - before importing resources to avoid image pulls
+		$imageRestoreErrors = @()
 		if (-not [string]::IsNullOrEmpty($imagesBackupPath) -and (Test-Path $imagesBackupPath)) {
 			if ($ShowProgress -eq $true) {
 				Write-Progress -Activity 'Restoring user application images..' -Id 1 -Status '6.5/10' -PercentComplete 65 -CurrentOperation 'Restoring images, please wait..'
@@ -1730,7 +1750,7 @@ function PerformClusterUpgrade {
 				if ($imageRestoreResult.Success) {
 					Write-Log "Successfully restored $($imageRestoreResult.RestoredImages.Count) user application images" -Console
 				} else {
-					Write-Log "Image restore completed with some failures. Check restore logs for details." -Console
+					$imageRestoreErrors = @(Get-ImageRestoreErrors -RestoreResult $imageRestoreResult -ImagesBackupPath $imagesBackupPath)
 				}
 				
 				# Cleanup old backups (retain for 7 days by default)
@@ -1742,10 +1762,17 @@ function PerformClusterUpgrade {
 				}
 			}
 			catch {
-				Write-Log "Warning: Image restore failed - $_. Images may be pulled manually during resource import." -Console
+				$imageRestoreErrors = @("Image restore failed: $_. Retry with 'k2s image import' from the images in '$imagesBackupPath'")
 			}
 		} else {
 			Write-Log "No image backup found or images were skipped during backup" -Console
+		}
+		foreach ($imageRestoreError in $imageRestoreErrors) {
+			Write-Log "[ImageRestore] ERROR: $imageRestoreError" -Console
+		}
+		# record immediately so a later failure in this function cannot lose the image restore errors
+		if ($null -ne $resourceRestoreErrors) {
+			$resourceRestoreErrors.Value = @($imageRestoreErrors)
 		}
 
 		# Invoke restore hooks for cluster resources (e.g., SMB shares)
@@ -1763,7 +1790,7 @@ function PerformClusterUpgrade {
 		}
 		# record immediately so a later failure in this function cannot lose the PV restore errors
 		if ($null -ne $resourceRestoreErrors) {
-			$resourceRestoreErrors.Value = @($pvRestoreErrors)
+			$resourceRestoreErrors.Value = @($imageRestoreErrors) + @($pvRestoreErrors)
 		}
 
 		$kubeExeFolder = Get-KubeBinPathGivenKubePath -KubePathLocal $K2sPathToInstallFrom

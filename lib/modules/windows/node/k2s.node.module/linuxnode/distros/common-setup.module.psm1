@@ -855,6 +855,45 @@ Function Install-ContainerdArtifacts {
 
 <#
 .SYNOPSIS
+Verifies the containerd runtime artifacts in a directory on the Windows host against their checksum file.
+.DESCRIPTION
+The SHA256SUMS file written by download-containerd-artifacts.sh lists exactly the four artifacts
+(containerd, runc, nerdctl, BuildKit); each listed file must exist and match its checksum.
+.PARAMETER Path
+Directory holding the artifacts and SHA256SUMS.
+#>
+Function Assert-ContainerdArtifactsComplete {
+    param (
+        [string] $Path = $(throw 'Argument missing: Path')
+    )
+    $checksumFile = Join-Path $Path 'SHA256SUMS'
+    if (!(Test-Path -LiteralPath $checksumFile -PathType Leaf)) {
+        throw "[ContainerdArtifacts] Checksum file not found: $checksumFile"
+    }
+    $entries = @(Get-Content -LiteralPath $checksumFile | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($entries.Count -ne 4) {
+        throw "[ContainerdArtifacts] '$checksumFile' lists $($entries.Count) artifacts instead of 4 (containerd, runc, nerdctl, BuildKit)"
+    }
+    foreach ($entry in $entries) {
+        if ($entry -notmatch '^([0-9a-f]{64}) [ *]([A-Za-z0-9._-]+)$') {
+            throw "[ContainerdArtifacts] Malformed line in '$checksumFile': $entry"
+        }
+        $expected = $Matches[1]
+        $name = $Matches[2]
+        $file = Join-Path $Path $name
+        if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
+            throw "[ContainerdArtifacts] Artifact not found: $file"
+        }
+        $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actual -ne $expected) {
+            throw "[ContainerdArtifacts] Checksum mismatch for '$name': expected $expected, got $actual"
+        }
+    }
+    Write-Log "[ContainerdArtifacts] All $($entries.Count) artifacts in '$Path' match their checksums"
+}
+
+<#
+.SYNOPSIS
 Provides the containerd runtime artifacts on a Linux worker node.
 .DESCRIPTION
 Copies the artifacts cached on the Windows host if they fit the architecture of the node; otherwise
@@ -3222,6 +3261,8 @@ Get-CrioOfflineImageRetentionCommands,
 Set-CrioOfflineImageRetention,
 Export-SystemImageArchivesToWindowsHost,
 Get-ContainerdArtifactsPath,
+Get-ContainerdArtifactsFromInternet,
+Assert-ContainerdArtifactsComplete,
 Add-ContainerdArtifactsToRemoteComputer,
 Install-ContainerdArtifacts,
 Add-ContainerdRegistryMirrors,

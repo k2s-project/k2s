@@ -11,8 +11,10 @@
     produces a compact delta ZIP containing only changed node artifacts:
       - changed/added Debian packages under packages/<os>/
       - changed/added container images under images/
-      - metadata in delta-manifest.json
-      - helper scripts: apply-node-delta.sh and Apply-Delta.ps1
+      - metadata in delta-manifest.json, including LinuxContainerdStack: the containerd stack of the
+        target package (null if it has none). A node delta never changes that stack, so containerd
+        worker nodes whose stack differs need the full node package.
+      - helper scripts: apply-node-delta.sh (with runtime.sh) and Apply-Delta.ps1
 
     Input ZIPs must contain at least:
       packages/<os>/...
@@ -274,6 +276,28 @@ function Get-ImageMetadataMap {
     return $result
 }
 
+# Reads packages/<os>/containerd/VERSIONS ('<component> <version>' per line, written by
+# download-containerd-artifacts.sh). Returns $null for a node package without containerd artifacts.
+function Get-NodePackageContainerdStack {
+    param([string] $DistRoot)
+
+    $versionsFile = Join-Path (Join-Path $DistRoot 'containerd') 'VERSIONS'
+    if (-not (Test-Path -LiteralPath $versionsFile -PathType Leaf)) { return $null }
+
+    $stack = [ordered]@{}
+    foreach ($line in @(Get-Content -LiteralPath $versionsFile)) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        if ($line.Trim() -notmatch '^(\S+)\s+(\S+)$') {
+            throw "[NodeDelta] Malformed line in '$versionsFile': $line"
+        }
+        $stack[$Matches[1]] = $Matches[2]
+    }
+    if ($stack.Count -eq 0) {
+        throw "[NodeDelta] '$versionsFile' lists no containerd stack component"
+    }
+    return $stack
+}
+
 $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("k2s-node-delta-" + [guid]::NewGuid().ToString('N'))
 $oldExtract = Join-Path $tempRoot 'old'
 $newExtract = Join-Path $tempRoot 'new'
@@ -342,6 +366,21 @@ try {
     Write-Log "[NodeDelta] Debian diff: Added=$($debDiff.AddedCount), Changed=$($debDiff.ChangedCount), Removed=$($debDiff.RemovedCount)" -Console
     Write-Log "[NodeDelta] Image diff: Added=$($imageDiff.AddedCount), Changed=$($imageDiff.ChangedCount), Removed=$($imageDiff.RemovedCount)" -Console
 
+    # A node delta never changes the containerd stack (same policy as the cluster delta): it records the
+    # stack of the target package, and Upgrade-K2sNode.ps1 rejects it on a worker with another stack.
+    $oldContainerdStack = Get-NodePackageContainerdStack -DistRoot $oldDistRoot
+    $newContainerdStack = Get-NodePackageContainerdStack -DistRoot $newDistRoot
+    if ($null -eq $newContainerdStack) {
+        Write-Log "[NodeDelta] Target package has no containerd artifacts; the delta can only update CRI-O worker nodes" -Console
+    } else {
+        $newStackText = ($newContainerdStack.Keys | ForEach-Object { "$_ $($newContainerdStack[$_])" }) -join ', '
+        $oldStackText = if ($null -eq $oldContainerdStack) { 'none' } else { ($oldContainerdStack.Keys | ForEach-Object { "$_ $($oldContainerdStack[$_])" }) -join ', ' }
+        Write-Log "[NodeDelta] containerd stack: base=$oldStackText, target=$newStackText" -Console
+        if ($oldStackText -ne $newStackText) {
+            Write-Log "[NodeDelta][WARN] The containerd stack differs between the packages. containerd worker nodes reject this delta; upgrade them with the full node package." -Console
+        }
+    }
+
     $stagePackagesRoot = Join-Path $stageDir 'packages'
     $stageDistRoot = Join-Path $stagePackagesRoot $distKey
     New-Item -Path $stageDistRoot -ItemType Directory -Force | Out-Null
@@ -379,6 +418,14 @@ try {
         Copy-Item -LiteralPath $verifyScriptSource -Destination $verifyPath -Force
     } else {
         throw "Required script not found: $verifyScriptSource"
+    }
+
+    # apply-node-delta.sh sources it to import images with the runtime of the worker node
+    $runtimeModuleSource = "$PSScriptRoot\..\..\..\..\..\modules\linux\node\runtime.sh"
+    if (Test-Path -LiteralPath $runtimeModuleSource) {
+        Copy-Item -LiteralPath $runtimeModuleSource -Destination (Join-Path $stageDir 'runtime.sh') -Force
+    } else {
+        throw "Required script not found: $runtimeModuleSource"
     }
 
     $applyPs1 = @'
@@ -584,6 +631,7 @@ try {
             ScannedPaths     = $null
         }
         GuestConfigRelativePath      = $null
+        LinuxContainerdStack         = $newContainerdStack
     }
 
     $manifestPath = Join-Path $stageDir 'delta-manifest.json'

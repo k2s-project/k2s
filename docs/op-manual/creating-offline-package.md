@@ -99,6 +99,8 @@ k2s node add --ip-addr <IPAddressOfNewNode> --username <UserNameForRemoteConnect
 !!! note
     The node package is intended for extending an existing cluster with a Linux worker node. It is separate from the full offline installation package used for installing *K2s* itself.
 
+The node package contains the Debian packages of *Kubernetes*, *CRI-O* and *Buildah*, the container images of the node, and the version-pinned, checksum-verified releases of *containerd*, *runc*, *nerdctl* and *BuildKit* in `packages/<os>/containerd/`. So one package adds worker nodes to clusters with either container runtime (see [Container Runtime of the Linux Nodes](installing-k2s.md#container-runtime-of-the-linux-nodes)).
+
 See [Extending K2s cluster](extending-k2s-cluster.md) for the complete node onboarding workflow.
 
 ### Node Package on a Linux Host
@@ -107,7 +109,7 @@ On a Linux host *(experimental)*, `k2s system package --node-package` builds the
 
 - Run the command with `sudo`.
 - `--os` must match the host's Debian release (for example `debian13` on a Debian 13 host) and `--arch` the host's architecture. There is no cross-build.
-- The host needs `skopeo`, `dpkg-deb` and `apt-get`. `skopeo` is not installed by *K2s*; install it with `sudo apt-get install skopeo`. The command checks these tools before it downloads anything.
+- The host needs `skopeo`, `dpkg-deb`, `apt-get` and `curl`. `skopeo` is not installed by *K2s*; install it with `sudo apt-get install skopeo`. The command checks these tools before it downloads anything.
 - Without `--proxy`, packages and images are downloaded through the local cluster proxy `http://172.19.1.1:8181` (it uses the proxy given at `k2s install`), like on a Windows host; *K2s* must be running. A build host without a *K2s* installation, such as an arm64 build host, downloads directly and needs network access to the package repositories and container registries.
 
 ```console

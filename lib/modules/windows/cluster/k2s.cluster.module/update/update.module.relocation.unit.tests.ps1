@@ -203,8 +203,12 @@ Describe 'PerformClusterUpdate stopped-cluster preflight' -Tag 'unit', 'ci', 'up
 		}
 	}
 
-	It 'rejects a cluster whose Linux nodes run containerd before reading the manifest or changing the installation' {
-		InModuleScope $moduleName -Parameters @{ root = $TestDrive } {
+	It 'rejects a containerd cluster with <label> after reading the manifest and before changing the installation' -TestCases @(
+		@{ label = 'a delta without a containerd stack'; manifestStack = $null; expectedMessage = '*does not contain the containerd stack*No update changes have been applied*' }
+		@{ label = 'a delta with another containerd stack'; manifestStack = @{ containerd = '2.4.4'; runc = '1.5.3'; nerdctl = '2.4.2'; buildkit = '0.35.1' }; expectedMessage = '*containerd installed 2.4.3, delta 2.4.4*k2s system upgrade*No update changes have been applied*' }
+	) {
+		param($manifestStack, $expectedMessage)
+		InModuleScope $moduleName -Parameters @{ root = $TestDrive; manifestStack = $manifestStack; expectedMessage = $expectedMessage } {
 			function Get-SetupInfo {}
 			function Get-RunningState {}
 			function Get-ConfigLinuxContainerRuntime {}
@@ -213,14 +217,109 @@ Describe 'PerformClusterUpdate stopped-cluster preflight' -Tag 'unit', 'ci', 'up
 			Mock Get-SetupInfo { @{ Name = 'k2s' } }
 			Mock Get-RunningState { @{ IsRunning = $true } }
 			Mock Get-ConfigLinuxContainerRuntime { 'containerd' }
-			Mock Get-Content { throw 'Must not read the manifest' }
+			Mock Get-Content { @{ AddedCount = 0; ChangedCount = 0; RemovedCount = 0; LinuxContainerdStack = $manifestStack } | ConvertTo-Json }
+			Mock Get-InstalledLinuxContainerdStack { [pscustomobject]@{ State = 'Present'; Versions = [ordered]@{ containerd = '2.4.3'; runc = '1.5.3'; nerdctl = '2.4.2'; buildkit = '0.35.1' }; Errors = @() } }
+			Mock Get-ClusterInstalledFolder { throw 'Must not detect the target' }
 			Mock Set-K2sInstallationHome { throw 'Must not relocate' }
 
 			PerformClusterUpdate | Should -BeFalse
 
-			Should -Invoke Get-Content -Times 0 -Exactly
+			Should -Invoke Get-InstalledLinuxContainerdStack -Times 1 -Exactly
+			Should -Invoke Get-ClusterInstalledFolder -Times 0 -Exactly
 			Should -Invoke Set-K2sInstallationHome -Times 0 -Exactly
-			Should -Invoke Write-Log -Times 1 -ParameterFilter { $Messages -like "*cannot update a cluster whose Linux nodes run 'containerd'*" }
+			Should -Invoke Write-Log -Times 1 -ParameterFilter { $Messages -like $expectedMessage }
+		}
+	}
+
+	It 'continues on a containerd cluster when the delta keeps the installed containerd stack' {
+		InModuleScope $moduleName -Parameters @{ root = $TestDrive } {
+			function Get-SetupInfo {}
+			function Get-RunningState {}
+			function Get-ConfigLinuxContainerRuntime {}
+			$stack = [ordered]@{ containerd = '2.4.3'; runc = '1.5.3'; nerdctl = '2.4.2'; buildkit = '0.35.1' }
+			Mock Test-Path { $true }
+			Mock Get-SetupConfigFilePath { Join-Path $root 'setup.json' }
+			Mock Get-SetupInfo { @{ Name = 'k2s' } }
+			Mock Get-RunningState { @{ IsRunning = $true } }
+			Mock Get-ConfigLinuxContainerRuntime { 'containerd' }
+			Mock Get-Content { @{ AddedCount = 0; ChangedCount = 0; RemovedCount = 0; LinuxContainerdStack = $stack } | ConvertTo-Json }
+			Mock Get-InstalledLinuxContainerdStack { [pscustomobject]@{ State = 'Present'; Versions = $stack; Errors = @() } }
+			Mock Get-ClusterInstalledFolder { throw 'target detection reached' }
+
+			PerformClusterUpdate | Should -BeFalse
+
+			Should -Invoke Get-ClusterInstalledFolder -Times 1 -Exactly
+			Should -Invoke Write-Log -Times 0 -ParameterFilter { $Messages -like '*No update changes have been applied*' }
+		}
+	}
+}
+
+Describe 'Test-DeltaLinuxRuntimeCompatibility' -Tag 'unit', 'ci', 'update' {
+	BeforeAll {
+		$script:installed = [pscustomobject]@{ State = 'Present'; Versions = [ordered]@{ containerd = '2.4.3'; runc = '1.5.3'; nerdctl = '2.4.2'; buildkit = '0.35.1' }; Errors = @() }
+	}
+
+	It 'accepts any delta on a CRI-O cluster' {
+		InModuleScope $moduleName {
+			(Test-DeltaLinuxRuntimeCompatibility -Runtime 'crio').Compatible | Should -BeTrue
+		}
+	}
+
+	It 'accepts a delta with the installed stack from a manifest' {
+		InModuleScope $moduleName -Parameters @{ installed = $script:installed } {
+			$deltaStack = '{"containerd":"2.4.3","runc":"1.5.3","nerdctl":"2.4.2","buildkit":"0.35.1"}' | ConvertFrom-Json
+
+			(Test-DeltaLinuxRuntimeCompatibility -Runtime 'containerd' -DeltaStack $deltaStack -InstalledStack $installed).Compatible | Should -BeTrue
+		}
+	}
+
+	It 'rejects <label>' -TestCases @(
+		@{ label = 'an unknown runtime'; runtime = 'docker'; deltaStack = $null; installedState = 'Present'; expected = "*Linux nodes run 'docker'*" }
+		@{ label = 'a delta without a stack'; runtime = 'containerd'; deltaStack = $null; installedState = 'Present'; expected = '*does not contain the containerd stack*' }
+		@{ label = 'a delta that lacks a component'; runtime = 'containerd'; deltaStack = @{ containerd = '2.4.3'; runc = '1.5.3'; nerdctl = '2.4.2' }; installedState = 'Present'; expected = '*buildkit installed 0.35.1, delta none*' }
+		@{ label = 'a delta with another runc'; runtime = 'containerd'; deltaStack = @{ containerd = '2.4.3'; runc = '1.5.4'; nerdctl = '2.4.2'; buildkit = '0.35.1' }; installedState = 'Present'; expected = '*runc installed 1.5.3, delta 1.5.4*' }
+		@{ label = 'an unreadable installed stack'; runtime = 'containerd'; deltaStack = @{ containerd = '2.4.3' }; installedState = 'Invalid'; expected = '*cannot be determined (runc: no probe result)*' }
+		@{ label = 'a control plane without containerd'; runtime = 'containerd'; deltaStack = @{ containerd = '2.4.3' }; installedState = 'Absent'; expected = '*cannot be determined (containerd is not installed)*' }
+	) {
+		param($runtime, $deltaStack, $installedState, $expected)
+		InModuleScope $moduleName -Parameters @{ runtime = $runtime; deltaStack = $deltaStack; installedState = $installedState; expected = $expected; installed = $script:installed } {
+			$installedStack = if ($installedState -eq 'Present') { $installed } else { [pscustomobject]@{ State = $installedState; Versions = $null; Errors = @('runc: no probe result') } }
+
+			$result = Test-DeltaLinuxRuntimeCompatibility -Runtime $runtime -DeltaStack $deltaStack -InstalledStack $installedStack
+
+			$result.Compatible | Should -BeFalse
+			$result.Message | Should -BeLike $expected
+		}
+	}
+}
+
+Describe 'Get-InstalledLinuxContainerdStack' -Tag 'unit', 'ci', 'update' {
+	BeforeAll {
+		Import-Module "$PSScriptRoot\..\..\..\node\k2s.node.module\linuxnode\runtime\container-runtime.module.psm1" -Force
+	}
+
+	It 'reads the stack of the control plane' {
+		InModuleScope $moduleName {
+			function Invoke-CmdOnControlPlaneViaSSHKey { param($CmdToExecute, $Timeout, $Retries, [switch]$IgnoreErrors) }
+			Mock Invoke-CmdOnControlPlaneViaSSHKey { [pscustomobject]@{ Success = $true; ExitCode = 0; Output = @('K2S_STACK containerd ok containerd v2.4.3', 'K2S_STACK runc ok runc version 1.5.3', 'K2S_STACK nerdctl ok nerdctl version 2.4.2', 'K2S_STACK buildkit ok buildkitd v0.35.1') } }
+
+			$stack = Get-InstalledLinuxContainerdStack
+
+			$stack.State | Should -Be 'Present'
+			$stack.Versions['buildkit'] | Should -Be '0.35.1'
+			Should -Invoke Invoke-CmdOnControlPlaneViaSSHKey -Times 1 -Exactly -ParameterFilter { $IgnoreErrors -and $CmdToExecute -like '*K2S_STACK*' }
+		}
+	}
+
+	It 'reports a failed probe as invalid' {
+		InModuleScope $moduleName {
+			function Invoke-CmdOnControlPlaneViaSSHKey { param($CmdToExecute, $Timeout, $Retries, [switch]$IgnoreErrors) }
+			Mock Invoke-CmdOnControlPlaneViaSSHKey { [pscustomobject]@{ Success = $false; ExitCode = 255; Output = 'Connection refused' } }
+
+			$stack = Get-InstalledLinuxContainerdStack
+
+			$stack.State | Should -Be 'Invalid'
+			$stack.Errors | Should -BeLike '*exit code 255*Connection refused*'
 		}
 	}
 }
@@ -421,6 +520,13 @@ Describe 'Test-GuestConfigApplyAllowed' -Tag 'unit', 'ci', 'update' {
 		Test-GuestConfigApplyAllowed 'lib/systemd/system/kubelet.service' | Should -BeFalse
 	}
 
+	It 'rejects the containerd runtime stack binary <_>' -ForEach @(
+		'usr/local/bin/containerd', '/usr/local/bin/containerd-shim-runc-v2', 'usr/local/bin/ctr',
+		'usr\local\bin\nerdctl', 'usr/local/bin/buildkitd', 'usr/local/bin/buildctl', 'usr/local/sbin/runc'
+	) {
+		Test-GuestConfigApplyAllowed $_ | Should -BeFalse
+	}
+
 	It 'rejects empty or null input' {
 		Test-GuestConfigApplyAllowed '' | Should -BeFalse
 		Test-GuestConfigApplyAllowed $null | Should -BeFalse
@@ -447,5 +553,68 @@ Describe 'Invoke-GuestConfigDeltaApply' -Tag 'unit', 'ci', 'update' {
 		$result = Invoke-GuestConfigDeltaApply -DeltaRoot $deltaRoot -Manifest $manifest
 		$result.Applied.Count | Should -Be 0
 		$result.Skipped | Should -Contain 'etc/kubernetes/admin.conf'
+	}
+}
+
+Describe 'Invoke-CommandInMasterVM' -Tag 'unit', 'ci', 'update' {
+	It 'rejects script argument <Argument> that could break out of the remote command line' -ForEach @(
+		@{ Argument = "crio'; reboot" }
+		@{ Argument = 'crio containerd' }
+		@{ Argument = 'crio$(id)' }
+	) {
+		$scriptPath = Join-Path $TestDrive 'apply.sh'
+		Set-Content -Path $scriptPath -Value 'exit 0'
+		{ Invoke-CommandInMasterVM -ScriptPath $scriptPath -ScriptArguments @('--linux-runtime', $Argument) } |
+			Should -Throw '*ScriptArguments*'
+	}
+}
+
+Describe 'Get-InstalledLinuxContainerRuntime' -Tag 'unit', 'ci', 'update' {
+	It 'returns crio for installations without a selectable Linux container runtime' {
+		Mock -ModuleName $moduleName Get-Command { $null } -ParameterFilter { $Name -eq 'Get-ConfigLinuxContainerRuntime' }
+		InModuleScope $moduleName { Get-InstalledLinuxContainerRuntime } | Should -Be 'crio'
+	}
+}
+
+Describe 'Get-DeltaLinuxImageImportCommand' -Tag 'unit', 'ci', 'update' {
+	BeforeEach {
+		Mock -ModuleName $moduleName Get-Command { $null } -ParameterFilter { $Name -eq 'Get-LinuxContainerRuntimeImageImportCommand' }
+	}
+
+	It 'imports with Buildah on CRI-O installations without the runtime command builder' {
+		InModuleScope $moduleName { Get-DeltaLinuxImageImportCommand -Runtime crio -ArchivePath '/tmp/i/a.tar' } |
+			Should -Be 'sudo buildah pull oci-archive:/tmp/i/a.tar 2>&1'
+	}
+
+	It 'fails for containerd when the runtime command builder is missing' {
+		{ InModuleScope $moduleName { Get-DeltaLinuxImageImportCommand -Runtime containerd -ArchivePath '/tmp/i/a.tar' } } |
+			Should -Throw '*cannot import images into containerd*'
+	}
+}
+
+Describe 'Get-DeltaLinuxImageNames' -Tag 'unit', 'ci', 'update' {
+	It 'returns the added and changed Linux images with names safe for a shell command' {
+		$manifest = [pscustomobject]@{
+			ContainerImageDiff = [pscustomobject]@{
+				AddedImages   = @(
+					[pscustomobject]@{ FullName = 'registry.k8s.io/kube-apiserver:v1.35.0'; Platform = 'linux' }
+					[pscustomobject]@{ FullName = 'shsk2s.azurecr.io/pause-win:v1.5.0'; Platform = 'windows' }
+					[pscustomobject]@{ FullName = 'evil:1;reboot'; Platform = 'linux' }
+				)
+				ChangedImages = @(
+					[pscustomobject]@{ FullName = 'docker.io/flannel/flannel:v0.27.0'; Platform = 'linux' }
+				)
+				RemovedImages = @(
+					[pscustomobject]@{ FullName = 'registry.k8s.io/kube-apiserver:v1.34.0'; Platform = 'linux' }
+				)
+			}
+		}
+		$names = InModuleScope $moduleName -Parameters @{ Manifest = $manifest } { param($Manifest) Get-DeltaLinuxImageNames -Manifest $Manifest }
+		$names | Should -Be @('docker.io/flannel/flannel:v0.27.0', 'registry.k8s.io/kube-apiserver:v1.35.0')
+	}
+
+	It 'returns nothing for a manifest without an image diff' {
+		$names = InModuleScope $moduleName { Get-DeltaLinuxImageNames -Manifest ([pscustomobject]@{ AddedCount = 1 }) }
+		@($names).Count | Should -Be 0
 	}
 }

@@ -17,6 +17,14 @@ $containerdKubernetesNamespace = 'k8s.io'
 $containerdOwnershipProbe = "sudo grep -qs '^# Managed by K2s' /etc/containerd/config.toml"
 $containerdConfigFile = '/etc/containerd/config.toml'
 $buildKitConfigFile = '/etc/buildkit/buildkitd.toml'
+# binaries of the containerd stack that install-containerd-artifacts.sh installs, by component name
+$containerdStackBinaries = [ordered]@{
+    containerd = '/usr/local/bin/containerd'
+    runc       = '/usr/local/sbin/runc'
+    nerdctl    = '/usr/local/bin/nerdctl'
+    buildkit   = '/usr/local/bin/buildkitd'
+}
+$containerdStackProbeMarker = 'K2S_STACK'
 # first words of the marker lines around the settings that K2s adds for a registry to these files
 $containerdRegistryAuthMarker = 'K2s registry auth'
 $buildKitRegistryMarker = 'K2s registry'
@@ -555,6 +563,86 @@ function Get-ContainerdForeignProbeCommand {
 
 <#
 .SYNOPSIS
+Returns the shell command that prints the versions of the containerd stack of a Linux node.
+.DESCRIPTION
+Calls each binary of the stack by its absolute path with '--version' and prints one line per component:
+'K2S_STACK <component> ok <first output line>', 'K2S_STACK <component> absent' if the binary is not there,
+or 'K2S_STACK <component> failed <exit code>'. ConvertFrom-ContainerdStackProbeOutput reads these lines.
+#>
+function Get-ContainerdStackProbeCommand {
+    $entries = ($containerdStackBinaries.Keys | ForEach-Object { "$_=$($containerdStackBinaries[$_])" }) -join ' '
+    $marker = $containerdStackProbeMarker
+    # exit code 127: the shell did not find the binary
+    return "for entry in $entries; do name=`${entry%%=*}; out=`$(`${entry#*=} --version 2>/dev/null); rc=`$?; if [ `$rc -eq 0 ]; then echo $marker `$name ok `${out%%`$'\n'*}; elif [ `$rc -eq 127 ]; then echo $marker `$name absent; else echo $marker `$name failed `$rc; fi; done"
+}
+
+<#
+.SYNOPSIS
+Reads the output of the command from Get-ContainerdStackProbeCommand.
+.DESCRIPTION
+Returns an object with
+- State: 'Present' if every component reported a version, 'Absent' if no component is installed, 'Invalid' otherwise
+- Versions: ordered table of component name to version (e.g. containerd = '2.4.3'), only for 'Present'
+- Errors: why the state is 'Invalid'
+Lines without the probe marker, e.g. diagnostics of the remote shell, are ignored.
+.PARAMETER Output
+Output of the probe command, as lines or as one text.
+#>
+function ConvertFrom-ContainerdStackProbeOutput {
+    param (
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [string[]] $Output = @()
+    )
+    $lines = @($Output | Where-Object { $null -ne $_ } | ForEach-Object { $_ -split "`r?`n" } | ForEach-Object { $_.Trim() })
+    $versions = [ordered]@{}
+    $errors = [System.Collections.Generic.List[string]]::new()
+    $absentCount = 0
+    foreach ($component in $containerdStackBinaries.Keys) {
+        $pattern = "^$containerdStackProbeMarker $component (ok|absent|failed)(\s+(.*))?$"
+        $line = $lines | Where-Object { $_ -match $pattern } | Select-Object -First 1
+        if (-not $line) {
+            $errors.Add("${component}: no probe result")
+            continue
+        }
+        $null = $line -match $pattern
+        $result = $Matches[1]
+        $detail = "$($Matches[3])"
+        switch ($result) {
+            'absent' {
+                $absentCount++
+                $errors.Add("${component}: '$($containerdStackBinaries[$component])' is not installed")
+            }
+            'failed' {
+                $errors.Add("${component}: '$($containerdStackBinaries[$component]) --version' failed with exit code $detail")
+            }
+            'ok' {
+                if ($detail -match '(?<![\w.])v?(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)(?![\w.])') {
+                    $versions[$component] = $Matches[1]
+                }
+                else {
+                    $errors.Add("${component}: no version in '$detail'")
+                }
+            }
+        }
+    }
+
+    $state = 'Invalid'
+    if ($versions.Count -eq $containerdStackBinaries.Count) {
+        $state = 'Present'
+    }
+    elseif ($absentCount -eq $containerdStackBinaries.Count) {
+        $state = 'Absent'
+    }
+    return [pscustomobject]@{
+        State    = $state
+        Versions = if ($state -eq 'Present') { $versions } else { $null }
+        Errors   = if ($state -eq 'Invalid') { [string[]]$errors } else { [string[]]@() }
+    }
+}
+
+<#
+.SYNOPSIS
 Returns the shell commands that remove the containerd runtime from a Linux node.
 .DESCRIPTION
 Removes what install-containerd-artifacts.sh installed, including the image store. To be used only
@@ -864,6 +952,8 @@ Get-LinuxContainerRuntimeImageExportCommand,
 Get-LinuxContainerRuntimeImageImportCommand,
 Get-ContainerdOwnershipProbeCommand,
 Get-ContainerdForeignProbeCommand,
+Get-ContainerdStackProbeCommand,
+ConvertFrom-ContainerdStackProbeOutput,
 Get-ContainerdRemovalCommands,
 Get-ContainerdMirrorHostsToml,
 Get-ContainerdRegistryConfigCommands,

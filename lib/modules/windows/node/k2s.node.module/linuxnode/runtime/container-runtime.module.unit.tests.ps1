@@ -670,3 +670,104 @@ Describe 'Registry of a Linux node with containerd' -Tag 'unit', 'ci', 'containe
         { Get-ContainerdRegistryRemovalCommands -Registry $Registry } | Should -Throw '*Invalid registry name*'
     }
 }
+
+Describe 'containerd stack of a Linux node' -Tag 'unit', 'ci', 'container-runtime' {
+    BeforeAll {
+        $versionOutputs = @{
+            containerd = 'containerd github.com/containerd/containerd/v2 v2.4.3 0aa5fd3c3d4a'
+            runc       = "runc version 1.5.3`ncommit: v1.5.3-0-g4ad2f5ad`nspec: 1.2.1`ngo: go1.24.4"
+            nerdctl    = 'nerdctl version 2.4.2'
+            buildkitd  = 'buildkitd github.com/moby/buildkit v0.35.1 2a7c5b1f'
+        }
+
+        # Runs the probe command in Git Bash with the binaries of the stack replaced by scripts in a test
+        # directory. Binaries maps a binary name to its version output; ExitCodes to a non-zero exit code.
+        function Invoke-StackProbe {
+            param (
+                [hashtable] $Binaries = @{},
+                [hashtable] $ExitCodes = @{}
+            )
+            $binPath = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            New-Item -Path $binPath -ItemType Directory -Force | Out-Null
+            foreach ($name in $Binaries.Keys) {
+                $exitCode = if ($ExitCodes.ContainsKey($name)) { $ExitCodes[$name] } else { 0 }
+                $script = "#!/bin/sh`n[ `"`$1`" = --version ] || exit 99`necho 'diagnostic on stderr' >&2`ncat <<'EOF'`n$($Binaries[$name])`nEOF`nexit $exitCode`n"
+                [System.IO.File]::WriteAllText((Join-Path $binPath $name), $script)
+            }
+            $shellBinPath = (& $bashPath -c 'cygpath -u "$1"' -- $binPath).Trim()
+            $command = (Get-ContainerdStackProbeCommand) -replace '/usr/local/s?bin/', "$shellBinPath/"
+            $output = @(& $bashPath -c $command 2>&1)
+            return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $output }
+        }
+    }
+
+    It 'calls the binaries of the stack by their absolute paths' {
+        $command = Get-ContainerdStackProbeCommand
+
+        $command | Should -Match 'containerd=/usr/local/bin/containerd runc=/usr/local/sbin/runc nerdctl=/usr/local/bin/nerdctl buildkit=/usr/local/bin/buildkitd'
+        $command | Should -Not -Match '"'
+    }
+
+    It 'reports the version of each component of an installed stack' {
+        $probe = Invoke-StackProbe -Binaries $versionOutputs
+
+        $probe.ExitCode | Should -Be 0
+        $stack = ConvertFrom-ContainerdStackProbeOutput -Output $probe.Output
+        $stack.State | Should -Be 'Present'
+        $stack.Versions.Keys | Should -Be @('containerd', 'runc', 'nerdctl', 'buildkit')
+        $stack.Versions.Values | Should -Be @('2.4.3', '1.5.3', '2.4.2', '0.35.1')
+        $stack.Errors | Should -BeNullOrEmpty
+    }
+
+    It 'reports a node without the stack as absent' {
+        $probe = Invoke-StackProbe
+
+        $stack = ConvertFrom-ContainerdStackProbeOutput -Output $probe.Output
+        $stack.State | Should -Be 'Absent'
+        $stack.Versions | Should -BeNullOrEmpty
+        $stack.Errors | Should -BeNullOrEmpty
+    }
+
+    It 'tells a failing binary apart from a missing one' {
+        $binaries = $versionOutputs.Clone()
+        $binaries.Remove('nerdctl')
+
+        $probe = Invoke-StackProbe -Binaries $binaries -ExitCodes @{ runc = 3 }
+
+        $stack = ConvertFrom-ContainerdStackProbeOutput -Output $probe.Output
+        $stack.State | Should -Be 'Invalid'
+        $stack.Versions | Should -BeNullOrEmpty
+        $stack.Errors | Should -Be @(
+            "runc: '/usr/local/sbin/runc --version' failed with exit code 3",
+            "nerdctl: '/usr/local/bin/nerdctl' is not installed"
+        )
+    }
+
+    It 'reads the output as one text with Windows line ends and other lines in between' {
+        $output = "Warning: Permanently added '172.19.1.100'`r`nK2S_STACK containerd ok containerd github.com/containerd/containerd/v2 v2.4.3 0aa5fd3`r`nK2S_STACK runc ok runc version 1.5.3`r`nK2S_STACK nerdctl ok nerdctl version 2.4.2-rc.1`r`nK2S_STACK buildkit ok buildkitd github.com/moby/buildkit v0.35.1+unknown abc`r`n"
+
+        $stack = ConvertFrom-ContainerdStackProbeOutput -Output $output
+
+        $stack.State | Should -Be 'Present'
+        $stack.Versions.Values | Should -Be @('2.4.3', '1.5.3', '2.4.2-rc.1', '0.35.1')
+    }
+
+    It 'rejects <Case>' -ForEach @(
+        @{ Case = 'an output without a version'; Output = @('K2S_STACK containerd ok containerd dev', 'K2S_STACK runc ok runc version 1.5.3', 'K2S_STACK nerdctl ok nerdctl version 2.4.2', 'K2S_STACK buildkit ok buildkitd v0.35.1'); ExpectedError = "containerd: no version in 'containerd dev'" }
+        @{ Case = 'a missing component line'; Output = @('K2S_STACK containerd ok containerd v2.4.3', 'K2S_STACK runc ok runc version 1.5.3', 'K2S_STACK nerdctl ok nerdctl version 2.4.2'); ExpectedError = 'buildkit: no probe result' }
+        @{ Case = 'a stack with only some components'; Output = @('K2S_STACK containerd ok containerd v2.4.3', 'K2S_STACK runc absent', 'K2S_STACK nerdctl absent', 'K2S_STACK buildkit absent'); ExpectedError = "runc: '/usr/local/sbin/runc' is not installed" }
+    ) {
+        $stack = ConvertFrom-ContainerdStackProbeOutput -Output $Output
+
+        $stack.State | Should -Be 'Invalid'
+        $stack.Versions | Should -BeNullOrEmpty
+        $stack.Errors | Should -Contain $ExpectedError
+    }
+
+    It 'rejects an empty output' {
+        $stack = ConvertFrom-ContainerdStackProbeOutput -Output $null
+
+        $stack.State | Should -Be 'Invalid'
+        $stack.Errors.Count | Should -Be 4
+    }
+}

@@ -76,7 +76,7 @@ sudo swapon --show
 
 The command must produce no output.
 
-Do not install kubelet, Kubernetes, CRI-O, containerd, or CNI components manually. `k2s node add` installs and configures the required worker-node components. The worker gets the container runtime of the cluster's Linux nodes: *CRI-O* by default, or *containerd* if the cluster was installed with `--linux-runtime containerd`. On a *containerd* cluster, `k2s node add` stops before it changes the target if the target already has a containerd that K2s did not install, for example the one of Docker; remove it first. A node package (`--node-package`) does not contain *containerd* yet, so such a cluster adds Linux nodes online only.
+Do not install kubelet, Kubernetes, CRI-O, containerd, or CNI components manually. `k2s node add` installs and configures the required worker-node components. The worker gets the container runtime of the cluster's Linux nodes: *CRI-O* by default, or *containerd* if the cluster was installed with `--linux-runtime containerd`. On a *containerd* cluster, `k2s node add` stops before it changes the target if the target already has a containerd that K2s did not install, for example the one of Docker; remove it first. A node package (`--node-package`) contains *containerd*, *runc*, *nerdctl* and *BuildKit*, so a *containerd* cluster also adds Linux nodes offline; a node package that an earlier *K2s* version built does not, and `k2s node add` stops before it changes the target.
 
 ### Changes made to a Debian 13 target
 

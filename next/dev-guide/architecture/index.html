@@ -3518,7 +3518,7 @@ SPDX-License-Identifier: Apache-2.0
 <li><strong>Cluster status</strong> (<code>k2s status</code>) stays Go-native (kubectl-based) to preserve its typed output contract.</li>
 <li><strong>Worker node join</strong> (<code>k2s node add</code>) runs <code>lib/scripts/linux/debian/worker/bare-metal/Add.sh</code>, offline from a node package (<code>--node-package</code>) or online (the node downloads its packages); <code>k2s node remove</code>, <code>k2s start</code> and <code>k2s stop</code> run <code>Remove.sh</code>, <code>Start.sh</code> and <code>Stop.sh</code> next to it for added nodes.</li>
 <li><strong>Image operations</strong> dispatch to Bash scripts in <code>lib/scripts/linux/debian/host/image/</code> (<abbr title="Container Runtime Interface">CRI</abbr>-O tooling and Buildah).</li>
-<li><strong>Addons, health checks, backup, and certificate operations</strong> are implemented in Go.</li>
+<li><strong>Addons, health checks, system backup/restore, and certificate operations</strong> are implemented in Go.</li>
 </ul>
 <p>Linux host support is experimental: the Linux provider registry prints an <code>[EXPERIMENTAL]</code> warning on every <abbr title="Command-Line Interface">CLI</abbr> invocation. See <a href="#linux-host-capability-status">Linux Host Capability Status</a> for operations that are not yet available.</p>
 <h3 id="key-design-decisions">Key Design Decisions</h3>
@@ -3738,7 +3738,7 @@ SPDX-License-Identifier: Apache-2.0
 <tbody>
 <tr>
 <td>System</td>
-<td><code>upgrade</code>, <code>restore</code>, full offline <code>package</code>, node delta package</td>
+<td><code>upgrade</code>, full offline <code>package</code>, node delta package</td>
 </tr>
 <tr>
 <td>Addons</td>

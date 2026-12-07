@@ -1737,6 +1737,17 @@ You're not viewing the latest release version.
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#allowed-host-path-roots-on-linux-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Allowed Host-Path Roots on Linux Hosts
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3695,6 +3706,17 @@ You're not viewing the latest release version.
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#allowed-host-path-roots-on-linux-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Allowed Host-Path Roots on Linux Hosts
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -4149,12 +4171,12 @@ SPDX-License-Identifier: Apache-2.0
 <p>K2s provides comprehensive backup and restore functionality for your cluster across supported platforms:</p>
 <ul>
 <li><strong><code>k2s system backup</code></strong>: Creates a complete backup of cluster resources, persistent volumes, and container images (supported on both Windows and Linux hosts)</li>
-<li><strong><code>k2s system restore</code></strong>: Restores cluster state from a backup archive</li>
+<li><strong><code>k2s system restore</code></strong>: Restores cluster state from a backup archive (supported on both Windows and Linux hosts)</li>
 <li><strong>Integration with Upgrade</strong>: The <code>k2s system upgrade</code> command automatically creates a backup before upgrading</li>
 </ul>
 <div class="admonition tip">
 <p class="admonition-title">Dual-Platform Support</p>
-<p><code>k2s system backup</code> runs natively on both <strong>Windows</strong> (using PowerShell automation) and <strong>Linux</strong> hosts (using Go native orchestration and <abbr title="Command-Line Interface">CLI</abbr> tools).</p>
+<p>Both <code>k2s system backup</code> and <code>k2s system restore</code> run natively on <strong>Windows</strong> (using PowerShell automation) and <strong>Linux</strong> hosts (using Go native orchestration and <abbr title="Command-Line Interface">CLI</abbr> tools).</p>
 </div>
 <h2 id="configuration-settings">Configuration Settings</h2>
 <p>Global configuration for backup/restore operations is available in <code>cfg/config.json</code>:</p>
@@ -4384,6 +4406,18 @@ SPDX-License-Identifier: Apache-2.0
 <p class="admonition-title">Large PVs</p>
 <p>Backing up large persistent volumes can significantly increase backup time and size. Consider using <code>--skip-pvs</code> if you have external PV backup solutions or if PV data is not critical.</p>
 </div>
+<h3 id="allowed-host-path-roots-on-linux-hosts">Allowed Host-Path Roots on Linux Hosts</h3>
+<p>On Linux hosts, both <code>k2s system backup</code> and <code>k2s system restore</code> restrict host-path and local persistent volumes to trusted root directories to prevent reading or overwriting arbitrary host paths:</p>
+<ul>
+<li><code>/mnt</code></li>
+<li><code>/srv</code></li>
+<li><code>/var/lib/k2s/volumes</code></li>
+<li><code>/registry</code></li>
+</ul>
+<p>If your cluster stores persistent volumes under additional host directories, extend the allowlist using the <code>K2S_RESTORE_PV_ROOTS</code> environment variable (comma-separated absolute paths, excluding protected system directories such as <code>/etc</code>, <code>/usr</code>, <code>/var/lib/kubelet</code>, <code>/var/lib/etcd</code>):</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="go">K2S_RESTORE_PV_ROOTS="/data/k2s-volumes,/storage/pvs" k2s system backup -f backup.zip</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="go">K2S_RESTORE_PV_ROOTS="/data/k2s-volumes,/storage/pvs" k2s system restore -f backup.zip</span>
+</code></pre></div>
 <h2 id="container-images-backup">Container Images Backup</h2>
 <h3 id="what-gets-backed-up_1">What Gets Backed Up</h3>
 <p>The backup includes:</p>
@@ -4401,14 +4435,14 @@ SPDX-License-Identifier: Apache-2.0
 <li>Using <code>nerdctl image save</code> to export images</li>
 </ol>
 <h3 id="example-output">Example Output</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="go">k2s system backup -f backup.zip</span>
-<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a>
-<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a><span class="go">⏳ [14:30:05] Backing up user workload images...</span>
-<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="go">⏳ [14:30:06] Found 5 user workload images</span>
-<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="go">⏳ [14:30:07] ✅ docker.io/myapp/frontend:v1.0 (ID: abc123def456)</span>
-<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="go">⏳ [14:30:08] ✅ docker.io/myapp/backend:v1.0 (ID: def456ghi789)</span>
-<a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="go">⏳ [14:30:09] ✅ quay.io/myorg/worker:latest (ID: ghi789jkl012)</span>
-<a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a><span class="go">⏳ [14:30:15] Successfully backed up 5 user workload container images</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="go">k2s system backup -f backup.zip</span>
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>
+<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a><span class="go">⏳ [14:30:05] Backing up user workload images...</span>
+<a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="go">⏳ [14:30:06] Found 5 user workload images</span>
+<a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a><span class="go">⏳ [14:30:07] ✅ docker.io/myapp/frontend:v1.0 (ID: abc123def456)</span>
+<a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a><span class="go">⏳ [14:30:08] ✅ docker.io/myapp/backend:v1.0 (ID: def456ghi789)</span>
+<a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a><span class="go">⏳ [14:30:09] ✅ quay.io/myorg/worker:latest (ID: ghi789jkl012)</span>
+<a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a><span class="go">⏳ [14:30:15] Successfully backed up 5 user workload container images</span>
 </code></pre></div>
 <div class="admonition warning">
 <p class="admonition-title">Backup Size</p>
@@ -4430,48 +4464,48 @@ SPDX-License-Identifier: Apache-2.0
 </ul>
 <h3 id="hook-examples">Hook Examples</h3>
 <h4 id="windows-powershell-hook-example">Windows PowerShell Hook Example</h4>
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="c"># hooks/my-app-backup.ps1</span>
-<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="k">param</span><span class="p">(</span>
-<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>    <span class="p">[</span><span class="k">Parameter</span><span class="p">(</span><span class="k">Mandatory</span> <span class="p">=</span> <span class="nv">$true</span><span class="p">)]</span>
-<a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a>    <span class="no">[string]</span> <span class="nv">$BackupDir</span>
-<a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a><span class="p">)</span>
-<a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a>
-<a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a><span class="nb">Write-Host</span> <span class="s2">"Executing custom backup logic for my-app..."</span>
-<a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a>
-<a id="__codelineno-12-9" name="__codelineno-12-9" href="#__codelineno-12-9"></a><span class="c"># Example: Dump database to file</span>
-<a id="__codelineno-12-10" name="__codelineno-12-10" href="#__codelineno-12-10"></a><span class="n">kubectl</span> <span class="n">exec</span> <span class="n">-n</span> <span class="n">my-app</span> <span class="n">my-db</span><span class="p">-</span><span class="n">0</span> <span class="p">--</span> <span class="n">pg_dump</span> <span class="n">mydb</span> <span class="p">&gt;</span> <span class="s2">"$BackupDir/my-app-db.sql"</span>
-<a id="__codelineno-12-11" name="__codelineno-12-11" href="#__codelineno-12-11"></a>
-<a id="__codelineno-12-12" name="__codelineno-12-12" href="#__codelineno-12-12"></a><span class="nb">Write-Host</span> <span class="s2">"Custom backup complete"</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="c"># hooks/my-app-backup.ps1</span>
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="k">param</span><span class="p">(</span>
+<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>    <span class="p">[</span><span class="k">Parameter</span><span class="p">(</span><span class="k">Mandatory</span> <span class="p">=</span> <span class="nv">$true</span><span class="p">)]</span>
+<a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a>    <span class="no">[string]</span> <span class="nv">$BackupDir</span>
+<a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a><span class="p">)</span>
+<a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a>
+<a id="__codelineno-13-7" name="__codelineno-13-7" href="#__codelineno-13-7"></a><span class="nb">Write-Host</span> <span class="s2">"Executing custom backup logic for my-app..."</span>
+<a id="__codelineno-13-8" name="__codelineno-13-8" href="#__codelineno-13-8"></a>
+<a id="__codelineno-13-9" name="__codelineno-13-9" href="#__codelineno-13-9"></a><span class="c"># Example: Dump database to file</span>
+<a id="__codelineno-13-10" name="__codelineno-13-10" href="#__codelineno-13-10"></a><span class="n">kubectl</span> <span class="n">exec</span> <span class="n">-n</span> <span class="n">my-app</span> <span class="n">my-db</span><span class="p">-</span><span class="n">0</span> <span class="p">--</span> <span class="n">pg_dump</span> <span class="n">mydb</span> <span class="p">&gt;</span> <span class="s2">"$BackupDir/my-app-db.sql"</span>
+<a id="__codelineno-13-11" name="__codelineno-13-11" href="#__codelineno-13-11"></a>
+<a id="__codelineno-13-12" name="__codelineno-13-12" href="#__codelineno-13-12"></a><span class="nb">Write-Host</span> <span class="s2">"Custom backup complete"</span>
 </code></pre></div>
 <h4 id="linux-bash-hook-example">Linux Bash Hook Example</h4>
-<div class="highlight"><span class="filename">Bash</span><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="ch">#!/usr/bin/env bash</span>
-<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="c1"># hooks/my-app-backup.sh</span>
-<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a><span class="nb">set</span><span class="w"> </span>-euo<span class="w"> </span>pipefail
-<a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a>
-<a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a><span class="nv">BACKUP_DIR</span><span class="o">=</span><span class="s2">""</span>
-<a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a><span class="k">while</span><span class="w"> </span><span class="o">[[</span><span class="w"> </span><span class="nv">$#</span><span class="w"> </span>-gt<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="o">]]</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
-<a id="__codelineno-13-7" name="__codelineno-13-7" href="#__codelineno-13-7"></a><span class="w">  </span><span class="k">case</span><span class="w"> </span><span class="s2">"</span><span class="nv">$1</span><span class="s2">"</span><span class="w"> </span><span class="k">in</span>
-<a id="__codelineno-13-8" name="__codelineno-13-8" href="#__codelineno-13-8"></a><span class="w">    </span>--backup-dir<span class="o">)</span>
-<a id="__codelineno-13-9" name="__codelineno-13-9" href="#__codelineno-13-9"></a><span class="w">      </span><span class="nv">BACKUP_DIR</span><span class="o">=</span><span class="s2">"</span><span class="nv">$2</span><span class="s2">"</span>
-<a id="__codelineno-13-10" name="__codelineno-13-10" href="#__codelineno-13-10"></a><span class="w">      </span><span class="nb">shift</span><span class="w"> </span><span class="m">2</span>
-<a id="__codelineno-13-11" name="__codelineno-13-11" href="#__codelineno-13-11"></a><span class="w">      </span><span class="p">;;</span>
-<a id="__codelineno-13-12" name="__codelineno-13-12" href="#__codelineno-13-12"></a><span class="w">    </span>*<span class="o">)</span>
-<a id="__codelineno-13-13" name="__codelineno-13-13" href="#__codelineno-13-13"></a><span class="w">      </span><span class="nb">shift</span>
-<a id="__codelineno-13-14" name="__codelineno-13-14" href="#__codelineno-13-14"></a><span class="w">      </span><span class="p">;;</span>
-<a id="__codelineno-13-15" name="__codelineno-13-15" href="#__codelineno-13-15"></a><span class="w">  </span><span class="k">esac</span>
-<a id="__codelineno-13-16" name="__codelineno-13-16" href="#__codelineno-13-16"></a><span class="k">done</span>
-<a id="__codelineno-13-17" name="__codelineno-13-17" href="#__codelineno-13-17"></a>
-<a id="__codelineno-13-18" name="__codelineno-13-18" href="#__codelineno-13-18"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"Executing custom backup logic for my-app..."</span>
-<a id="__codelineno-13-19" name="__codelineno-13-19" href="#__codelineno-13-19"></a>
-<a id="__codelineno-13-20" name="__codelineno-13-20" href="#__codelineno-13-20"></a><span class="c1"># Example: Dump database to file</span>
-<a id="__codelineno-13-21" name="__codelineno-13-21" href="#__codelineno-13-21"></a>kubectl<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-n<span class="w"> </span>my-app<span class="w"> </span>my-db-0<span class="w"> </span>--<span class="w"> </span>pg_dump<span class="w"> </span>mydb<span class="w"> </span>&gt;<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">BACKUP_DIR</span><span class="si">}</span><span class="s2">/my-app-db.sql"</span>
-<a id="__codelineno-13-22" name="__codelineno-13-22" href="#__codelineno-13-22"></a>
-<a id="__codelineno-13-23" name="__codelineno-13-23" href="#__codelineno-13-23"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"Custom backup complete"</span>
+<div class="highlight"><span class="filename">Bash</span><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="ch">#!/usr/bin/env bash</span>
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="c1"># hooks/my-app-backup.sh</span>
+<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="nb">set</span><span class="w"> </span>-euo<span class="w"> </span>pipefail
+<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a>
+<a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a><span class="nv">BACKUP_DIR</span><span class="o">=</span><span class="s2">""</span>
+<a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a><span class="k">while</span><span class="w"> </span><span class="o">[[</span><span class="w"> </span><span class="nv">$#</span><span class="w"> </span>-gt<span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="o">]]</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a><span class="w">  </span><span class="k">case</span><span class="w"> </span><span class="s2">"</span><span class="nv">$1</span><span class="s2">"</span><span class="w"> </span><span class="k">in</span>
+<a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a><span class="w">    </span>--backup-dir<span class="o">)</span>
+<a id="__codelineno-14-9" name="__codelineno-14-9" href="#__codelineno-14-9"></a><span class="w">      </span><span class="nv">BACKUP_DIR</span><span class="o">=</span><span class="s2">"</span><span class="nv">$2</span><span class="s2">"</span>
+<a id="__codelineno-14-10" name="__codelineno-14-10" href="#__codelineno-14-10"></a><span class="w">      </span><span class="nb">shift</span><span class="w"> </span><span class="m">2</span>
+<a id="__codelineno-14-11" name="__codelineno-14-11" href="#__codelineno-14-11"></a><span class="w">      </span><span class="p">;;</span>
+<a id="__codelineno-14-12" name="__codelineno-14-12" href="#__codelineno-14-12"></a><span class="w">    </span>*<span class="o">)</span>
+<a id="__codelineno-14-13" name="__codelineno-14-13" href="#__codelineno-14-13"></a><span class="w">      </span><span class="nb">shift</span>
+<a id="__codelineno-14-14" name="__codelineno-14-14" href="#__codelineno-14-14"></a><span class="w">      </span><span class="p">;;</span>
+<a id="__codelineno-14-15" name="__codelineno-14-15" href="#__codelineno-14-15"></a><span class="w">  </span><span class="k">esac</span>
+<a id="__codelineno-14-16" name="__codelineno-14-16" href="#__codelineno-14-16"></a><span class="k">done</span>
+<a id="__codelineno-14-17" name="__codelineno-14-17" href="#__codelineno-14-17"></a>
+<a id="__codelineno-14-18" name="__codelineno-14-18" href="#__codelineno-14-18"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"Executing custom backup logic for my-app..."</span>
+<a id="__codelineno-14-19" name="__codelineno-14-19" href="#__codelineno-14-19"></a>
+<a id="__codelineno-14-20" name="__codelineno-14-20" href="#__codelineno-14-20"></a><span class="c1"># Example: Dump database to file</span>
+<a id="__codelineno-14-21" name="__codelineno-14-21" href="#__codelineno-14-21"></a>kubectl<span class="w"> </span><span class="nb">exec</span><span class="w"> </span>-n<span class="w"> </span>my-app<span class="w"> </span>my-db-0<span class="w"> </span>--<span class="w"> </span>pg_dump<span class="w"> </span>mydb<span class="w"> </span>&gt;<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">BACKUP_DIR</span><span class="si">}</span><span class="s2">/my-app-db.sql"</span>
+<a id="__codelineno-14-22" name="__codelineno-14-22" href="#__codelineno-14-22"></a>
+<a id="__codelineno-14-23" name="__codelineno-14-23" href="#__codelineno-14-23"></a><span class="nb">echo</span><span class="w"> </span><span class="s2">"Custom backup complete"</span>
 </code></pre></div>
 <p>For more details on hooks, see <a href="../hook-system/">Hook System Documentation</a>.</p>
 <h2 id="restoring-a-system-backup">Restoring a System Backup</h2>
 <h3 id="basic-usage_1">Basic Usage</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="go">k2s system restore -f backup-file.zip</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="go">k2s system restore -f backup-file.zip</span>
 </code></pre></div>
 <p>This restores:</p>
 <ul>
@@ -4481,7 +4515,7 @@ SPDX-License-Identifier: Apache-2.0
 <li>Cluster configuration</li>
 </ul>
 <h3 id="command-options_1">Command Options</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="go">k2s system restore [options]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="go">k2s system restore [options]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4533,13 +4567,16 @@ SPDX-License-Identifier: Apache-2.0
 </table>
 <h3 id="examples_1">Examples</h3>
 <h4 id="standard-restore">Standard Restore</h4>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="go">k2s system restore -f c:\backups\k2s-backup.zip</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="go">k2s system restore -f c:\backups\k2s-backup.zip</span>
+</code></pre></div>
+<p>On Linux hosts:</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="go">k2s system restore -f /tmp/backups/k2s-backup.zip</span>
 </code></pre></div>
 <h4 id="strict-restore-fail-on-any-error">Strict Restore (Fail on Any Error)</h4>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="go">k2s system restore -f c:\backups\k2s-backup.zip -e</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="go">k2s system restore -f c:\backups\k2s-backup.zip -e</span>
 </code></pre></div>
 <h4 id="verbose-restore-with-detailed-logs">Verbose Restore with Detailed Logs</h4>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="go">k2s system restore -f c:\backups\k2s-backup.zip -o -v debug</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="go">k2s system restore -f c:\backups\k2s-backup.zip -o -v debug</span>
 </code></pre></div>
 <h2 id="restore-behavior">Restore Behavior</h2>
 <h3 id="resource-conflicts">Resource Conflicts</h3>
@@ -4591,23 +4628,23 @@ SPDX-License-Identifier: Apache-2.0
 </ol>
 <h3 id="custom-restore-hooks">Custom Restore Hooks</h3>
 <p>Similar to backup, restore supports hooks:</p>
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="c"># hooks/my-app-restore.ps1</span>
-<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="k">param</span><span class="p">(</span>
-<a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>    <span class="p">[</span><span class="k">Parameter</span><span class="p">(</span><span class="k">Mandatory</span> <span class="p">=</span> <span class="nv">$true</span><span class="p">)]</span>
-<a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a>    <span class="no">[string]</span> <span class="nv">$BackupDir</span>
-<a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a><span class="p">)</span>
-<a id="__codelineno-19-6" name="__codelineno-19-6" href="#__codelineno-19-6"></a>
-<a id="__codelineno-19-7" name="__codelineno-19-7" href="#__codelineno-19-7"></a><span class="nb">Write-Host</span> <span class="s2">"Executing custom restore logic for my-app..."</span>
-<a id="__codelineno-19-8" name="__codelineno-19-8" href="#__codelineno-19-8"></a>
-<a id="__codelineno-19-9" name="__codelineno-19-9" href="#__codelineno-19-9"></a><span class="c"># Example: Restore database from backup</span>
-<a id="__codelineno-19-10" name="__codelineno-19-10" href="#__codelineno-19-10"></a><span class="nb">cat </span><span class="s2">"$BackupDir/my-app-db.sql"</span> <span class="p">|</span> <span class="n">kubectl</span> <span class="n">exec</span> <span class="n">-i</span> <span class="n">-n</span> <span class="n">my-app</span> <span class="n">my-db</span><span class="p">-</span><span class="n">0</span> <span class="p">--</span> <span class="n">psql</span> <span class="n">mydb</span>
-<a id="__codelineno-19-11" name="__codelineno-19-11" href="#__codelineno-19-11"></a>
-<a id="__codelineno-19-12" name="__codelineno-19-12" href="#__codelineno-19-12"></a><span class="nb">Write-Host</span> <span class="s2">"Custom restore complete"</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="c"># hooks/my-app-restore.ps1</span>
+<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="k">param</span><span class="p">(</span>
+<a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>    <span class="p">[</span><span class="k">Parameter</span><span class="p">(</span><span class="k">Mandatory</span> <span class="p">=</span> <span class="nv">$true</span><span class="p">)]</span>
+<a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a>    <span class="no">[string]</span> <span class="nv">$BackupDir</span>
+<a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a><span class="p">)</span>
+<a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a>
+<a id="__codelineno-21-7" name="__codelineno-21-7" href="#__codelineno-21-7"></a><span class="nb">Write-Host</span> <span class="s2">"Executing custom restore logic for my-app..."</span>
+<a id="__codelineno-21-8" name="__codelineno-21-8" href="#__codelineno-21-8"></a>
+<a id="__codelineno-21-9" name="__codelineno-21-9" href="#__codelineno-21-9"></a><span class="c"># Example: Restore database from backup</span>
+<a id="__codelineno-21-10" name="__codelineno-21-10" href="#__codelineno-21-10"></a><span class="nb">cat </span><span class="s2">"$BackupDir/my-app-db.sql"</span> <span class="p">|</span> <span class="n">kubectl</span> <span class="n">exec</span> <span class="n">-i</span> <span class="n">-n</span> <span class="n">my-app</span> <span class="n">my-db</span><span class="p">-</span><span class="n">0</span> <span class="p">--</span> <span class="n">psql</span> <span class="n">mydb</span>
+<a id="__codelineno-21-11" name="__codelineno-21-11" href="#__codelineno-21-11"></a>
+<a id="__codelineno-21-12" name="__codelineno-21-12" href="#__codelineno-21-12"></a><span class="nb">Write-Host</span> <span class="s2">"Custom restore complete"</span>
 </code></pre></div>
 <h2 id="integration-with-system-upgrade">Integration with System Upgrade</h2>
 <p>The <code>k2s system upgrade</code> command automatically integrates backup/restore:</p>
 <h3 id="upgrade-workflow">Upgrade Workflow</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="go">k2s system upgrade</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="go">k2s system upgrade</span>
 </code></pre></div>
 <p><strong>Internal Sequence</strong>:</p>
 <ol>
@@ -4620,7 +4657,7 @@ SPDX-License-Identifier: Apache-2.0
 </ol>
 <h3 id="upgrade-with-custom-backup-options">Upgrade with Custom Backup Options</h3>
 <p>The upgrade command supports flags that control what is taken over from the old cluster:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="go">k2s system upgrade --skip-images --skip-resources</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="go">k2s system upgrade --skip-images --skip-resources</span>
 </code></pre></div>
 <p><code>--skip-images</code> (<code>-i</code>) skips the takeover of container images and <code>--skip-resources</code> (<code>-s</code>) skips the takeover of Kubernetes resources.</p>
 <h2 id="error-handling">Error Handling</h2>

@@ -215,6 +215,9 @@ Describe 'KServe certificate lifecycle hooks' -Tag 'unit', 'ci', 'addon' {
         $ast = [System.Management.Automation.Language.Parser]::ParseFile("$PSScriptRoot\hooks\Setup-Kserve.AfterStart.ps1", [ref]$null, [ref]$null)
         $body = $ast.EndBlock.Statements[-1].Extent.Text
         & ([scriptblock]::Create($body))
+        Should -Invoke Test-IsAddonEnabled -Times 1 -ParameterFilter {
+            $Addon.Name -eq 'ai-inference' -and $Addon.Implementation -eq 'kserve'
+        }
         Should -Invoke Update-KserveWebhookCertificate -Times 1 -ParameterFilter { -not $Force }
     }
 
@@ -224,6 +227,13 @@ Describe 'KServe certificate lifecycle hooks' -Tag 'unit', 'ci', 'addon' {
             $ast = [System.Management.Automation.Language.Parser]::ParseFile($path.FullName, [ref]$null, [ref]$null)
             & ([scriptblock]::Create($ast.EndBlock.Statements[-1].Extent.Text))
         }
+        Should -Invoke Update-KserveWebhookCertificate -Times 0
+    }
+
+    It 'does not rotate for a different enabled inference implementation' {
+        Mock Test-IsAddonEnabled { return $Addon.Implementation -ne 'kserve' }
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile("$PSScriptRoot\hooks\Setup-Kserve.AfterStart.ps1", [ref]$null, [ref]$null)
+        & ([scriptblock]::Create($ast.EndBlock.Statements[-1].Extent.Text))
         Should -Invoke Update-KserveWebhookCertificate -Times 0
     }
 

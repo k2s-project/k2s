@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: (c) 2026 The K2s Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Offline tests: python -m unittest discover -s addons\\kserve\\tests -v.
+"""Offline tests: python -m unittest discover -s addons\\ai-inference\\kserve\\tests -v.
 
 Requires PyYAML, jsonschema and kubectl (or KUBECTL pointing to its executable).
 No Kubernetes API calls, downloads, image pulls or model execution.
@@ -44,12 +44,12 @@ class KserveManifests(unittest.TestCase):
         cls.config = next(doc["data"] for doc in cls.controller if doc["kind"] == "ConfigMap")
 
     def test_addon_manifest_and_script_mappings(self):
-        schema = json.loads((ROOT.parent / "addon.manifest.schema.json").read_text())
+        schema = json.loads((ROOT.parents[1] / "addon.manifest.schema.json").read_text())
         registry = Registry().with_resources(
             (definition["$id"], Resource.from_contents(definition))
             for definition in schema["$defs"].values()
         )
-        manifest = yaml.safe_load((ROOT / "addon.manifest.yaml").read_text())
+        manifest = yaml.safe_load((ROOT.parent / "addon.manifest.yaml").read_text())
         jsonschema.Draft202012Validator(schema, registry=registry).validate(manifest)
         commands = manifest["spec"]["implementations"][0]["commands"]
         flags = commands["enable"]["cli"]["flags"]
@@ -57,7 +57,7 @@ class KserveManifests(unittest.TestCase):
         mappings = commands["enable"]["script"]["parameterMappings"]
         self.assertEqual({flag["name"] for flag in flags}, {item["cliFlagName"] for item in mappings})
         for command in commands.values():
-            self.assertTrue((ROOT / command["script"]["subPath"]).is_file())
+            self.assertTrue((ROOT.parent / command["script"]["subPath"]).is_file())
 
     def test_vendored_crds_and_resources_are_owned(self):
         self.assertEqual(len(self.crds), 6)
@@ -151,7 +151,7 @@ class KserveManifests(unittest.TestCase):
                 self.assertNotIn("CERT_NONE", text)
 
     def test_offline_image_inputs_exist_and_cover_runtime_images(self):
-        manifest = yaml.safe_load((ROOT / "addon.manifest.yaml").read_text())
+        manifest = yaml.safe_load((ROOT.parent / "addon.manifest.yaml").read_text())
         offline = manifest["spec"]["implementations"][0]["offline_usage"]["linux"]
         images = set(offline["additionalImages"])
         for relative in offline["additionalImagesFiles"]:

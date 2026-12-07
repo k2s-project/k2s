@@ -13,9 +13,9 @@ param(
     [string] $MessageType
 )
 
-Import-Module "$PSScriptRoot\..\..\lib\modules\windows\cluster\k2s.cluster.module\k2s.cluster.module.psm1",
-    "$PSScriptRoot\..\..\lib\modules\windows\infra\k2s.infra.module\k2s.infra.module.psm1",
-    "$PSScriptRoot\..\addons.module.psm1"
+Import-Module "$PSScriptRoot\..\..\..\lib\modules\windows\cluster\k2s.cluster.module\k2s.cluster.module.psm1",
+    "$PSScriptRoot\..\..\..\lib\modules\windows\infra\k2s.infra.module\k2s.infra.module.psm1",
+    "$PSScriptRoot\..\..\addons.module.psm1"
 . "$PSScriptRoot\Kserve.Helpers.ps1"
 
 Initialize-Logging -ShowLogs:$ShowLogs
@@ -30,11 +30,14 @@ try {
     }
     if ((Get-SetupInfo).Name -ne 'k2s') {
         $errorCode = Get-ErrCodeWrongSetupType
-        throw "[KServe] Addon 'kserve' requires a k2s setup."
+        throw "[KServe] Addon 'ai-inference kserve' requires a k2s setup."
     }
     if (Test-IsAddonEnabled -Addon ([pscustomobject]@{ Name = 'kserve' })) {
+        throw "[KServe] The legacy 'kserve' addon is still enabled. Disable it using the previous checkout before switching to 'ai-inference kserve'."
+    }
+    if (Test-IsAddonEnabled -Addon ([pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve' })) {
         $errorCode = Get-ErrCodeAddonAlreadyEnabled
-        throw "[KServe] Addon 'kserve' is already enabled. Disable it before changing its configuration."
+        throw "[KServe] Addon 'ai-inference kserve' is already enabled. Disable it before changing its configuration."
     }
     if ($Config) {
         if ($null -ne $Config.Model) { $Model = $Config.Model }
@@ -50,8 +53,8 @@ try {
     $ca = Invoke-KserveKubectl -Params 'get', 'configmap', 'k2s-kserve-ca', '-n', 'kserve', '--ignore-not-found', '-o', 'json'
     $caPem = ''
     if ($ca) { $caPem = ($ca | ConvertFrom-Json -ErrorAction Stop).data.'cabundle.crt' }
-    Add-AddonToSetupJson -Addon ([pscustomobject]@{ Name = 'kserve'; Model = $Model; Proxy = $Proxy; CaBundlePem = $caPem })
-    Write-Log "[KServe] Addon enabled (model: $Model). See addons\kserve\README.md for access and offline model preparation." -Console
+    Add-AddonToSetupJson -Addon ([pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve'; Model = $Model; Proxy = $Proxy; CaBundlePem = $caPem })
+    Write-Log "[KServe] Addon enabled (model: $Model). See addons\ai-inference\kserve\README.md for access and offline model preparation." -Console
 }
 catch {
     Write-Log "[KServe] Enable failed: $($_.Exception.Message)" -Error -ErrorAction Continue

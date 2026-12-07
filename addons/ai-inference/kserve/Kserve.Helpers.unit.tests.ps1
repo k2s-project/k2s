@@ -244,9 +244,92 @@ Describe 'KServe download inputs' -Tag 'unit', 'ci', 'addon' {
     }
 }
 
+Describe 'KServe grouped addon commands' -Tag 'unit', 'ci', 'addon' {
+    BeforeAll {
+        function Initialize-Logging { param([switch] $ShowLogs) }
+        function Get-ErrCodeAddonEnableFailed { return 'addon-enable-failed' }
+        function Get-ErrCodeAddonAlreadyEnabled { return 'addon-already-enabled' }
+        function Get-ErrCodeAddonAlreadyDisabled { return 'addon-already-disabled' }
+        function Test-SystemAvailability { param([switch] $Structured) }
+        function Get-SetupInfo { return @{ Name = 'k2s' } }
+        function Test-IsAddonEnabled { param($Addon) return $false }
+        function Add-AddonToSetupJson { param($Addon) }
+        function Remove-AddonFromSetupJson { param($Addon) }
+        function Copy-ScriptsToHooksDir { param($ScriptPaths) }
+        function Remove-ScriptsFromHooksDir { param($ScriptNames) }
+        foreach ($name in @('Enable', 'Disable')) {
+            $body = (Get-Content -LiteralPath "$PSScriptRoot\$name.ps1" -Raw) -replace '(?im)^#Requires.*$', ''
+            $body = $body.Replace('. "$PSScriptRoot\Kserve.Helpers.ps1"', '')
+            $body = $body.Replace('$PSScriptRoot', $PSScriptRoot)
+            Set-Variable -Name "${name}Script" -Scope Script -Value ([scriptblock]::Create($body))
+        }
+    }
+
+    BeforeEach {
+        Mock Import-Module {
+            foreach ($path in $Name) {
+                if (-not (Test-Path -LiteralPath $path)) { throw "Missing module: $path" }
+            }
+        }
+        Mock Write-Log { }
+        Mock Test-IsAddonEnabled { return $false }
+        Mock Install-Kserve { }
+        Mock Uninstall-Kserve { }
+        Mock Invoke-KserveKubectl { return '' }
+        Mock Copy-ScriptsToHooksDir { }
+        Mock Remove-ScriptsFromHooksDir { }
+        Mock Add-AddonToSetupJson { }
+        Mock Remove-AddonFromSetupJson { }
+    }
+
+    It 'enables and persists the selected implementation and model' {
+        & $script:EnableScript -Model 'qwen-cpu' -Proxy 'none'
+        Should -Invoke Install-Kserve -Times 1 -ParameterFilter { $Model -eq 'qwen-cpu' -and $Proxy -eq 'none' }
+        Should -Invoke Add-AddonToSetupJson -Times 1 -ParameterFilter {
+            $Addon.Name -eq 'ai-inference' -and $Addon.Implementation -eq 'kserve' -and $Addon.Model -eq 'qwen-cpu'
+        }
+        Should -Invoke Copy-ScriptsToHooksDir -Times 1 -ParameterFilter {
+            $ScriptPaths.Count -eq 1 -and (Test-Path -LiteralPath $ScriptPaths[0])
+        }
+    }
+
+    It 'refuses duplicate management of an enabled standalone installation' {
+        Mock Test-IsAddonEnabled { return $true } -ParameterFilter { $Addon.Name -eq 'kserve' }
+        { & $script:EnableScript } | Should -Throw '*legacy*kserve*previous checkout*'
+        Should -Invoke Install-Kserve -Times 0
+        Should -Invoke Add-AddonToSetupJson -Times 0
+    }
+
+    It 'refuses to re-enable the same implementation' {
+        Mock Test-IsAddonEnabled { return $true } -ParameterFilter {
+            $Addon.Name -eq 'ai-inference' -and $Addon.Implementation -eq 'kserve'
+        }
+        { & $script:EnableScript } | Should -Throw '*already enabled*'
+        Should -Invoke Install-Kserve -Times 0
+    }
+
+    It 'disables and removes only the selected implementation' {
+        Mock Test-IsAddonEnabled { return $true } -ParameterFilter {
+            $Addon.Name -eq 'ai-inference' -and $Addon.Implementation -eq 'kserve'
+        }
+        & $script:DisableScript
+        Should -Invoke Uninstall-Kserve -Times 1
+        Should -Invoke Remove-AddonFromSetupJson -Times 1 -ParameterFilter {
+            $Addon.Name -eq 'ai-inference' -and $Addon.Implementation -eq 'kserve'
+        }
+    }
+
+    It 'does not disable a different enabled implementation' {
+        Mock Test-IsAddonEnabled { return $Addon.Implementation -ne 'kserve' }
+        { & $script:DisableScript } | Should -Throw '*already disabled*'
+        Should -Invoke Uninstall-Kserve -Times 0
+        Should -Invoke Remove-AddonFromSetupJson -Times 0
+    }
+}
+
 Describe 'KServe status' -Tag 'unit', 'ci', 'addon' {
     BeforeAll {
-        function Get-AddonConfig { param($Name) return @{ Model = 'none' } }
+        function Get-AddonsConfig { return @{ Name = 'ai-inference'; Implementation = 'kserve'; Model = 'none' } }
         function New-AddonStatusProperty {
             param($Name, $Value, $SuccessMessage, $FailureMessage)
             return @{ Name = $Name; Value = $Value; Okay = $Value; Message = $(if ($Value) { $SuccessMessage } else { $FailureMessage }) }
@@ -259,7 +342,7 @@ Describe 'KServe status' -Tag 'unit', 'ci', 'addon' {
 
     BeforeEach {
         Mock Import-Module { }
-        Mock Get-AddonConfig { return @{ Model = 'none' } }
+        Mock Get-AddonsConfig { return @{ Name = 'ai-inference'; Implementation = 'kserve'; Model = 'none' } }
         Mock Test-KserveWebhookCertificate { return $true }
         Mock Invoke-Kubectl {
             if ($Params[1] -eq 'secret') {
@@ -308,7 +391,7 @@ Describe 'KServe status' -Tag 'unit', 'ci', 'addon' {
     }
 
     It 'reports the selected example separately from the controller' {
-        Mock Get-AddonConfig { return @{ Model = 'qwen-cpu' } }
+        Mock Get-AddonsConfig { return @{ Name = 'ai-inference'; Implementation = 'kserve'; Model = 'qwen-cpu' } }
         Mock Invoke-Kubectl { return @{ Success = $false; Output = 'not ready' } } -ParameterFilter {
             $Params -contains 'inferenceservice/qwen-small-cpu'
         }
@@ -317,6 +400,19 @@ Describe 'KServe status' -Tag 'unit', 'ci', 'addon' {
         $result[0].Okay | Should -BeTrue
         $result[1].Name | Should -Be 'IsModelReady'
         $result[1].Okay | Should -BeFalse
+    }
+
+    It 'selects its own model even when another inference implementation is configured first' {
+        Mock Get-AddonsConfig {
+            return @(
+                @{ Name = 'ai-inference'; Implementation = 'other'; Model = 'none' },
+                @{ Name = 'ai-inference'; Implementation = 'kserve'; Model = 'qwen-cpu' }
+            )
+        }
+        $result = & $script:StatusScript
+        $result.Count | Should -Be 2
+        $result[1].Name | Should -Be 'IsModelReady'
+        Should -Invoke Invoke-Kubectl -Times 1 -ParameterFilter { $Params -contains 'inferenceservice/qwen-small-cpu' }
     }
 }
 
@@ -329,7 +425,7 @@ Describe 'KServe offline configuration assets' -Tag 'unit', 'ci', 'addon' {
         $configSubDir = Join-Path $PSScriptRoot 'config'
         foreach ($script in @('Export.ps1', 'Import.ps1')) {
             $ast = [System.Management.Automation.Language.Parser]::ParseFile(
-                "$PSScriptRoot\..\$script", [ref]$null, [ref]$null)
+                "$PSScriptRoot\..\..\$script", [ref]$null, [ref]$null)
             $copyStep = $ast.Find({
                 param($node)
                 $node -is [System.Management.Automation.Language.IfStatementAst] -and

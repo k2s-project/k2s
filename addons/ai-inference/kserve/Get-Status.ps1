@@ -3,8 +3,8 @@
 
 #Requires -RunAsAdministrator
 
-Import-Module "$PSScriptRoot\..\..\lib\modules\windows\cluster\k2s.cluster.module\k8s-api\k8s-api.module.psm1",
-    "$PSScriptRoot\..\addons.module.psm1"
+Import-Module "$PSScriptRoot\..\..\..\lib\modules\windows\cluster\k2s.cluster.module\k8s-api\k8s-api.module.psm1",
+    "$PSScriptRoot\..\..\addons.module.psm1"
 . "$PSScriptRoot\Kserve.Certificates.ps1"
 
 $deployment = Invoke-Kubectl -Params 'get', 'deployment/kserve-controller-manager', '-n', 'kserve', '-o', 'json'
@@ -28,7 +28,7 @@ $properties = @(
         -SuccessMessage 'KServe controller and webhook certificate are ready.' `
         -FailureMessage 'KServe is not ready. Inspect the controller logs and webhook TLS Secret in namespace kserve. Addon-owned certificate checks and renewal run when K2s starts.')
 )
-$addon = Get-AddonConfig -Name 'kserve'
+$addon = Get-AddonsConfig | Where-Object { $_.Name -eq 'ai-inference' -and $_.Implementation -eq 'kserve' } | Select-Object -First 1
 if ($addon.Model -and $addon.Model -ne 'none') {
     $namespace = 'kserve-models-cpu'
     $name = 'qwen-small-cpu'

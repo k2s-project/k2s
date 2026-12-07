@@ -9,9 +9,9 @@ param(
     [string] $MessageType
 )
 
-Import-Module "$PSScriptRoot\..\..\lib\modules\windows\cluster\k2s.cluster.module\k2s.cluster.module.psm1",
-    "$PSScriptRoot\..\..\lib\modules\windows\infra\k2s.infra.module\k2s.infra.module.psm1",
-    "$PSScriptRoot\..\addons.module.psm1"
+Import-Module "$PSScriptRoot\..\..\..\lib\modules\windows\cluster\k2s.cluster.module\k2s.cluster.module.psm1",
+    "$PSScriptRoot\..\..\..\lib\modules\windows\infra\k2s.infra.module\k2s.infra.module.psm1",
+    "$PSScriptRoot\..\..\addons.module.psm1"
 . "$PSScriptRoot\Kserve.Helpers.ps1"
 
 Initialize-Logging -ShowLogs:$ShowLogs
@@ -23,13 +23,13 @@ try {
         $errorCode = $systemError.Code
         throw $systemError.Message
     }
-    if (-not (Test-IsAddonEnabled -Addon ([pscustomobject]@{ Name = 'kserve' }))) {
+    if (-not (Test-IsAddonEnabled -Addon ([pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve' }))) {
         $errorCode = Get-ErrCodeAddonAlreadyDisabled
-        throw "[KServe] Addon 'kserve' is already disabled."
+        throw "[KServe] Addon 'ai-inference kserve' is already disabled."
     }
     Uninstall-Kserve
     Remove-ScriptsFromHooksDir -ScriptNames @(Get-ChildItem -LiteralPath "$PSScriptRoot\hooks" -Filter '*.ps1' | ForEach-Object { $_.Name })
-    Remove-AddonFromSetupJson -Addon ([pscustomobject]@{ Name = 'kserve' })
+    Remove-AddonFromSetupJson -Addon ([pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve' })
 }
 catch {
     Write-Log "[KServe] Disable failed: $($_.Exception.Message)" -Error -ErrorAction Continue

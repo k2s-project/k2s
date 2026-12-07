@@ -18,7 +18,7 @@ owns its webhook CA, TLS Secret and mutating/validating webhook CA bundles,
 without requiring cert-manager or an ingress addon. Its existing cluster-start
 hook checks and renews certificates as needed; `k2s system certificate renew`
 does not rotate KServe's certificate.
-See the [KServe addon](addons.md#kserve) for configuration and lifecycle details.
+See the [AI inference KServe addon](addons.md#ai-inference-kserve) for configuration and lifecycle details.
 
 ```mermaid
 flowchart LR

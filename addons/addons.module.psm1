@@ -838,6 +838,18 @@ function Remove-AddonFromSetupJson {
 	$parsedSetupJson | ConvertTo-Json -Depth 100 | Set-Content -Force $filePath -Confirm:$false
 }
 
+function Get-AddonDebianPackageCacheName {
+	param (
+		[string] $Addon,
+		[string] $Implementation
+	)
+
+	if (-not [string]::IsNullOrWhiteSpace($Implementation) -and $Implementation -ne $Addon) {
+		return "${Addon}_$Implementation"
+	}
+	return $Addon
+}
+
 function Install-DebianPackages {
 	param (
 		[parameter()]
@@ -848,29 +860,64 @@ function Install-DebianPackages {
 		[string[]]$packages
 	)
 
-	$dirName = $addon
-	if (($implementation -ne '') -and ($implementation -ne $addon)) {
-		$dirName += "_$implementation"
-	}
+	$dirName = Get-AddonDebianPackageCacheName -Addon $addon -Implementation $implementation
 
 	foreach ($package in $packages) {
+		$cachePath = ".${dirName}/${package}"
 		if (!(Get-DebianPackageAvailableOffline -addon $addon -implementation $implementation -package $package)) {
-			(Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "mkdir -p .${dirName}/${package} && cd .${dirName}/${package} && sudo chown -R _apt:root .").Output | Write-Log
-			(Invoke-CmdOnControlPlaneViaSSHKey -Retries 2 -Timeout 2 -CmdToExecute "cd .${dirName}/${package} && sudo apt-get download $package" -RepairCmd 'sudo dpkg --configure -a; sudo apt --fix-broken install').Output | Write-Log
-			(Invoke-CmdOnControlPlaneViaSSHKey `
-				-Retries 2 `
-				-Timeout 2 `
-				-CmdToExecute "cd .${dirName}/${package} && sudo DEBIAN_FRONTEND=noninteractive apt-get --reinstall install -y --no-install-recommends --no-install-suggests --simulate ./${package}*.deb | grep 'Inst ' | cut -d ' ' -f 2 | sort -u | xargs sudo apt-get download" `
-				-RepairCmd 'sudo dpkg --configure -a; sudo apt --fix-broken install').Output | Write-Log
+			$prepare = Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "mkdir -p $cachePath && sudo chown _apt:root $cachePath"
+			$prepare.Output | Write-Log
+			if (!$prepare.Success) {
+				throw "Could not prepare Debian package cache '$cachePath' (exit code: $($prepare.ExitCode))."
+			}
+
+			$repairCmd = 'sudo dpkg --configure -a; sudo apt --fix-broken install'
+			try {
+				$download = Invoke-CmdOnControlPlaneViaSSHKey -Retries 2 -Timeout 2 -CmdToExecute "cd $cachePath && sudo apt-get download $package" -RepairCmd $repairCmd
+				$download.Output | Write-Log
+				if (!$download.Success) {
+					throw "Download of Debian package '$package' failed (exit code: $($download.ExitCode))."
+				}
+
+				$plan = Invoke-CmdOnControlPlaneViaSSHKey -Retries 2 -Timeout 2 -RepairCmd $repairCmd `
+					-CmdToExecute "cd $cachePath && sudo DEBIAN_FRONTEND=noninteractive apt-get --reinstall install -y --no-install-recommends --no-install-suggests --simulate ./${package}_*.deb"
+				$plan.Output | Write-Log
+				if (!$plan.Success) {
+					throw "Could not resolve dependencies for Debian package '$package' (exit code: $($plan.ExitCode))."
+				}
+				$dependencies = @($plan.Output | ForEach-Object {
+						if ($_ -cmatch '^Inst ([a-z0-9][a-z0-9.+-]*(?::[a-z0-9-]+)?) ') { $Matches[1] }
+					} | Sort-Object -Unique)
+				if ($dependencies.Count -gt 0) {
+					$download = Invoke-CmdOnControlPlaneViaSSHKey -Retries 2 -Timeout 2 -RepairCmd $repairCmd `
+						-CmdToExecute "cd $cachePath && sudo apt-get download $($dependencies -join ' ')"
+					$download.Output | Write-Log
+					if (!$download.Success) {
+						throw "Download of dependencies for Debian package '$package' failed (exit code: $($download.ExitCode))."
+					}
+				}
+			}
+			catch {
+				# The cache directory is owned by _apt, so the SSH user cannot remove partial downloads.
+				$cleanup = Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "sudo find $cachePath -maxdepth 1 -type f -name '*.deb' -delete" -IgnoreErrors
+				$cleanup.Output | Write-Log
+				if (!$cleanup.Success) {
+					Write-Log "Could not clean incomplete Debian package cache '$cachePath' (exit code: $($cleanup.ExitCode))."
+				}
+				throw
+			}
 
 			if (!(Get-DebianPackageAvailableOffline -addon $addon -implementation $implementation -package $package)) {
-				(Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "rm -rf .${dirName}/${package}" -IgnoreErrors).Output | Write-Log
-				throw "Download of Debian package '$package' failed, no .deb files found."
+				throw "Download of Debian package '$package' failed, no matching .deb file found."
 			}
 		}
 
 		Write-Log "Installing $package offline."
-		(Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "sudo dpkg -i .${dirName}/${package}/*.deb 2>&1").Output | Write-Log
+		$install = Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "sudo dpkg -i $cachePath/*.deb 2>&1"
+		$install.Output | Write-Log
+		if (!$install.Success) {
+			throw "Installation of Debian package '$package' failed (exit code: $($install.ExitCode))."
+		}
 	}
 }
 
@@ -884,15 +931,17 @@ function Get-DebianPackageAvailableOffline {
 		[string]$package
 	)
 
-	$dirName = $addon
-	if (($implementation -ne '') -and ($implementation -ne $addon)) {
-		$dirName += "_$implementation"
-	}
+	$dirName = Get-AddonDebianPackageCacheName -Addon $addon -Implementation $implementation
 
-	# TODO: NOTE: DO NOT USE `ExecCmdMaster` here to get the return value.
-	# An existing but empty directory (e.g. left over from an aborted download) must not count as available.
-	ssh.exe -n -o StrictHostKeyChecking=no -i (Get-SSHKeyControlPlane) (Get-ControlPlaneRemoteUser) "ls .${dirName}/${package}/*.deb > /dev/null 2>&1"
-	if (!$?) {
+	$cachePath = ".${dirName}/${package}"
+
+	# Read the native SSH exit code: a failed probe is not a cache miss.
+	$cachedPackage = ssh.exe -n -o BatchMode=yes -o StrictHostKeyChecking=no -i (Get-SSHKeyControlPlane) (Get-ControlPlaneRemoteUser) `
+		"if [ -e $cachePath ]; then find $cachePath -maxdepth 1 -type f -name '${package}_*.deb' -print -quit; fi"
+	if ($LASTEXITCODE -ne 0) {
+		throw "Could not check Debian package cache '$cachePath' (SSH exit code: $LASTEXITCODE)."
+	}
+	if (!$cachedPackage) {
 		return $false
 	}
 
@@ -3213,7 +3262,7 @@ function Get-AddonSetupJsonProperty {
 
 Export-ModuleMember -Function Assert-AddonStoragePlacement, Assert-SharedInfrastructurePlacement, Set-SharedInfrastructurePlacement, Invoke-AddonOwnedApply, Set-AddonPlacementIntent, Enable-AddonFromConfig, Get-EnabledAddons, Add-AddonToSetupJson, Remove-AddonFromSetupJson, Set-AddonSetupJsonProperty, Get-AddonSetupJsonProperty,
 Get-AddonPlacementOwnerOptions, New-AddonPlacementInput, Assert-AddonPlacementHost, New-AddonPlacementManifest, Test-AddonPlacementIntent, Test-AddonHasIncompleteInstallationIntent, Get-AddonEffectiveInfrastructureSelector, Get-AddonInfrastructurePlacementStatus, Invoke-AddonEnableTransaction, Get-AddonPlacementSelectorConflictMessage, Get-AddonBackupInfrastructureSelector, Test-AddonInfrastructureSelectorOnCluster,
-Install-DebianPackages, Get-DebianPackageAvailableOffline, Test-IsAddonEnabled, Invoke-AddonsHooks, Copy-ScriptsToHooksDir,
+Install-DebianPackages, Get-DebianPackageAvailableOffline, Get-AddonDebianPackageCacheName, Test-IsAddonEnabled, Invoke-AddonsHooks, Copy-ScriptsToHooksDir,
 Remove-ScriptsFromHooksDir, Get-AddonConfig, Backup-Addons, Restore-Addons, Get-AddonStatus, Find-AddonManifests,
 Get-ErrCodeAddonAlreadyDisabled, Get-ErrCodeAddonAlreadyEnabled, Get-ErrCodeAddonEnableFailed, Get-ErrCodeAddonNotFound, Get-ErrCodeInvalidParameter,
 Add-HostEntries, Add-CoreDNSHostEntry, Remove-CoreDNSHostEntry, Get-AddonsConfig, Update-Addons, Update-IngressForAddon, Test-NginxIngressControllerAvailability, Test-TraefikIngressControllerAvailability,

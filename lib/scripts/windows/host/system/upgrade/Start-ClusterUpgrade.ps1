@@ -65,9 +65,13 @@ if (Test-Path $deltaManifestPath) {
 
 	Write-Log "Executing delta update: $updateScriptPath" -Console
 	& $updateScriptPath @updateParams
+	$deltaExitCode = $LASTEXITCODE
 
-	# Exit after delta update completes
-	exit $LASTEXITCODE
+	# Invoke-ExecScript reports only terminating errors as a failure, so a non-zero exit code must be thrown
+	if ($deltaExitCode -ne 0) {
+		throw "Delta update failed with exit code $deltaExitCode, see the log for details"
+	}
+	exit 0
 }
 
 Import-Module $infraModule, $clusterModule, $addonsModule

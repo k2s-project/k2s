@@ -408,3 +408,31 @@ Describe 'Start-ClusterUpgrade PV backup and restore safety with the upgrade mod
 		Test-Path (Join-Path $backupDir 'pv\pv-b-backup.tar.gz') | Should -BeTrue
 	}
 }
+
+Describe 'Start-ClusterUpgrade delta package delegation' -Tag 'unit', 'ci', 'upgrade' {
+	BeforeAll {
+		function Initialize-Logging { param([switch] $ShowLogs) }
+		function Write-Log { param($Message, [switch] $Console) }
+
+		# Recreate the extracted delta layout; the #Requires line is dropped so the test runs without elevation
+		$deltaRoot = Join-Path $TestDrive 'delta'
+		$upgradeDir = New-Item -ItemType Directory -Force (Join-Path $deltaRoot 'lib\scripts\windows\host\system\upgrade')
+		$updateDir = New-Item -ItemType Directory -Force (Join-Path $deltaRoot 'lib\scripts\windows\host\system\update')
+		Set-Content -Path (Join-Path $deltaRoot 'delta-manifest.json') -Value '{}'
+		$upgradeScript = Join-Path $upgradeDir 'Start-ClusterUpgrade.ps1'
+		(Get-Content "$PSScriptRoot\Start-ClusterUpgrade.ps1") | Where-Object { $_ -notmatch '^#Requires' } | Set-Content -Path $upgradeScript
+		$updateScript = Join-Path $updateDir 'Start-ClusterUpdate.ps1'
+	}
+
+	It 'fails the upgrade when the delta update rejects the package' {
+		Set-Content -Path $updateScript -Value 'exit 1'
+
+		{ & $upgradeScript } | Should -Throw '*Delta update failed with exit code 1*'
+	}
+
+	It 'completes the upgrade when the delta update succeeds' {
+		Set-Content -Path $updateScript -Value 'exit 0'
+
+		{ & $upgradeScript } | Should -Not -Throw
+	}
+}

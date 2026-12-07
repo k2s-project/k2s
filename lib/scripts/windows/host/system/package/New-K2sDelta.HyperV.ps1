@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: © 2025 The K2s Authors
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
 # SPDX-License-Identifier: Apache-2.0
 
 # Hyper-V based package enumeration & optional offline .deb acquisition
@@ -452,29 +452,16 @@ function Invoke-K2sGuestCmd {
             $process = New-Object System.Diagnostics.Process
             $process.StartInfo = $processInfo
 
-            # Capture output asynchronously
-            $outputBuilder = New-Object System.Text.StringBuilder
-            $errorBuilder = New-Object System.Text.StringBuilder
-
-            $outputEvent = Register-ObjectEvent -InputObject $process -EventName OutputDataReceived -Action {
-                if ($EventArgs.Data) { $Event.MessageData.AppendLine($EventArgs.Data) }
-            } -MessageData $outputBuilder
-
-            $errorEvent = Register-ObjectEvent -InputObject $process -EventName ErrorDataReceived -Action {
-                if ($EventArgs.Data) { $Event.MessageData.AppendLine($EventArgs.Data) }
-            } -MessageData $errorBuilder
-
             $null = $process.Start()
-            $process.BeginOutputReadLine()
-            $process.BeginErrorReadLine()
+            # Event-based reading (Register-ObjectEvent) loses the last lines when the process exits quickly;
+            # both streams are read to their end instead, concurrently so that neither pipe blocks the process.
+            $outputTask = $process.StandardOutput.ReadToEndAsync()
+            $errorTask = $process.StandardError.ReadToEndAsync()
 
             $completed = $process.WaitForExit($Timeout * 1000)
 
             if ($completed) {
-                # Wait a bit for async events to complete
-                Start-Sleep -Milliseconds 500
-
-                $result.Output = $outputBuilder.ToString() + $errorBuilder.ToString()
+                $result.Output = $outputTask.GetAwaiter().GetResult() + $errorTask.GetAwaiter().GetResult()
                 $result.ExitCode = $process.ExitCode
                 $result.Success = ($process.ExitCode -eq 0)
 
@@ -486,8 +473,6 @@ function Invoke-K2sGuestCmd {
                 $result.ErrorMessage = "Command timed out after $Timeout seconds"
             }
 
-            Unregister-Event -SourceIdentifier $outputEvent.Name -ErrorAction SilentlyContinue
-            Unregister-Event -SourceIdentifier $errorEvent.Name -ErrorAction SilentlyContinue
             $process.Dispose()
 
         } finally {

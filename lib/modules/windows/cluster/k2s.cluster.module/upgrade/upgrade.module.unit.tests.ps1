@@ -1872,3 +1872,38 @@ Describe 'Assert-UpgradeOperation with Force flag' -Tag 'unit', 'ci', 'upgrade' 
 		}
 	}
 }
+
+Describe 'Remove-WebhooksServedFromExcludedNamespaces' -Tag 'unit', 'ci', 'upgrade' {
+	BeforeAll {
+		Mock -ModuleName $moduleName Write-Log
+	}
+
+	It 'drops validating webhooks served from excluded addon namespaces and keeps others' {
+		InModuleScope $moduleName {
+			$json = @{
+				apiVersion = 'v1'
+				kind       = 'List'
+				items      = @(
+					@{ metadata = @{ name = 'inferenceservice.serving.kserve.io' }; webhooks = @(@{ name = 'a'; clientConfig = @{ service = @{ name = 'kserve-webhook-server-service'; namespace = 'kserve' } } }) },
+					@{ metadata = @{ name = 'custom' }; webhooks = @(@{ name = 'b'; clientConfig = @{ service = @{ name = 'svc'; namespace = 'apps' } }; rules = @(@{ apiGroups = @('apps') }) }) },
+					@{ metadata = @{ name = 'external' }; webhooks = @(@{ name = 'c'; clientConfig = @{ url = 'https://example.invalid' } }) }
+				)
+			} | ConvertTo-Json -Depth 10
+
+			$result = Remove-WebhooksServedFromExcludedNamespaces -ResourceListJson $json -ExcludedNamespaces @('kube-system', 'kserve') | ConvertFrom-Json
+
+			@($result.items.metadata.name) | Should -Be @('custom', 'external')
+			@($result.items[0].webhooks[0].rules[0].apiGroups) | Should -Be @('apps')
+		}
+	}
+
+	It 'returns nothing when every webhook configuration is served from an excluded namespace' {
+		InModuleScope $moduleName {
+			$json = @{
+				items = @(@{ metadata = @{ name = 'kserve' }; webhooks = @(@{ clientConfig = @{ service = @{ namespace = 'kserve' } } }) })
+			} | ConvertTo-Json -Depth 10
+
+			Remove-WebhooksServedFromExcludedNamespaces -ResourceListJson $json -ExcludedNamespaces @('kserve') | Should -BeNullOrEmpty
+		}
+	}
+}

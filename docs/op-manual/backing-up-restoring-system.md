@@ -51,6 +51,7 @@ Global configuration for backup/restore operations is available in `cfg/config.j
     - **Nodes**: Physical/virtual infrastructure specific to the cluster
     - **Leases**: Short-lived coordination primitives
     - **Addon-managed PVs**: Persistent volumes managed by addons should be backed up via addon-specific backup, not system backup
+    - **Addon webhooks**: On Windows hosts, validating webhook configurations served from an excluded namespace are skipped; the addon recreates them when it is re-enabled, so they cannot reject the restore of the resources they validate
 
 ## Creating a System Backup
 

@@ -129,6 +129,44 @@ function Invoke-Cmd {
 	}
 }
 
+function Get-BackupExcludedNamespaces {
+	# default namespaces are only the kubernetes ones, more shall be available in the default config file
+	$excludednamespaces = 'kube-flannel', 'kube-node-lease', 'kube-public', 'kube-system', 'k2s-webhook'
+	$enspaces = $rootConfig.backup.excludednamespaces
+	if ( $enspaces ) {
+		$excludednamespaces = $enspaces.Split(',')
+	}
+	return $excludednamespaces
+}
+
+function Remove-WebhooksServedFromExcludedNamespaces {
+	param (
+		[Parameter(Mandatory = $true)]
+		[string] $ResourceListJson,
+		[Parameter(Mandatory = $false)]
+		[string[]] $ExcludedNamespaces = @()
+	)
+	# Webhooks served by addon namespaces are recreated when the addon is re-enabled; restoring them earlier
+	# would reject (fail closed) the restore of resources they validate because their service does not exist yet.
+	$list = $ResourceListJson | ConvertFrom-Json
+	$kept = @($list.items | Where-Object {
+			$configuration = $_
+			$servedFromExcluded = @($configuration.webhooks | Where-Object {
+					$null -ne $_.clientConfig.service -and $ExcludedNamespaces -contains $_.clientConfig.service.namespace
+				})
+			if ($servedFromExcluded.Count -gt 0) {
+				Write-Log "[Backup] Skipping webhook configuration $($configuration.metadata.name) served from an excluded namespace"
+				return $false
+			}
+			return $true
+		})
+	if ($kept.Count -eq 0) {
+		return $null
+	}
+	$list.items = $kept
+	return ($list | ConvertTo-Json -Depth 100)
+}
+
 function Export-NotNamespacedResources {
 	param (
 		[parameter(Mandatory = $true, HelpMessage = 'Location where to install')]
@@ -191,6 +229,10 @@ function Export-NotNamespacedResources {
 			$filter = $filter -replace '\r*\n', ''
 			$filter = $filter -replace '"', '\"'
 			$res2 = &$ExePath\kubectl.exe get $name -o json 2>$null | & $jqExe $filter
+			if ($name -eq 'validatingwebhookconfigurations') {
+				$res2 = Remove-WebhooksServedFromExcludedNamespaces -ResourceListJson ($res2 -join "`n") -ExcludedNamespaces (Get-BackupExcludedNamespaces)
+				if ($null -eq $res2) { continue }
+			}
 			$res3 = $res2 | & $yqExe eval - -P
 			$file = "$FolderOut\\$name.yaml"
 			Write-Log " $name -> $file"
@@ -215,12 +257,7 @@ function Export-NamespacedResources {
 	$namespaces = &$ExePath\kubectl.exe get ns --no-headers -o custom-columns=":metadata.name" 2>$null
 
 	# get excluded namespaces
-	# default namespaces are only the kubernetes ones, more shall be available in the default config file
-	$excludednamespaces = 'kube-flannel', 'kube-node-lease', 'kube-public', 'kube-system', 'k2s-webhook'
-	$enspaces = $rootConfig.backup.excludednamespaces
-	if ( $enspaces ) {
-		$excludednamespaces = $enspaces.Split(',')
-	}
+	$excludednamespaces = Get-BackupExcludedNamespaces
 	# excluded resource list
 	$excludednamespacedresources = @()
 	$enamespacedres = $rootConfig.backup.excludednamespacedresources

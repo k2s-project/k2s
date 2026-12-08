@@ -323,21 +323,29 @@ k2s_proxy_config_no_proxy "$1/missing"`
 			Expect(os.ReadFile(filepath.Join(record, "stdin"))).To(BeEquivalentTo("c2VjcmV0"))
 		})
 
-		It("removes the registry token file and fails when the package install fails", func() {
-			stubs := map[string]string{"ssh": `printf '%s\n' "${@: -1}" >> "` + record + `/commands"; cat >/dev/null; [[ ${@: -1} != *install-k8s-packages.sh* ]] || exit 7`}
+		DescribeTable("removes the registry token file and fails",
+			func(failingCommand string, wantCommands ...any) {
+				stubs := map[string]string{"ssh": `printf '%s\n' "${@: -1}" >> "` + record + `/commands"; cat >/dev/null; [[ ${@: -1} != ` + failingCommand + ` ]] || exit 7`}
 
-			_, err := runNodeModuleFunction(stubs, `k2s_node_configure debian 10.10.0.20 key && k2s_node_install_packages c2VjcmV0 '' ''`)
+				_, err := runNodeModuleFunction(stubs, `k2s_node_configure debian 10.10.0.20 key && k2s_node_install_packages c2VjcmV0 '' ''`)
 
-			Expect(exitCode(err)).To(Equal(1), "got %v", err)
-			commands, err := os.ReadFile(filepath.Join(record, "commands"))
-			Expect(err).ToNot(HaveOccurred())
-			Expect(strings.Split(strings.TrimSpace(string(commands)), "\n")).To(HaveExactElements(
+				Expect(exitCode(err)).To(Equal(1), "got %v", err)
+				commands, err := os.ReadFile(filepath.Join(record, "commands"))
+				Expect(err).ToNot(HaveOccurred())
+				Expect(strings.Split(strings.TrimSpace(string(commands)), "\n")).To(HaveExactElements(wantCommands...))
+			},
+			Entry("when copying the token fails", "umask*",
+				ContainSubstring("install-buildah-packages.sh"),
+				"umask 077 && cat > /tmp/k2s-node/registry-token",
+				"rm -f /tmp/k2s-node/registry-token",
+			),
+			Entry("when the package install fails", "*install-k8s-packages.sh*",
 				ContainSubstring("install-buildah-packages.sh"),
 				"umask 077 && cat > /tmp/k2s-node/registry-token",
 				ContainSubstring("install-k8s-packages.sh"),
 				"rm -f /tmp/k2s-node/registry-token",
-			))
-		})
+			),
+		)
 
 		It("stops kubelet, then the pods, then CRI-O", func() {
 			_, err := runNodeModuleFunction(sshStub(), `source "$K2S_INSTALL_DIR/lib/modules/linux/node/crio.sh"

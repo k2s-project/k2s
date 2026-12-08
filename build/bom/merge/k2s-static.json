@@ -166,9 +166,9 @@
       "type": "application"
     },
     {
-      "group": "https://github.com/containerd/nerdctl/releases/download/v2.4.2/nerdctl-2.4.2-windows-amd64.tar.gz",
+      "group": "https://github.com/containerd/nerdctl/releases/download/v2.4.3/nerdctl-2.4.3-windows-amd64.tar.gz",
       "name": "nerdctl",
-      "version": "v2.4.2",
+      "version": "v2.4.3",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -185,7 +185,7 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/containerd/nerdctl@v2.4.2",
+      "purl": "pkg:github/containerd/nerdctl@v2.4.3",
       "type": "application"
     },
     {
@@ -603,9 +603,9 @@
       "type": "application"
     },
     {
-      "group": "https://get.helm.sh/helm-v4.3.2-windows-amd64.zip",
+      "group": "https://get.helm.sh/helm-v4.3.3-windows-amd64.zip",
       "name": "helm",
-      "version": "v4.3.2",
+      "version": "v4.3.3",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -622,7 +622,7 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/helm/helm@v4.3.2",
+      "purl": "pkg:github/helm/helm@v4.3.3",
       "type": "application"
     },
     {

@@ -8,5 +8,12 @@ Import-Module "$PSScriptRoot\..\addons.module.psm1",
 
 $ErrorActionPreference = 'Stop'
 if (Test-IsAddonEnabled -Addon ([pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve' })) {
-    $null = Update-KserveWebhookCertificate
+    # A rotation failure must not abort cluster start or later addon hooks; the next start or enable retries it.
+    try {
+        $null = Update-KserveWebhookCertificate
+    }
+    catch {
+        Write-Log "[KServe] Webhook certificate maintenance failed after start; continuing. Retry with 'k2s addons enable ai-inference kserve'." -Console
+        Write-Log "[KServe] Update-KserveWebhookCertificate failed: $_"
+    }
 }

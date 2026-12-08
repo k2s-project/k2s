@@ -29,7 +29,7 @@ Describe 'KServe lifecycle' -Tag 'unit', 'ci', 'addon' {
                 if ($Params[1] -eq 'nodes') {
                     $output = '{"items":[{"metadata":{"name":"linux"},"status":{"allocatable":{"nvidia.com/gpu":"1"}}}]}'
                 }
-                elseif ($Params[1] -eq 'crd' -or $Params[1] -like '*.serving.kserve.io') {
+                elseif ($Params[1] -eq 'crd' -or ($Params[1] -like '*.serving.kserve.io' -and $Params -contains '--all-namespaces')) {
                     $output = '{"items":[]}'
                 }
             }
@@ -51,7 +51,10 @@ Describe 'KServe lifecycle' -Tag 'unit', 'ci', 'addon' {
         $rollout | Should -BeGreaterThan $controller
         $runtimes | Should -BeGreaterThan $rollout
         ($commands -match '\\examples\\') | Should -BeNullOrEmpty
-        Should -Invoke Invoke-Kubectl -Times 0 -ParameterFilter { $Params -contains '--force-conflicts' }
+        Should -Invoke Invoke-Kubectl -Times 1 -ParameterFilter { $Params -contains '--force-conflicts' }
+        Should -Invoke Invoke-Kubectl -Times 1 -ParameterFilter {
+            $Params[0] -eq 'apply' -and $Params -contains '--force-conflicts' -and $Params[-1] -like '*\controller'
+        }
     }
 
     It 'starts only the explicitly selected CPU example and waits for its readiness' {
@@ -111,6 +114,25 @@ Describe 'KServe lifecycle' -Tag 'unit', 'ci', 'addon' {
             $Params[0] -eq 'get' -and $Params[1] -eq 'crd'
         }
         { Install-Kserve } | Should -Throw '*Refusing to take over*'
+    }
+
+    It 'refuses a default ClusterStorageContainer from another installation' {
+        Mock Invoke-Kubectl { return @{ Success = $true; Output = '{"items":[{"metadata":{"name":"clusterstoragecontainers.serving.kserve.io","labels":{"app.kubernetes.io/managed-by":"k2s-kserve"}}}]}' } } -ParameterFilter {
+            $Params[0] -eq 'get' -and $Params[1] -eq 'crd' -and $Params -contains 'trainedmodels.serving.kserve.io'
+        }
+        Mock Invoke-Kubectl { return @{ Success = $true; Output = '{"metadata":{"name":"default","labels":{}}}' } } -ParameterFilter {
+            $Params[0] -eq 'get' -and $Params[1] -eq 'clusterstoragecontainer' -and $Params[2] -eq 'default'
+        }
+        { Install-Kserve } | Should -Throw '*ClusterStorageContainer default is not owned*'
+        Should -Invoke Invoke-Kubectl -Times 0 -ParameterFilter { $Params[0] -in @('apply', 'patch') }
+    }
+
+    It 'refuses to take over an unowned InferenceService with the selected example name' {
+        Mock Invoke-Kubectl { return @{ Success = $true; Output = '{"metadata":{"name":"qwen-small-cpu","namespace":"kserve-models-cpu","labels":{}}}' } } -ParameterFilter {
+            $Params[0] -eq 'get' -and $Params[1] -eq 'inferenceservices.serving.kserve.io' -and $Params[2] -eq 'qwen-small-cpu'
+        }
+        { Install-Kserve -Model qwen-cpu } | Should -Throw '*InferenceService kserve-models-cpu/qwen-small-cpu is not owned*'
+        Should -Invoke Invoke-Kubectl -Times 0 -ParameterFilter { $Params[0] -in @('apply', 'patch') }
     }
 
     It 'propagates controller readiness failures without starting a model' {

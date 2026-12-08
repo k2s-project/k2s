@@ -56,9 +56,17 @@ function Assert-KserveOwnership {
         }
     }
     $crds = Invoke-KserveKubectl -Params (@('get', 'crd') + $script:KserveCrds + @('--ignore-not-found', '-o', 'json'))
-    foreach ($crd in ($crds | ConvertFrom-Json -ErrorAction Stop).items) {
+    $crdItems = @((($crds | ConvertFrom-Json -ErrorAction Stop).items))
+    foreach ($crd in $crdItems) {
         if ($crd.metadata.labels.'app.kubernetes.io/managed-by' -ne $script:KserveOwner) {
             throw "[KServe] CRD $($crd.metadata.name) is not owned by this addon. Refusing to take over another installation."
+        }
+    }
+    # The controller bundle applies and later patches the cluster-wide default storage container.
+    if ($crdItems | Where-Object { $_.metadata.name -eq 'clusterstoragecontainers.serving.kserve.io' }) {
+        $storageJson = Invoke-KserveKubectl -Params 'get', 'clusterstoragecontainer', 'default', '--ignore-not-found', '-o', 'json'
+        if ($storageJson -and ($storageJson | ConvertFrom-Json -ErrorAction Stop).metadata.labels.'app.kubernetes.io/managed-by' -ne $script:KserveOwner) {
+            throw '[KServe] ClusterStorageContainer default is not owned by this addon. Refusing to take over another installation.'
         }
     }
 }
@@ -191,6 +199,12 @@ function Install-Kserve {
         if ($existingNamespace -and ($existingNamespace | ConvertFrom-Json -ErrorAction Stop).metadata.labels.'app.kubernetes.io/managed-by' -ne $script:KserveOwner) {
             throw "[KServe] Model namespace $namespace is not owned by this addon. Choose --model none and deploy your own InferenceService instead."
         }
+        if ($existingApi) {
+            $existingExample = Invoke-KserveKubectl -Params 'get', 'inferenceservices.serving.kserve.io', $name, '-n', $namespace, '--ignore-not-found', '-o', 'json'
+            if ($existingExample -and ($existingExample | ConvertFrom-Json -ErrorAction Stop).metadata.labels.'app.kubernetes.io/managed-by' -ne $script:KserveOwner) {
+                throw "[KServe] InferenceService $namespace/$name is not owned by this addon. Choose --model none or remove it before selecting $Model."
+            }
+        }
     }
 
     $versionJson = Invoke-KserveKubectl -Params 'version', '-o', 'json'
@@ -217,7 +231,8 @@ function Install-Kserve {
     $webhookCa = Update-KserveWebhookCertificate
 
     Write-Log '[KServe] Installing the Standard-mode controller' -Console
-    Invoke-KserveKubectl -Params 'apply', '--server-side', '-k', "$script:KserveManifests\controller" | Write-Log
+    # Reclaim fields that Set-KserveDownloadConfiguration patched on a previous (partial) run; they are re-applied below.
+    Invoke-KserveKubectl -Params 'apply', '--server-side', '--force-conflicts', '-k', "$script:KserveManifests\controller" | Write-Log
     Set-KserveWebhookCaBundle -CaBundle $webhookCa
     Set-KserveDownloadConfiguration -Proxy $Proxy -CaBundle $CaBundle
     # Configuration is read at startup; also covers retrying a partially completed installation.

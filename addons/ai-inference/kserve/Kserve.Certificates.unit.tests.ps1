@@ -237,10 +237,12 @@ Describe 'KServe certificate lifecycle hooks' -Tag 'unit', 'ci', 'addon' {
         Should -Invoke Update-KserveWebhookCertificate -Times 0
     }
 
-    It 'propagates hook renewal failures' {
+    It 'logs hook renewal failures without aborting cluster start' {
         Mock Update-KserveWebhookCertificate { throw 'rotation failed' }
         $ast = [System.Management.Automation.Language.Parser]::ParseFile("$PSScriptRoot\hooks\Setup-Kserve.AfterStart.ps1", [ref]$null, [ref]$null)
-        { & ([scriptblock]::Create($ast.EndBlock.Statements[-1].Extent.Text)) } | Should -Throw '*rotation failed*'
+        { & ([scriptblock]::Create($ast.EndBlock.Statements[-1].Extent.Text)) } | Should -Not -Throw
+        Should -Invoke Write-Log -Times 1 -ParameterFilter { $Console -and $Message -like '*certificate maintenance failed*' }
+        Should -Invoke Write-Log -Times 1 -ParameterFilter { $Message -like '*rotation failed*' }
     }
 
     It 'uses only the existing AfterStart hook event' {

@@ -91,6 +91,10 @@ function Enable-AddonFromConfig {
 		}
 		$enableParameters['InfraNodeSelector'] = [string]$selectorProperty.Value
 	}
+	if ($Config.Name -eq 'ai-inference' -and $Config.Implementation -eq 'kserve') {
+		# KServe restores its saved model, proxy and CA bundle from the setup.json entry.
+		$enableParameters['Config'] = $Config
+	}
 	& $enableCmdPath @enableParameters
 
 	Write-Log "Addon '$addonName' re-enabled."

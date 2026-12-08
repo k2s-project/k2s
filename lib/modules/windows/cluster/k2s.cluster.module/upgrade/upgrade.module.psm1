@@ -1503,6 +1503,18 @@ function PrepareClusterUpgrade {
 		$enabledAddonsList.Value = Get-EnabledAddons
 		if ($enabledAddonsList.Value.Count -gt 0) {
 			Write-Log "Captured $($enabledAddonsList.Value.Count) enabled addon(s) for post-upgrade notification" -Console
+			# keep saved addon options (e.g. KServe model, proxy, CA bundle) because setup.json is recreated by the upgrade
+			if (Get-Command Get-AddonsConfig -ErrorAction SilentlyContinue) {
+				$savedAddonConfigs = @(Get-AddonsConfig)
+				foreach ($addon in $enabledAddonsList.Value) {
+					$implementation = $null
+					if ($null -ne $addon.Implementations -and $addon.Implementations.Count -gt 0) { $implementation = $addon.Implementations[0] }
+					$savedConfig = $savedAddonConfigs | Where-Object { $_.Name -eq $addon.Name -and $_.Implementation -eq $implementation } | Select-Object -First 1
+					if ($null -ne $savedConfig) {
+						$addon | Add-Member -MemberType NoteProperty -Name 'SavedConfig' -Value $savedConfig -Force
+					}
+				}
+			}
 		}
 
 		# keep current settings from cluster
@@ -1800,6 +1812,15 @@ function PerformClusterUpgrade {
 				# Handle implementations if present
 				if ($null -ne $addon.Implementations -and $addon.Implementations.Count -gt 0) {
 					$addonConfig | Add-Member -MemberType NoteProperty -Name 'Implementation' -Value $addon.Implementations[0]
+				}
+				# Forward saved addon options; the infra node selector is not replayed so placement behaviour is unchanged
+				$savedConfigProperty = $addon.PSObject.Properties['SavedConfig']
+				if ($null -ne $savedConfigProperty -and $null -ne $savedConfigProperty.Value) {
+					foreach ($property in $savedConfigProperty.Value.PSObject.Properties) {
+						if ($property.Name -notin @('Name', 'Implementation', 'InfraNodeSelector')) {
+							$addonConfig | Add-Member -MemberType NoteProperty -Name $property.Name -Value $property.Value -Force
+						}
+					}
 				}
 				
 				$addonDisplay = $addon.Name

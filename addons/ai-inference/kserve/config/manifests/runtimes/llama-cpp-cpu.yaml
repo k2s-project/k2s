@@ -1,6 +1,5 @@
 # SPDX-FileCopyrightText: (c) 2026 The K2s Authors
-# SPDX-FileCopyrightText: (c) 2026 Siemens Healthineers AG
-# SPDX-License-Identifier: Apache-2.0 AND MIT
+# SPDX-License-Identifier: Apache-2.0
 apiVersion: serving.kserve.io/v1alpha1
 kind: ClusterServingRuntime
 metadata:

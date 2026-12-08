@@ -225,8 +225,6 @@ Upstream resources come from the v0.21.0 standalone Kustomize overlay:
 The source archive SHA256 used for initial rendering was
 `a5b1b4974893559a1960adfb08e2a0524bd7f7e4dd34f66bd150ea5b38f66004`.
 The upstream Apache-2.0 license is retained in `kserve.license`.
-Runtime/example adaptations retain the K2sSupport MIT attribution and notice
-in `support-examples.license`.
 
 From a local upstream checkout with PyYAML installed, regenerate with:
 

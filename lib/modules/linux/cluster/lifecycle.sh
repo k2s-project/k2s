@@ -79,6 +79,8 @@ k2s_require_host() {
   for tool in ssh ssh-keygen; do
     command -v "$tool" >/dev/null 2>&1 || { k2s_log_prereq_failure "Required command $tool is not available. Install the package openssh-client."; return 4; }
   done
+  # The kube-apiserver client certificate for the ClusterIP webhook is issued with openssl (clusterip-webhook-auth.sh).
+  command -v openssl >/dev/null 2>&1 || { k2s_log_prereq_failure 'Required command openssl is not available. Install the package openssl.'; return 4; }
   [[ $(wc -l < /proc/swaps) -le 1 ]] || { k2s_log_prereq_failure 'Swap must be disabled on the host.'; return 3; }
 }
 
@@ -136,6 +138,97 @@ k2s_enable_host_ssh() {
   systemctl enable --now ssh || { k2s_log WARN 'Could not enable the native Debian host SSH service.'; return 0; }
 }
 
+k2s_clusterip_webhook_auth_script() {
+  printf '%s\n' "$K2S_INSTALL_DIR/lib/modules/windows/node/k2s.node.module/linuxnode/distros/scripts/clusterip-webhook-auth.sh"
+}
+
+k2s_clusterip_webhook_auth_exit_reason() {
+  case "$1" in
+    1) printf '%s' 'failed' ;;
+    2) printf '%s' 'usage error' ;;
+    3) printf '%s' 'conflict with existing configuration; nothing was changed' ;;
+    4) printf '%s' 'missing prerequisite' ;;
+    5) printf '%s' 'failed; the previous configuration was restored and verified' ;;
+    6) printf '%s' 'failed; restoring the previous configuration could NOT be confirmed' ;;
+    *) printf '%s' 'failed with an unexpected exit code' ;;
+  esac
+}
+
+# Runs one command of clusterip-webhook-auth.sh (mutual TLS between kube-apiserver and the ClusterIP webhook).
+# Succeeds only with exit code 0 and the success marker on the last output line.
+k2s_clusterip_webhook_auth() {
+  local command="$1" script output exit_code=0 last_line
+  shift
+  script=$(k2s_clusterip_webhook_auth_script)
+  [[ -f "$script" && ! -L "$script" ]] || { k2s_log ERROR "[ClusterIP-Webhook] Provisioning script is missing: $script"; return 1; }
+  output=$(bash "$script" "$command" "$@" 2>&1) || exit_code=$?
+  K2S_WEBHOOK_AUTH_OUTPUT="$output"
+  [[ -z "$output" ]] || printf '%s\n' "$output" | k2s_log_output
+  last_line=$(printf '%s\n' "$output" | awk 'NF { line = $0 } END { print line }')
+  if (( exit_code == 0 )) && [[ "$last_line" == "K2S-WEBHOOK-AUTH-OK:$command" ]]; then
+    k2s_log INFO "[ClusterIP-Webhook] clusterip-webhook-auth.sh $command succeeded."
+    return 0
+  fi
+  if (( exit_code == 0 )); then
+    k2s_log ERROR "[ClusterIP-Webhook] clusterip-webhook-auth.sh $command ended without its success marker; treating it as failed."
+    return 1
+  fi
+  k2s_log ERROR "[ClusterIP-Webhook] clusterip-webhook-auth.sh $command: $(k2s_clusterip_webhook_auth_exit_reason "$exit_code") (exit code $exit_code). See $K2S_LOG_FILE."
+  return "$exit_code"
+}
+
+# verify may be inconclusive because of concurrent admissions; it is repeated once in that case only.
+k2s_clusterip_webhook_verify() {
+  local exit_code=0
+  k2s_clusterip_webhook_auth verify || exit_code=$?
+  (( exit_code != 0 )) || return 0
+  if printf '%s\n' "$K2S_WEBHOOK_AUTH_OUTPUT" | grep -qx 'K2S-WEBHOOK-AUTH-VERIFY:inconclusive'; then
+    k2s_log WARN '[ClusterIP-Webhook] The webhook verification was inconclusive; repeating it once.'
+    exit_code=0
+    k2s_clusterip_webhook_auth verify || exit_code=$?
+  fi
+  return "$exit_code"
+}
+
+k2s_clusterip_webhook_diagnostics() {
+  k2s_kubectl -n k2s-webhook get pods -o wide 2>&1 | k2s_log_output || true
+  k2s_kubectl -n k2s-webhook get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 | k2s_log_output || true
+}
+
+# Deploys the ClusterIP allocation webhook with mutual TLS: the webhook requires the kube-apiserver client
+# certificate (--client-ca-file from ConfigMap clusterip-webhook-client-ca), so the credentials, the kube-apiserver
+# admission configuration and the published client CA must exist before the Deployment is applied.
+k2s_deploy_clusterip_webhook() {
+  local manifest_dir="$K2S_INSTALL_DIR/lib/manifests/clusterip-webhook" manifest command
+  k2s_log INFO '[ClusterIP-Webhook] Deploying ClusterIP allocation webhook.'
+  for manifest in namespace.yaml rbac.yaml; do
+    k2s_kubectl apply -f "$manifest_dir/$manifest" || return 1
+  done
+  k2s_log INFO '[ClusterIP-Webhook] Provisioning kube-apiserver client credentials for the webhook (mutual TLS).'
+  for command in provision ensure-apiserver publish; do
+    k2s_clusterip_webhook_auth "$command" || return $?
+  done
+  if [[ -n $(k2s_kubectl get mutatingwebhookconfiguration k2s-webhook --ignore-not-found -o name) ]]; then
+    k2s_log INFO '[ClusterIP-Webhook] MutatingWebhookConfiguration k2s-webhook exists; keeping its caBundle.'
+  else
+    k2s_kubectl apply -f "$manifest_dir/webhook-config.yaml" || return 1
+  fi
+  local rendered_deployment linux_service windows_service
+  linux_service=$(k2s_cfg '.smallsetup.servicesCIDRLinux') || return 1
+  windows_service=$(k2s_cfg '.smallsetup.servicesCIDRWindows') || return 1
+  rendered_deployment=$(mktemp)
+  sed "s|--linux-subnet=172.21.0.0/24|--linux-subnet=$linux_service|;s|--windows-subnet=172.21.1.0/24|--windows-subnet=$windows_service|" "$manifest_dir/deployment.yaml" > "$rendered_deployment" || { rm -f "$rendered_deployment"; return 1; }
+  k2s_kubectl apply -f "$rendered_deployment" || { rm -f "$rendered_deployment"; return 1; }
+  rm -f "$rendered_deployment"
+  if ! k2s_kubectl -n k2s-webhook rollout status deployment/clusterip-webhook --timeout=120s; then
+    k2s_log ERROR '[ClusterIP-Webhook] ClusterIP webhook rollout did not complete. Capturing pod and event diagnostics.'
+    k2s_clusterip_webhook_diagnostics
+    return 1
+  fi
+  k2s_log INFO '[ClusterIP-Webhook] Verifying webhook mutual TLS.'
+  k2s_clusterip_webhook_verify
+}
+
 k2s_install_cluster() {
   [[ ! -e /etc/kubernetes/admin.conf ]] || return 5
   k2s_log INFO 'Validating native Debian 13 host prerequisites.'
@@ -175,24 +268,7 @@ k2s_install_cluster() {
     k2s_kubectl -n kube-flannel get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 | k2s_log_output || true
     return 1
   fi
-  k2s_log INFO 'Deploying ClusterIP allocation webhook.'
-  for manifest in namespace.yaml rbac.yaml webhook-config.yaml; do
-    k2s_kubectl apply -f "$K2S_INSTALL_DIR/lib/manifests/clusterip-webhook/$manifest" || return 1
-  done
-  local deployment rendered_deployment linux_service windows_service
-  deployment="$K2S_INSTALL_DIR/lib/manifests/clusterip-webhook/deployment.yaml"
-  linux_service=$(k2s_cfg '.smallsetup.servicesCIDRLinux') || return 1
-  windows_service=$(k2s_cfg '.smallsetup.servicesCIDRWindows') || return 1
-  rendered_deployment=$(mktemp)
-  sed "s|--linux-subnet=172.21.0.0/24|--linux-subnet=$linux_service|;s|--windows-subnet=172.21.1.0/24|--windows-subnet=$windows_service|" "$deployment" > "$rendered_deployment" || return 1
-  k2s_kubectl apply -f "$rendered_deployment" || { rm -f "$rendered_deployment"; return 1; }
-  rm -f "$rendered_deployment"
-  if ! k2s_kubectl -n k2s-webhook rollout status deployment/clusterip-webhook --timeout=120s; then
-    k2s_log ERROR 'ClusterIP webhook rollout did not complete. Capturing pod and event diagnostics.'
-    k2s_kubectl -n k2s-webhook get pods -o wide 2>&1 | k2s_log_output || true
-    k2s_kubectl -n k2s-webhook get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 | k2s_log_output || true
-    return 1
-  fi
+  k2s_deploy_clusterip_webhook || return $?
   k2s_log INFO 'Installing bundled Linux control-plane tools.'
   k2s_install_control_plane_tools || return $?
   k2s_kubectl taint nodes --all node-role.kubernetes.io/control-plane- || true

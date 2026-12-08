@@ -21,8 +21,8 @@ import yaml
 
 VERSION = "v0.21.0"
 HEADER = (
-    "# SPDX-FileCopyrightText: The KServe Authors\n"
-    "# SPDX-License-Identifier: Apache-2.0\n"
+    "# SPDX-" "FileCopyrightText: The KServe Authors\n"
+    "# SPDX-" "License-Identifier: Apache-2.0\n"
     f"# Generated from kserve/kserve {VERSION}; see tools/render_upstream.py.\n"
     "# Do not edit: use the controller Kustomization for local changes.\n"
 )

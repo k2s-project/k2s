@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText:  © 2026 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 
 package systempackage
 
@@ -15,6 +15,7 @@ import (
 	nodepackage "github.com/k2s-project/k2s/cmd/k2s/cmd/system/package/node"
 	cconfig "github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/core/config"
+	"github.com/k2s-project/k2s/internal/provider"
 	"github.com/k2s-project/k2s/internal/providers/powershell"
 
 	"github.com/k2s-project/k2s/cmd/k2s/utils"
@@ -50,6 +51,9 @@ var (
 	# Creates a node package with GPU support (includes NVIDIA Container Toolkit packages)
 	k2s system package --node-package --os debian12 --include-gpu --target-dir "C:\output" --name "debian12-node-gpu.zip" --proxy http://172.19.1.1:8181
 
+	# Creates an arm64 node package - must run on a Linux arm64 host (no cross-build/VM path exists)
+	sudo k2s system package --node-package --os debian13 --arch arm64 --target-dir /tmp/out --name debian13-node-arm64.zip
+
 	# Creates a node-only delta package (between two node package zips)
 	k2s system package --node-package --delta-package --package-version-from "C:\tmp\debian13-node-v1.7.0.zip" --package-version-to "C:\tmp\debian13-node-v1.8.0.zip" --target-dir "C:\output" --name "debian13-node-delta-v1.7.0-to-v1.8.0.zip"
 
@@ -75,13 +79,16 @@ const (
 	ControlPlaneDiskSizeFlagUsage = "Disk size allocated to the master VM (minimum 10GB, format: <number>[<unit>], where unit = KB, MB or GB)"
 
 	ProxyFlagName  = "proxy"
-	ProxyFlagUsage = "HTTP proxy if available to be used; required for --node-package, use the local cluster proxy http://172.19.1.1:8181"
+	ProxyFlagUsage = "HTTP proxy if available to be used; for --node-package it defaults to the local cluster proxy http://172.19.1.1:8181"
 
 	TargetDirectoryFlagName  = "target-dir"
 	TargetDirectoryFlagUsage = "Target directory"
 
 	ZipPackageFileNameFlagName  = "name"
 	ZipPackageFileNameFlagUsage = "The name of the zip package (it must have the extension .zip)"
+
+	zipExtension              = ".zip"
+	invalidPackageNameErrCode = "invalid-package-name"
 
 	ForOfflineInstallationFlagName  = "for-offline-installation"
 	ForOfflineInstallationFlagUsage = "Creates a zip package that can be used for offline installation"
@@ -135,6 +142,11 @@ func init() {
 	// NOTE: We do not mark the version flags as required here because they are only
 	// required when --delta-package is set. Validation is handled in PreRunE below.
 	PackageCmd.PreRunE = func(cmd *cobra.Command, args []string) error {
+		zipName, _ := cmd.Flags().GetString(ZipPackageFileNameFlagName)
+		if err := validateZipPackageFileName(zipName); err != nil {
+			return err
+		}
+
 		// Node package is a fully separate mode — skip all other validations.
 		if nodepackage.IsSet(cmd.Flags()) {
 			supportedOS, err := config.ReadSupportedWorkerOS(utils.InstallDir())
@@ -189,6 +201,20 @@ func init() {
 
 func systemPackage(cmd *cobra.Command, args []string) error {
 	cmdSession := common.StartCmdSession(cmd.CommandPath())
+
+	if nodepackage.IsSet(cmd.Flags()) {
+		packageConfig, err := buildNodePackageConfig(cmd.Flags())
+		if err != nil {
+			return err
+		}
+		context := cmd.Context().Value(common.ContextKeyCmdContext).(*common.CmdContext)
+		if err := context.Providers().System.Package(packageConfig); err != nil {
+			return err
+		}
+		cmdSession.Finish()
+		return nil
+	}
+
 	systemPackageCommand, params, err := buildSystemPackageCmd(cmd.Flags())
 	if err != nil {
 		return err
@@ -226,6 +252,55 @@ func systemPackage(cmd *cobra.Command, args []string) error {
 	cmdSession.Finish()
 
 	return nil
+}
+
+// validateZipPackageFileName rejects package names without a .zip extension. Package consumers
+// (e.g. node upgrade) rely on the extension, so the name is validated instead of silently normalized.
+// An empty name is left to the mode-specific "required flag" checks.
+func validateZipPackageFileName(name string) error {
+	if name == "" || strings.EqualFold(filepath.Ext(name), zipExtension) {
+		return nil
+	}
+	return &common.CmdFailure{
+		Severity: common.SeverityWarning,
+		Code:     invalidPackageNameErrCode,
+		Message: fmt.Sprintf("--%s must end with '%s' (got '%s'); hint: use e.g. '%s%s'",
+			ZipPackageFileNameFlagName, zipExtension, name, name, zipExtension),
+	}
+}
+
+func buildNodePackageConfig(flags *pflag.FlagSet) (provider.SystemPackageConfig, error) {
+	targetDir := flags.Lookup(TargetDirectoryFlagName).Value.String()
+	if targetDir == "" {
+		return provider.SystemPackageConfig{}, fmt.Errorf("required flag(s) \"%s\" not set", TargetDirectoryFlagName)
+	}
+	zipName := flags.Lookup(ZipPackageFileNameFlagName).Value.String()
+	if zipName == "" {
+		return provider.SystemPackageConfig{}, fmt.Errorf("required flag(s) \"%s\" not set", ZipPackageFileNameFlagName)
+	}
+
+	delta, _ := flags.GetBool(DeltaPackageFlagName)
+	from, _ := flags.GetString(PackageVersionFromFlagName)
+	to, _ := flags.GetString(PackageVersionToFlagName)
+	showOutput, _ := flags.GetBool(common.OutputFlagName)
+	includeGPU, _ := flags.GetBool(nodepackage.IncludeGpuFlagName)
+	osName, _ := flags.GetString(nodepackage.OSFlagName)
+	architecture, _ := flags.GetString(nodepackage.ArchFlagName)
+	proxy, _ := flags.GetString(ProxyFlagName)
+
+	return provider.SystemPackageConfig{
+		OutputDir:         targetDir,
+		PackageName:       zipName,
+		ForDeltaPackage:   delta,
+		BasePackagePath:   from,
+		TargetPackagePath: to,
+		NodePackage:       true,
+		OS:                osName,
+		Architecture:      architecture,
+		Proxy:             proxy,
+		IncludeGPU:        includeGPU,
+		ShowOutput:        showOutput,
+	}, nil
 }
 
 func buildSystemPackageCmd(flags *pflag.FlagSet) (string, []string, error) {

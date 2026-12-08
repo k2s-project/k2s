@@ -1,5 +1,4 @@
 // SPDX-FileCopyrightText: © 2026 The K2s Authors
-//
 // SPDX-License-Identifier: Apache-2.0
 
 package lifecycle
@@ -17,6 +16,19 @@ func TestScriptPath(t *testing.T) {
 		t.Fatalf("ScriptPath() returned error: %v", err)
 	}
 	want := filepath.Join("/opt/k2s", "lib", "scripts", "linux", "debian", "linuxonly", "Install.sh")
+	if path != want {
+		t.Errorf("ScriptPath() = %q, want %q", path, want)
+	}
+}
+
+func TestScriptPathResolvesCompact(t *testing.T) {
+	t.Parallel()
+
+	path, err := ScriptPath("/opt/k2s", LinuxOnly, "Compact")
+	if err != nil {
+		t.Fatalf("ScriptPath() returned error: %v", err)
+	}
+	want := filepath.Join("/opt/k2s", "lib", "scripts", "linux", "debian", "linuxonly", "Compact.sh")
 	if path != want {
 		t.Errorf("ScriptPath() = %q, want %q", path, want)
 	}

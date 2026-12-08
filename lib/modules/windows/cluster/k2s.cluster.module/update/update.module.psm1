@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: © 2025 The K2s Authors
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
 #
 # SPDX-License-Identifier: Apache-2.0
 
@@ -278,6 +278,73 @@ function Restore-CoreDnsEtcdConfiguration {
 	}
 }
 
+# Whether a result of Invoke-CmdOnControlPlaneViaSSHKey reports success. With -IgnoreErrors the helper never throws.
+function Test-UpdateRemoteSuccess {
+	param([AllowNull()]$Result)
+	return ($null -ne $Result) -and ($Result.Success -is [bool]) -and $Result.Success
+}
+
+<#
+.SYNOPSIS
+	Makes the webhook client authentication helpers of the target installation available.
+.DESCRIPTION
+	Invoke-ClusterIPWebhookAuthCommand, Assert-ClusterIPWebhookAuthResult, Assert-ClusterIPWebhookVerifyResult
+	and Test-ClusterIPWebhookAuthRunActive are exported by the common-setup module of the node module.
+	Start-ClusterUpdate.ps1 does not import the node module, so the module of the target installation is
+	imported if the helpers are missing.
+.OUTPUTS
+	[bool] $true if all helpers are available.
+#>
+function Import-ClusterIPWebhookAuthHelper {
+	param(
+		[Parameter(Mandatory = $true)]
+		[string]$TargetInstallPath
+	)
+	$helpers = @('Invoke-ClusterIPWebhookAuthCommand', 'Assert-ClusterIPWebhookAuthResult', 'Assert-ClusterIPWebhookVerifyResult', 'Test-ClusterIPWebhookAuthRunActive')
+	$missing = @($helpers | Where-Object { -not (Get-Command -Name $_ -ErrorAction SilentlyContinue) })
+	if ($missing.Count -gt 0) {
+		$commonSetupModule = Join-Path $TargetInstallPath 'lib\modules\windows\node\k2s.node.module\linuxnode\distros\common-setup.module.psm1'
+		if (-not (Test-Path -LiteralPath $commonSetupModule)) {
+			Write-Log "[Webhook][Error] '$commonSetupModule' not found" -Console
+			return $false
+		}
+		try {
+			Import-Module $commonSetupModule -Force -ErrorAction Stop
+		} catch {
+			Write-Log ("[Webhook][Error] Cannot import '{0}': {1}" -f $commonSetupModule, $_.Exception.Message) -Console
+			return $false
+		}
+		$missing = @($helpers | Where-Object { -not (Get-Command -Name $_ -ErrorAction SilentlyContinue) })
+	}
+	if ($missing.Count -gt 0) {
+		Write-Log ("[Webhook][Error] Missing webhook client authentication helpers: {0}" -f ($missing -join ', ')) -Console
+		return $false
+	}
+	return $true
+}
+
+# Result of Restore-ClusterIPWebhook. A failed clusterip-webhook-auth.sh command passes its result as -AuthResult
+# ($null if the command returned none), so that the caller knows whether the remote run may still be active.
+function New-ClusterIPWebhookRestoreResult {
+	param(
+		[Parameter(Mandatory = $true)]
+		[bool]$Succeeded,
+		[switch]$AuthFailed,
+		[AllowNull()]$AuthResult
+	)
+	$remoteRunMayBeActive = $false
+	$remoteProcessState = $null
+	if ($AuthFailed) {
+		$remoteRunMayBeActive = [bool](Test-ClusterIPWebhookAuthRunActive -Result $AuthResult)
+		$remoteProcessState = if ($null -eq $AuthResult) { 'Undetermined' } else { "$($AuthResult.RemoteProcessState)" }
+	}
+	return [pscustomobject]@{
+		Succeeded            = $Succeeded
+		RemoteRunMayBeActive = $remoteRunMayBeActive
+		RemoteProcessState   = $remoteProcessState
+	}
+}
+
 <#
 .SYNOPSIS
 	Restores the ClusterIP mutating webhook after kubeadm upgrade.
@@ -292,21 +359,32 @@ function Restore-CoreDnsEtcdConfiguration {
 	service CIDR instead of the /24 subnets enforced by the webhook.
 
 	The webhook Deployment uses an init container that generates a fresh TLS
-	certificate on each Pod start. This function:
+	certificate on each Pod start. The webhook requires a client certificate
+	from kube-apiserver (mTLS). This function:
 	1. Copies webhook manifests from the target installation to the control plane
-	2. Re-applies namespace, RBAC and webhook configuration
-	3. Applies the Deployment (with init-cert init container)
-	4. Triggers a rollout restart to generate a fresh certificate
-	5. Validates the webhook caBundle is set
+	2. Re-applies namespace and RBAC
+	3. Provisions the kube-apiserver client credentials, configures kube-apiserver
+	   and publishes the client CA ConfigMap (clusterip-webhook-auth.sh provision,
+	   ensure-apiserver, publish); an existing CA and client certificate are kept
+	4. Creates the webhook configuration if it does not exist
+	5. Applies the Deployment (with init-cert init container)
+	6. Triggers a rollout restart to generate a fresh certificate
+	7. Validates the webhook caBundle is set
+	8. Verifies the webhook client authentication (clusterip-webhook-auth.sh verify)
+	The Deployment is never applied if step 2 or 3 fails.
 .PARAMETER TargetInstallPath
 	Path to the target K2s installation (e.g. C:\k).
 .PARAMETER ShowLogs
 	Show detailed logs to console.
 .OUTPUTS
-	[bool] Success indicator.
+	[pscustomobject] Succeeded: whether the webhook was restored. RemoteRunMayBeActive: a failed
+	clusterip-webhook-auth.sh run may still be active on the control-plane node (see
+	Test-ClusterIPWebhookAuthRunActive); the update must then not be rolled back. RemoteProcessState: the remote
+	process state of that failed run (Undetermined if the command returned no result).
 .NOTES
 	Requires Invoke-CmdOnControlPlaneViaSSHKey and Copy-ToControlPlaneViaSSHKey
-	to be available (vm module).
+	to be available (vm module) and the webhook client authentication helpers of
+	the target installation (common-setup module).
 #>
 function Restore-ClusterIPWebhook {
 	[CmdletBinding()]
@@ -334,14 +412,22 @@ function Restore-ClusterIPWebhook {
 		}
 		if (-not (Get-Command -Name Invoke-CmdOnControlPlaneViaSSHKey -ErrorAction SilentlyContinue)) {
 			Write-Log '[Webhook][Error] SSH helper not available - vm module not found' -Console:$consoleSwitch
-			return $false
+			return (New-ClusterIPWebhookRestoreResult -Succeeded $false)
 		}
 
 		# Locate webhook manifests in the target installation
 		$manifestDir = Join-Path $TargetInstallPath 'lib\manifests\clusterip-webhook'
 		if (-not (Test-Path -LiteralPath $manifestDir)) {
 			Write-Log "[Webhook][Warn] Webhook manifests not found at $manifestDir - skipping" -Console:$consoleSwitch
-			return $true
+			return (New-ClusterIPWebhookRestoreResult -Succeeded $true)
+		}
+
+		# The webhook Deployment requires a client certificate from kube-apiserver and the client CA ConfigMap.
+		# Both are provisioned with clusterip-webhook-auth.sh of the target installation before the Deployment
+		# is applied; the helpers come from its common-setup module.
+		if (-not (Import-ClusterIPWebhookAuthHelper -TargetInstallPath $TargetInstallPath)) {
+			Write-Log '[Webhook][Error] ClusterIP webhook client authentication helpers not available in the target installation; the webhook Deployment is not applied' -Console:$consoleSwitch
+			return (New-ClusterIPWebhookRestoreResult -Succeeded $false)
 		}
 
 		$remoteDir = '/tmp/clusterip-webhook-update'
@@ -370,6 +456,26 @@ function Restore-ClusterIPWebhook {
 		Write-Log ('[Webhook] namespace apply: success={0} output={1}' -f $nsResult.Success, ($nsResult.Output | Out-String).Trim()) -Console:$consoleSwitch
 		$rbacResult = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute "kubectl apply -f $remoteDir/rbac.yaml" -Timeout 30 -Retries 3 -IgnoreErrors:$true
 		Write-Log ('[Webhook] rbac apply: success={0} output={1}' -f $rbacResult.Success, ($rbacResult.Output | Out-String).Trim()) -Console:$consoleSwitch
+		if (-not (Test-UpdateRemoteSuccess -Result $nsResult) -or -not (Test-UpdateRemoteSuccess -Result $rbacResult)) {
+			Write-Log '[Webhook][Error] Applying the webhook namespace or RBAC failed; the webhook Deployment is not applied' -Console:$consoleSwitch
+			return (New-ClusterIPWebhookRestoreResult -Succeeded $false)
+		}
+
+		# Step 1b: Provision the kube-apiserver client credentials, configure kube-apiserver and publish the client CA.
+		# All three are idempotent: an existing installation keeps its CA and client certificate. Every failure stops
+		# here, before the Deployment that requires the client CA ConfigMap is applied.
+		foreach ($authCommand in @('provision', 'ensure-apiserver', 'publish')) {
+			Write-Log "[Webhook] Running clusterip-webhook-auth.sh $authCommand" -Console:$consoleSwitch
+			$authResult = $null
+			try {
+				$authResult = Invoke-ClusterIPWebhookAuthCommand -Command $authCommand -InstallationPath $TargetInstallPath -Operation 'Update'
+				Assert-ClusterIPWebhookAuthResult -Result $authResult -Command $authCommand -Operation 'Update'
+			} catch {
+				Write-Log ("[Webhook][Error] {0}" -f $_.Exception.Message) -Console
+				Write-Log '[Webhook][Error] The webhook Deployment is not applied: it requires the kube-apiserver client credentials and the client CA ConfigMap' -Console
+				return (New-ClusterIPWebhookRestoreResult -Succeeded $false -AuthFailed -AuthResult $authResult)
+			}
+		}
 
 		# Step 2: Apply webhook configuration only if it doesn't exist yet.
 		# Re-applying would reset caBundle to "" causing a TLS race condition until the init
@@ -409,7 +515,7 @@ function Restore-ClusterIPWebhook {
 		$rolloutResult = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute 'kubectl rollout status deployment/clusterip-webhook -n k2s-webhook --timeout=120s' -Timeout 150 -Retries 2 -IgnoreErrors:$true
 		if (-not $rolloutResult.Success) {
 			Write-Log '[Webhook][Error] Webhook deployment did not become ready after restart' -Console:$consoleSwitch
-			return $false
+			return (New-ClusterIPWebhookRestoreResult -Succeeded $false)
 		}
 
 		# Step 6: Validate webhook is operational
@@ -418,18 +524,29 @@ function Restore-ClusterIPWebhook {
 		$caBundle = ($caBundleCheck.Output | Out-String).Trim()
 		if ([string]::IsNullOrWhiteSpace($caBundle)) {
 			Write-Log '[Webhook][Error] MutatingWebhookConfiguration has empty caBundle - webhook will not intercept service creation' -Console:$consoleSwitch
-			return $false
+			return (New-ClusterIPWebhookRestoreResult -Succeeded $false)
 		}
 		Write-Log '[Webhook] Webhook caBundle validated successfully' -Console:$consoleSwitch
+
+		# Step 7: Verify that kube-apiserver authenticates to the webhook and unauthenticated calls are rejected.
+		Write-Log '[Webhook] Verifying the webhook client authentication' -Console:$consoleSwitch
+		$verification = $null
+		try {
+			$verification = Invoke-ClusterIPWebhookAuthCommand -Command 'verify' -InstallationPath $TargetInstallPath -Operation 'Update'
+			Assert-ClusterIPWebhookVerifyResult -Result $verification -Operation 'Update'
+		} catch {
+			Write-Log ("[Webhook][Error] {0}" -f $_.Exception.Message) -Console
+			return (New-ClusterIPWebhookRestoreResult -Succeeded $false -AuthFailed -AuthResult $verification)
+		}
 
 		# Cleanup
 		(Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute "rm -rf $remoteDir" -Timeout 30 -IgnoreErrors:$true).Output | Out-Null
 
 		Write-Log '[Webhook] ClusterIP webhook restored successfully' -Console:$consoleSwitch
-		return $true
+		return (New-ClusterIPWebhookRestoreResult -Succeeded $true)
 	} catch {
 		Write-Log ("[Webhook][Error] Webhook restoration failed: {0}" -f $_.Exception.Message) -Console:$consoleSwitch
-		return $false
+		return (New-ClusterIPWebhookRestoreResult -Succeeded $false)
 	}
 }
 
@@ -884,6 +1001,114 @@ function Remove-DeltaPackageArtifact {
 
 # endregion
 
+<#
+.SYNOPSIS
+	Recovers the previous installation after a failed delta update (catch block of PerformClusterUpdate).
+.DESCRIPTION
+	A relocating update whose re-home is done stops the cluster of the new folder, re-homes back to the previous
+	folder and starts it again. A failure after the services were stopped but before the re-home was confirmed
+	reverts a partial re-home and restarts the previous installation.
+	Nothing is stopped, re-homed or restarted while -WebhookRestoreResult reports that a clusterip-webhook-auth.sh
+	run may still be active on the control-plane node: stopping the control plane could interrupt the run while it
+	changes kube-apiserver or its client credentials, and its own recovery could not complete.
+#>
+function Invoke-DeltaUpdateRecovery {
+	param(
+		[string]$OldInstallPath,
+		[string]$NewInstallPath,
+		[bool]$Relocate,
+		[bool]$RelocationDone,
+		[bool]$RelocateServicesStopped,
+		[bool]$WasRunning,
+		[bool]$ClusterStartedFromNew,
+		[AllowNull()]$WebhookRestoreResult,
+		[switch]$ShowLogs
+	)
+
+	if ($null -ne $WebhookRestoreResult -and -not $WebhookRestoreResult.Succeeded -and $WebhookRestoreResult.RemoteRunMayBeActive) {
+		Write-Log ("[Update][Recovery][Warn] A clusterip-webhook-auth.sh run on the control-plane node may still be running (remote process state: {0}); it may be changing kube-apiserver or its client credentials." -f $WebhookRestoreResult.RemoteProcessState) -Console
+		Write-Log '[Update][Recovery][Warn] No rollback is performed so that the run is not interrupted: the cluster is not stopped, the installation home is not reverted and the previous installation is not restarted.' -Console
+		if ($relocate -and $relocationDone) {
+			Write-Log ("[Update][Recovery][Warn] The installation stays in '{0}' (previous installation: '{1}'); the update is incomplete." -f $newInstallPath, $oldInstallPath) -Console
+		}
+		Write-Log '[Update][Recovery][Warn] Manual recovery may be required: wait until the run has finished (run directories in /var/lib/k2s/webhook-auth/runs on the control-plane node), inspect its result, then check kube-apiserver and the ClusterIP webhook before retrying the update or reverting it.' -Console
+		return
+	}
+	if ($relocate -and $relocationDone) {
+		Write-Log '[Update][Rollback] Reverting installation home to the previous folder...' -Console
+		try {
+			# The cluster may still be running from the new folder (phase 7 restarted it there).
+			# Only stop it when phase 7 actually confirmed a start from the new folder; if the start
+			# itself failed there is nothing to stop and issuing 'k2s stop' just adds latency.
+			if ($wasRunning -and $clusterStartedFromNew) {
+				$newK2sExe = Join-Path $newInstallPath 'k2s.exe'
+				if (Test-Path -LiteralPath $newK2sExe) {
+					& $newK2sExe stop 2>&1 | Out-Null
+					if ($LASTEXITCODE -ne 0) {
+						# A failed/partial stop is non-fatal here: Set-K2sInstallationHome re-points the
+						# nssm registry parameters, which does not require the services to be stopped. The
+						# old folder is restored regardless; any service still running from the new folder
+						# is corrected on the next start/stop cycle.
+						Write-Log ("[Update][Rollback][Warn] k2s stop (new folder) returned exit code {0}" -f $LASTEXITCODE) -Console
+					}
+				}
+			}
+			$rollbackOk = Set-K2sInstallationHome -FromPath $newInstallPath -ToPath $oldInstallPath -ShowLogs:$ShowLogs
+			if (-not $rollbackOk) {
+				Write-Log '[Update][Rollback][Error] Set-K2sInstallationHome returned false; installation state may be inconsistent (services/setup.json may still point at the new folder). Manual recovery may be required.' -Console
+			}
+			if ($wasRunning) {
+				$oldK2sExe = Join-Path $oldInstallPath 'k2s.exe'
+				if (Test-Path -LiteralPath $oldK2sExe) {
+					& $oldK2sExe start 2>&1 | Out-Null
+					if ($LASTEXITCODE -ne 0) {
+						Write-Log ("[Update][Rollback][Warn] k2s start (previous folder) returned exit code {0}; manual recovery may be required." -f $LASTEXITCODE) -Console
+					}
+				}
+			}
+			Write-Log '[Update][Rollback] Windows-side installation reverted to the previous folder.' -Console
+			Write-Log '[Update][Rollback][Warn] Cluster/Linux-side changes (kubeadm upgrade, Debian packages) are NOT reverted, consistent with full upgrade behavior.' -Console
+		} catch {
+			Write-Log ("[Update][Rollback][Error] Rollback failed: {0}. Manual recovery may be required." -f $_.Exception.Message) -Console
+		}
+	}
+	elseif ($relocate -and $relocateServicesStopped) {
+		# The failure happened after the relocation branch stopped the previous installation's
+		# services but before the re-home was confirmed complete ($relocationDone = $false). The
+		# forward re-home may have been PARTIALLY applied (e.g. nssm services already re-pointed to
+		# the new folder before a later step threw). Revert by re-homing back to the previous folder.
+		#
+		# This revert targets $ToPath = $oldInstallPath, which is the REAL previous installation and
+		# therefore always contains the services + containerd + path modules. So Set-K2sInstallationHome
+		# runs all of steps 1-6 to completion here (it does not early-return on a missing-module guard,
+		# unlike the forward direction into a possibly-incomplete delta folder). Re-pointing is also
+		# idempotent: services whose nssm value does not contain the source path are skipped, so this is
+		# a harmless no-op when seeding failed before any re-home was applied. A $false return here
+		# therefore signals a GENUINE problem (e.g. nssm/setup.json write failed) worth manual attention.
+		Write-Log '[Update][Recovery] Reverting any partially-applied re-home to the previous folder...' -Console
+		try {
+			$revertOk = Set-K2sInstallationHome -FromPath $newInstallPath -ToPath $oldInstallPath -ShowLogs:$ShowLogs
+			if (-not $revertOk) {
+				Write-Log '[Update][Recovery][Error] Set-K2sInstallationHome returned false; installation state may be inconsistent (services/setup.json may still point at the new folder). Manual recovery may be required.' -Console
+			}
+			if ($wasRunning) {
+				$oldK2sExe = Join-Path $oldInstallPath 'k2s.exe'
+				if (Test-Path -LiteralPath $oldK2sExe) {
+					& $oldK2sExe start 2>&1 | Out-Null
+					if ($LASTEXITCODE -ne 0) {
+						Write-Log ("[Update][Recovery][Warn] k2s start (previous folder) returned exit code {0}; manual recovery may be required." -f $LASTEXITCODE) -Console
+					}
+				}
+				Write-Log '[Update][Recovery] Previous installation restarted.' -Console
+			} else {
+				Write-Log '[Update][Recovery] Cluster was not running before the update; leaving services stopped.' -Console
+			}
+		} catch {
+			Write-Log ("[Update][Recovery][Error] Failed to recover the previous installation: {0}. Manual recovery may be required." -f $_.Exception.Message) -Console
+		}
+	}
+}
+
 function PerformClusterUpdate {
 	<#
 	.SYNOPSIS
@@ -912,9 +1137,9 @@ function PerformClusterUpdate {
 		  11. Run optional hooks (pre/post) [placeholder]
 		  12. Basic health checks (API server reachable, node Ready) if cluster is running
 		  13. Restore CoreDNS etcd plugin configuration (kubeadm upgrade may reset customizations)
-		  14. Restore ClusterIP webhook TLS certificates (kubeadm upgrade may invalidate certs)
-		  15. Final ClusterIP webhook pod restart to re-sync TLS cert/caBundle before workloads start
-		  16. Update VERSION file and setup.json (product version + Kubernetes version) to reflect successful update
+		  14. Restore ClusterIP webhook TLS certificates (kubeadm upgrade may invalidate certs) and verify the
+		      webhook client authentication; this verification is the last cluster-side action
+		  15. Update VERSION file and setup.json (product version + Kubernetes version) to reflect successful update
 	.PARAMETER ExecuteHooks
 		Execute lifecycle hooks (currently placeholder; no hooks executed yet).
 	.PARAMETER ShowProgress
@@ -988,7 +1213,7 @@ Current directory: $deltaRoot
 	}
 
 	$script:phaseId = 0
-	$script:totalPhases = 16
+	$script:totalPhases = 15
 	function _phase { 
 		param($name) 
 		$script:phaseId++
@@ -1037,6 +1262,9 @@ Current directory: $deltaRoot
 	# Used by the rollback path to only issue 'k2s stop' against the new folder when something is
 	# actually running there, avoiding unnecessary latency when the start itself failed.
 	$clusterStartedFromNew = $false
+	# Result of Restore-ClusterIPWebhook (phase 12). Recovery after a failure is skipped while it reports that a
+	# clusterip-webhook-auth.sh run may still be active on the control-plane node.
+	$webhookResult = $null
 	if ($relocate) {
 		Write-Log ("[Update] Installation will be relocated from '{0}' to '{1}'" -f $oldInstallPath, $newInstallPath) -Console:$consoleSwitch
 	} else {
@@ -1672,6 +1900,43 @@ Current directory: $deltaRoot
 		Write-Log '[Update] No Linux image archives found in delta package; skipping Linux image load' -Console:$consoleSwitch
 	}
 
+	# --- 8c. CRI-O offline image retention (issue #3284) ---
+	# Disable CRI-O internal repair and install the pre-start storage check so an unclean
+	# shutdown does not wipe the image store. Applied only when the control plane is reachable.
+	if ($wasRunning) {
+		try {
+			if (-not (Get-Command -Name Set-CrioOfflineImageRetention -ErrorAction SilentlyContinue)) {
+				$commonSetupModule = Join-Path (Get-ClusterInstalledFolder) 'lib\modules\windows\node\k2s.node.module\linuxnode\distros\common-setup.module.psm1'
+				if (Test-Path -LiteralPath $commonSetupModule) { Import-Module $commonSetupModule -Force -ErrorAction Stop }
+			}
+			if ((Get-Command -Name Set-CrioOfflineImageRetention -ErrorAction SilentlyContinue) -and (Get-Command -Name Invoke-CmdOnControlPlaneViaSSHKey -ErrorAction SilentlyContinue)) {
+				$crioRemoteCommand = {
+					param([string] $Command)
+					$result = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute $Command -Timeout 30 -Retries 2
+					$result.Output | Write-Log
+					if (-not $result.Success) { throw "Remote command failed: $Command" }
+				}
+				Set-CrioOfflineImageRetention -ExecuteRemoteCommand $crioRemoteCommand
+				Write-Log '[Update] CRI-O offline image retention configured (active on next CRI-O start)' -Console:$consoleSwitch
+				if (Get-Command -Name Export-SystemImageArchivesToWindowsHost -ErrorAction SilentlyContinue) {
+					try {
+						# the module-level image directory may still point to the pre-relocation installation
+						Export-SystemImageArchivesToWindowsHost -TargetPath (Join-Path $targetInstallPath 'bin\linuxnode\images')
+						Write-Log '[Update] System image archives refreshed' -Console:$consoleSwitch
+					} catch {
+						Write-Log ("[Update][Warn] Failed to export system image archives: {0}" -f $_.Exception.Message) -Console:$consoleSwitch
+					}
+				}
+			} else {
+				Write-Log '[Update][Warn] CRI-O image retention helpers not available; skipping' -Console:$consoleSwitch
+			}
+		} catch {
+			Write-Log ("[Update][Warn] Failed to configure CRI-O image retention: {0}" -f $_.Exception.Message) -Console:$consoleSwitch
+		}
+	} else {
+		Write-Log '[Update][Warn] Cluster not running; CRI-O image retention not applied (re-run update with cluster running)' -Console:$consoleSwitch
+	}
+
 	# 9. Hooks placeholder
 	_phase 'Hooks'
 	if ($ExecuteHooks) { Write-Log '[Update][Info] Hooks execution placeholder (none implemented).' -Console:$consoleSwitch } else { Write-Log '[Update] Hooks disabled.' -Console:$consoleSwitch }
@@ -1708,130 +1973,26 @@ Current directory: $deltaRoot
 		Write-Log '[Update] Skipping CoreDNS restoration (cluster not running)' -Console:$consoleSwitch
 	}
 
-	# 12. Restore ClusterIP webhook (kubeadm upgrade may invalidate TLS certs/caBundle)
+	# 12. Restore ClusterIP webhook (kubeadm upgrade may invalidate TLS certs/caBundle).
+	# Last cluster-side action: Restore-ClusterIPWebhook restarts the webhook when needed, waits for the rollout, checks
+	# the caBundle and then verifies the webhook client authentication. Do not restart the webhook after it: that would
+	# replace the verified Pod and serving certificate with ones that were never verified.
 	_phase 'WebhookRestore'
 	if ($wasRunning) {
 		$webhookResult = Restore-ClusterIPWebhook -TargetInstallPath $targetInstallPath -ShowLogs:$ShowLogs
-		if (-not $webhookResult) {
+		if (-not $webhookResult.Succeeded) {
+			if ($webhookResult.RemoteRunMayBeActive) {
+				throw ("[Update] ClusterIP webhook restoration did not complete: a clusterip-webhook-auth.sh run on the control-plane node may still be running (remote process state: {0}). Aborting upgrade without rollback." -f $webhookResult.RemoteProcessState)
+			}
 			throw '[Update] ClusterIP webhook restoration failed - services created after this point may get incorrect ClusterIPs. Aborting upgrade.'
 		}
 	} else {
 		Write-Log '[Update] Skipping webhook restoration (cluster not running)' -Console:$consoleSwitch
 	}
 
-	# 12b. Final ClusterIP webhook pod restart (last cluster-side action).
-	# kubeadm upgrade restarts kube-apiserver and may leave the webhook pod serving a TLS cert that no
-	# longer matches the caBundle trusted by the API server, producing "tls: bad certificate" handshake
-	# errors. Because the webhook uses failurePolicy: Ignore, those failures are silent and Services then
-	# get random ClusterIPs from the full /16 instead of the enforced /24 subnets. The webhook's init-cert
-	# container regenerates the serving cert AND patches the MutatingWebhookConfiguration caBundle on every
-	# pod start, so a single restart re-syncs both. Do this as the very last cluster action so the webhook
-	# is guaranteed healthy before any test workloads create Services. Warn-only: the upgrade itself has
-	# already succeeded at this point, so a transient restart issue must not trigger a rollback.
-	_phase 'WebhookFinalRestart'
-	if ($wasRunning) {
-		try {
-			Write-Log '[Update] Restarting ClusterIP webhook pod to re-sync TLS cert/caBundle before workloads start...' -Console:$consoleSwitch
-			(Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute 'kubectl rollout restart deployment/clusterip-webhook -n k2s-webhook' -Timeout 30 -Retries 2 -IgnoreErrors:$true).Output | Out-Null
-			$finalRollout = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute 'kubectl rollout status deployment/clusterip-webhook -n k2s-webhook --timeout=120s' -Timeout 150 -Retries 2 -IgnoreErrors:$true
-			if (-not $finalRollout.Success) {
-				Write-Log '[Update][Warn] ClusterIP webhook did not become ready after final restart; service IP assignment may be unreliable until it recovers.' -Console:$consoleSwitch
-			} else {
-				# Only trust the caBundle value when the retrieval itself succeeded. With -IgnoreErrors the
-				# command never throws, so a failed 'kubectl get' would otherwise place its error text in
-				# .Output (a non-empty string) and be misread as a populated caBundle / false success.
-				$caBundleResult = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute "kubectl get mutatingwebhookconfiguration k2s-webhook -o jsonpath='{.webhooks[0].clientConfig.caBundle}'" -Timeout 30 -IgnoreErrors:$true
-				$finalCaBundle = ($caBundleResult.Output | Out-String).Trim()
-				if (-not $caBundleResult.Success) {
-					Write-Log '[Update][Warn] Could not read ClusterIP webhook caBundle after final restart; service IP assignment reliability is unverified.' -Console:$consoleSwitch
-				} elseif ([string]::IsNullOrWhiteSpace($finalCaBundle)) {
-					Write-Log '[Update][Warn] ClusterIP webhook caBundle is empty after final restart; service IP assignment may be unreliable.' -Console:$consoleSwitch
-				} else {
-					Write-Log '[Update] ClusterIP webhook restarted and caBundle re-synced successfully.' -Console:$consoleSwitch
-				}
-			}
-		} catch {
-			Write-Log ("[Update][Warn] Final ClusterIP webhook restart encountered an issue: {0}" -f $_.Exception.Message) -Console:$consoleSwitch
-		}
-	} else {
-		Write-Log '[Update] Skipping final webhook restart (cluster not running)' -Console:$consoleSwitch
-	}
-
 	} catch {
 		Write-Log ("[Update][Error] Delta update failed: {0}" -f $_.Exception.Message) -Console
-		if ($relocate -and $relocationDone) {
-			Write-Log '[Update][Rollback] Reverting installation home to the previous folder...' -Console
-			try {
-				# The cluster may still be running from the new folder (phase 7 restarted it there).
-				# Only stop it when phase 7 actually confirmed a start from the new folder; if the start
-				# itself failed there is nothing to stop and issuing 'k2s stop' just adds latency.
-				if ($wasRunning -and $clusterStartedFromNew) {
-					$newK2sExe = Join-Path $newInstallPath 'k2s.exe'
-					if (Test-Path -LiteralPath $newK2sExe) {
-						& $newK2sExe stop 2>&1 | Out-Null
-						if ($LASTEXITCODE -ne 0) {
-							# A failed/partial stop is non-fatal here: Set-K2sInstallationHome re-points the
-							# nssm registry parameters, which does not require the services to be stopped. The
-							# old folder is restored regardless; any service still running from the new folder
-							# is corrected on the next start/stop cycle.
-							Write-Log ("[Update][Rollback][Warn] k2s stop (new folder) returned exit code {0}" -f $LASTEXITCODE) -Console
-						}
-					}
-				}
-				$rollbackOk = Set-K2sInstallationHome -FromPath $newInstallPath -ToPath $oldInstallPath -ShowLogs:$ShowLogs
-				if (-not $rollbackOk) {
-					Write-Log '[Update][Rollback][Error] Set-K2sInstallationHome returned false; installation state may be inconsistent (services/setup.json may still point at the new folder). Manual recovery may be required.' -Console
-				}
-				if ($wasRunning) {
-					$oldK2sExe = Join-Path $oldInstallPath 'k2s.exe'
-					if (Test-Path -LiteralPath $oldK2sExe) {
-						& $oldK2sExe start 2>&1 | Out-Null
-						if ($LASTEXITCODE -ne 0) {
-							Write-Log ("[Update][Rollback][Warn] k2s start (previous folder) returned exit code {0}; manual recovery may be required." -f $LASTEXITCODE) -Console
-						}
-					}
-				}
-				Write-Log '[Update][Rollback] Windows-side installation reverted to the previous folder.' -Console
-				Write-Log '[Update][Rollback][Warn] Cluster/Linux-side changes (kubeadm upgrade, Debian packages) are NOT reverted, consistent with full upgrade behavior.' -Console
-			} catch {
-				Write-Log ("[Update][Rollback][Error] Rollback failed: {0}. Manual recovery may be required." -f $_.Exception.Message) -Console
-			}
-		}
-		elseif ($relocate -and $relocateServicesStopped) {
-			# The failure happened after the relocation branch stopped the previous installation's
-			# services but before the re-home was confirmed complete ($relocationDone = $false). The
-			# forward re-home may have been PARTIALLY applied (e.g. nssm services already re-pointed to
-			# the new folder before a later step threw). Revert by re-homing back to the previous folder.
-			#
-			# This revert targets $ToPath = $oldInstallPath, which is the REAL previous installation and
-			# therefore always contains the services + containerd + path modules. So Set-K2sInstallationHome
-			# runs all of steps 1-6 to completion here (it does not early-return on a missing-module guard,
-			# unlike the forward direction into a possibly-incomplete delta folder). Re-pointing is also
-			# idempotent: services whose nssm value does not contain the source path are skipped, so this is
-			# a harmless no-op when seeding failed before any re-home was applied. A $false return here
-			# therefore signals a GENUINE problem (e.g. nssm/setup.json write failed) worth manual attention.
-			Write-Log '[Update][Recovery] Reverting any partially-applied re-home to the previous folder...' -Console
-			try {
-				$revertOk = Set-K2sInstallationHome -FromPath $newInstallPath -ToPath $oldInstallPath -ShowLogs:$ShowLogs
-				if (-not $revertOk) {
-					Write-Log '[Update][Recovery][Error] Set-K2sInstallationHome returned false; installation state may be inconsistent (services/setup.json may still point at the new folder). Manual recovery may be required.' -Console
-				}
-				if ($wasRunning) {
-					$oldK2sExe = Join-Path $oldInstallPath 'k2s.exe'
-					if (Test-Path -LiteralPath $oldK2sExe) {
-						& $oldK2sExe start 2>&1 | Out-Null
-						if ($LASTEXITCODE -ne 0) {
-							Write-Log ("[Update][Recovery][Warn] k2s start (previous folder) returned exit code {0}; manual recovery may be required." -f $LASTEXITCODE) -Console
-						}
-					}
-					Write-Log '[Update][Recovery] Previous installation restarted.' -Console
-				} else {
-					Write-Log '[Update][Recovery] Cluster was not running before the update; leaving services stopped.' -Console
-				}
-			} catch {
-				Write-Log ("[Update][Recovery][Error] Failed to recover the previous installation: {0}. Manual recovery may be required." -f $_.Exception.Message) -Console
-			}
-		}
+		Invoke-DeltaUpdateRecovery -OldInstallPath $oldInstallPath -NewInstallPath $newInstallPath -Relocate $relocate -RelocationDone $relocationDone -RelocateServicesStopped $relocateServicesStopped -WasRunning $wasRunning -ClusterStartedFromNew $clusterStartedFromNew -WebhookRestoreResult $webhookResult -ShowLogs:$ShowLogs
 		throw
 	}
 

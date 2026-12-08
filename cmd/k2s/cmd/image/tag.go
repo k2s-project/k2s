@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText:  © 2026 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 
 package image
 
@@ -96,7 +96,7 @@ func tagImage(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if err := validateNodeSelector(nodeSelector, runtimeConfig); err != nil {
+	if err := common.ValidateNodeSelector(nodeSelector, runtimeConfig); err != nil {
 		return err
 	}
 

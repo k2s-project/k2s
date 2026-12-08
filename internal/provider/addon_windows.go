@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText:  © 2026 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 
 //go:build windows
 
@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 
 	"github.com/k2s-project/k2s/cmd/k2s/utils"
+	"github.com/k2s-project/k2s/internal/core/addonplacement"
+	k2sos "github.com/k2s-project/k2s/internal/os"
 	"github.com/k2s-project/k2s/internal/output"
 	"github.com/k2s-project/k2s/internal/providers/powershell"
 )
@@ -27,6 +29,15 @@ func newWindowsAddonProvider(cfg ProviderConfig) *windowsAddonProvider {
 }
 
 func (p *windowsAddonProvider) Enable(cfg AddonEnableConfig) error {
+	if cfg.Params["InfraNodeSelector"] != "" && !addonplacement.SupportsAddon(cfg.Name) {
+		return NotSupportedError("infra-node-selector",
+			fmt.Sprintf("addon '%s' does not have a selector-aware pre-creation renderer", cfg.Name))
+	}
+	if selector := cfg.Params["InfraNodeSelector"]; selector != "" {
+		if _, err := addonplacement.ParseSelector(selector); err != nil {
+			return err
+		}
+	}
 	scriptPath := utils.FormatScriptFilePath(filepath.Join(p.installDir, "addons", cfg.Name, "Enable.ps1"))
 
 	var params string
@@ -149,46 +160,112 @@ func (p *windowsAddonProvider) Status(cfg AddonStatusConfig) (*AddonStatusResult
 func (p *windowsAddonProvider) Export(cfg AddonExportConfig) error {
 	scriptPath := utils.FormatScriptFilePath(filepath.Join(p.installDir, "addons", "Export.ps1"))
 
-	var params string
-	if cfg.OutputDir != "" {
-		params += fmt.Sprintf(" -ExportDir '%s'", cfg.OutputDir)
-	}
-	if cfg.Name != "" {
-		params += " -Name " + cfg.Name
-	}
-	if cfg.ShowOutput {
-		params += " -ShowLogs"
-	}
-
-	result, err := powershell.ExecutePsWithStructuredResult[*psCmdResult](scriptPath+params, "CmdResult", p.stdWriter)
+	result, err := powershell.ExecutePsWithStructuredResult[*psCmdResult](scriptPath, "CmdResult", p.stdWriter, buildAddonExportParams(cfg)...)
 	if err != nil {
 		return err
 	}
 	return result.checkFailure()
+}
+
+func buildAddonExportParams(cfg AddonExportConfig) []string {
+	params := []string{" -ExportDir " + utils.EscapeWithSingleQuotes(cfg.OutputDir)}
+	if len(cfg.Names) > 0 {
+		params = append(params, " -Names "+utils.EscapeArrayWithSingleQuotes(cfg.Names))
+	} else {
+		params = append(params, " -All")
+	}
+	if cfg.ShowOutput {
+		params = append(params, " -ShowLogs")
+	}
+	if cfg.OmitImages {
+		params = append(params, " -OmitImages")
+	}
+	if cfg.OmitPackages {
+		params = append(params, " -OmitPackages")
+	}
+	return params
 }
 
 func (p *windowsAddonProvider) Import(cfg AddonImportConfig) error {
 	scriptPath := utils.FormatScriptFilePath(filepath.Join(p.installDir, "addons", "Import.ps1"))
 
-	var params string
-	if cfg.InputDir != "" {
-		params += fmt.Sprintf(" -ImportDir '%s'", cfg.InputDir)
-	}
-	if cfg.Name != "" {
-		params += " -Name " + cfg.Name
-	}
-	if cfg.ShowOutput {
-		params += " -ShowLogs"
-	}
-
-	result, err := powershell.ExecutePsWithStructuredResult[*psCmdResult](scriptPath+params, "CmdResult", p.stdWriter)
+	result, err := powershell.ExecutePsWithStructuredResult[*psCmdResult](scriptPath, "CmdResult", p.stdWriter, buildAddonImportParams(cfg)...)
 	if err != nil {
 		return err
 	}
 	return result.checkFailure()
 }
 
+func (p *windowsAddonProvider) Backup(cfg AddonBackupConfig) error {
+	return p.runAddonScript(filepath.Join(cfg.AddonDirectory, "Backup.ps1"), cfg.ShowOutput, backupDirParam(cfg.BackupDir))
+}
+
+func (p *windowsAddonProvider) Restore(cfg AddonRestoreConfig) error {
+	// EnableForRestore.ps1 reads addon-specific enable options (e.g. security
+	// addon flags) from backup.json and therefore receives the staging
+	// directory; plain Enable.ps1 scripts only get the recorded placement.
+	enableScriptPath := filepath.Join(cfg.AddonDirectory, "EnableForRestore.ps1")
+	enableParams := []string{backupDirParam(cfg.BackupDir)}
+	if !k2sos.PathExists(enableScriptPath) {
+		enableScriptPath = filepath.Join(cfg.AddonDirectory, "Enable.ps1")
+		enableParams = cfg.EnableParams
+	}
+	if !k2sos.PathExists(enableScriptPath) {
+		return fmt.Errorf("Enable.ps1 not found for addon '%s'", addonCmdName(cfg.AddonName, cfg.Implementation))
+	}
+	if err := p.runAddonScript(enableScriptPath, cfg.ShowOutput, enableParams...); err != nil {
+		return err
+	}
+
+	return p.runAddonScript(filepath.Join(cfg.AddonDirectory, "Restore.ps1"), cfg.ShowOutput, backupDirParam(cfg.BackupDir))
+}
+
+func (p *windowsAddonProvider) ValidateRestore(AddonRestoreConfig) error {
+	return nil
+}
+
+func (p *windowsAddonProvider) runAddonScript(scriptPath string, showOutput bool, params ...string) error {
+	allParams := make([]string, 0, len(params)+1)
+	allParams = append(allParams, params...)
+	if showOutput {
+		allParams = append(allParams, " -ShowLogs")
+	}
+
+	result, err := powershell.ExecutePsWithStructuredResult[*psCmdResult](utils.FormatScriptFilePath(scriptPath), "CmdResult", p.stdWriter, allParams...)
+	if err != nil {
+		return err
+	}
+	return result.checkFailure()
+}
+
+func backupDirParam(backupDir string) string {
+	return fmt.Sprintf(" -BackupDir %s", utils.EscapeWithSingleQuotes(backupDir))
+}
+
+func buildAddonImportParams(cfg AddonImportConfig) []string {
+	var params []string
+	if len(cfg.Names) > 0 {
+		params = append(params, " -Names "+utils.EscapeArrayWithSingleQuotes(cfg.Names))
+	}
+	params = append(params, " -ArtifactFile "+utils.EscapeWithSingleQuotes(cfg.ArtifactFile))
+	if cfg.ShowOutput {
+		params = append(params, " -ShowLogs")
+	}
+	if cfg.Nodes != "" {
+		params = append(params, " -Nodes "+utils.EscapeWithSingleQuotes(cfg.Nodes))
+	}
+	if len(cfg.Omit) > 0 {
+		params = append(params, " -Omit "+utils.EscapeArrayWithSingleQuotes(cfg.Omit))
+	}
+	return params
+}
+
 func (p *windowsAddonProvider) RunCommand(cfg AddonRunCommandConfig) error {
+	if cfg.ParameterValues["InfraNodeSelector"] != "" &&
+		(!addonplacement.SupportsAddon(cfg.AddonName) || cfg.CommandName != "enable") {
+		return NotSupportedError("infra-node-selector",
+			fmt.Sprintf("addon '%s' command '%s' does not support infrastructure placement", cfg.AddonName, cfg.CommandName))
+	}
 	scriptPath := utils.FormatScriptFilePath(filepath.Join(cfg.AddonDirectory, cfg.ScriptSubPath))
 	result, err := powershell.ExecutePsWithStructuredResult[*psCmdResult](scriptPath, "CmdResult", p.stdWriter, cfg.Params...)
 	if err != nil {

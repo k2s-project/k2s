@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText:  © 2026 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 
 package common
 
@@ -17,15 +17,16 @@ import (
 	"github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/definitions"
 	bl "github.com/k2s-project/k2s/internal/logging"
-	"github.com/k2s-project/k2s/internal/output"
 	"github.com/k2s-project/k2s/internal/provider"
 	"github.com/k2s-project/k2s/internal/providers/kubeconfig"
 
 	"github.com/pterm/pterm"
 )
 
-type FailureSeverity uint8
-type ContextKey string
+type (
+	FailureSeverity uint8
+	ContextKey      string
+)
 
 type Spinner interface {
 	Stop() error
@@ -47,13 +48,7 @@ type CmdResult struct {
 }
 
 type PtermWriter struct {
-	ShowProgress    bool
 	errorLineBuffer *bl.LogBuffer
-	ErrorOccurred   bool
-	ErrorLines      []string
-}
-
-type SlogWriter struct {
 }
 
 type CmdContext struct {
@@ -66,6 +61,8 @@ type CmdSession struct {
 	start          time.Time
 	cmdDisplayName string
 }
+
+var linuxAdminKubeconfigPath = "/etc/kubernetes/admin.conf"
 
 const (
 	ErrSystemNotInstalledMsg     = "You have not installed K2s setup yet, please start the installation with command 'k2s.exe install' first"
@@ -104,18 +101,13 @@ const (
 
 	NodeFlagName  = "node"
 	NodeFlagUsage = "Name of a specific node to start/stop"
-
-	PreReqMarker = "[PREREQ-FAILED]"
 )
 
 func NewPtermWriter() *PtermWriter {
 	return &PtermWriter{
-		ShowProgress:    true,
 		errorLineBuffer: createErrorLineBuffer(),
 	}
 }
-
-func NewSlogWriter() output.StreamWriter { return &SlogWriter{} }
 
 func NewCmdContext(config *config.K2sConfig, logger *logging.Slogger, providers *provider.Registry) *CmdContext {
 	return &CmdContext{
@@ -210,19 +202,6 @@ func StopSpinner(spinner Spinner) {
 	}
 }
 
-func GetInstallPreRequisiteError(errorLines []string) (line string, found bool) {
-	for _, line := range errorLines {
-		if strings.Contains(line, PreReqMarker) {
-			// Remove error line with pre-requisite marker e.g [PREREQ-FAILED] Master node memory passed too low
-			cleanedLine := strings.Replace(line, PreReqMarker, "", -1)
-			cleanedLine = strings.Replace(cleanedLine, " ", "", 1)
-			return cleanedLine, true
-		}
-	}
-
-	return "", false
-}
-
 func (c *CmdFailure) Error() string { return fmt.Sprintf("%s: %s", c.Code, c.Message) }
 
 func (s CmdSession) Finish(suppressOutput ...bool) {
@@ -254,28 +233,16 @@ func (w *PtermWriter) WriteStdOut(line string) {
 	if strings.TrimSpace(line) == "" {
 		return
 	}
-	if w.ShowProgress {
-		pterm.Printfln("⏳ %s", line)
-	} else {
-		pterm.Println(line)
-	}
+	pterm.Printfln("⏳ %s", line)
 }
 
 func (w *PtermWriter) WriteStdErr(line string) {
 	w.errorLineBuffer.Log(line)
-	w.ErrorOccurred = true
-	w.ErrorLines = append(w.ErrorLines, line)
 
 	pterm.Printfln("⏳ %s", pterm.Yellow(line))
 }
 
 func (w *PtermWriter) Flush() { w.errorLineBuffer.Flush() }
-
-func (*SlogWriter) WriteStdOut(message string) { slog.Info(message) }
-
-func (*SlogWriter) WriteStdErr(message string) { slog.Error(message) }
-
-func (*SlogWriter) Flush() { /*empty*/ }
 
 func (c *CmdContext) Config() *config.K2sConfig { return c.config }
 
@@ -288,16 +255,10 @@ func (c *CmdContext) EnsureK2sK8sContext(clusterName string) error {
 
 	kubeConfigPath := filepath.Join(c.config.Host().KubeConfig().CurrentDir(), kubeconfig.DefaultFileName)
 	if runtime.GOOS == "linux" {
-		if _, err := os.Stat(kubeConfigPath); errors.Is(err, os.ErrNotExist) {
-			const adminConfig = "/etc/kubernetes/admin.conf"
-			if _, adminErr := os.Stat(adminConfig); adminErr == nil {
-				slog.Debug("Falling back to admin kubeconfig", "path", adminConfig)
-				kubeConfigPath = adminConfig
-			}
+		if _, err := os.Stat(linuxAdminKubeconfigPath); err != nil {
+			return fmt.Errorf("could not read kubeconfig for the local K2s cluster: %w", err)
 		}
-		if os.Getenv("KUBECONFIG") == "" {
-			_ = os.Setenv("KUBECONFIG", kubeConfigPath)
-		}
+		kubeConfigPath = linuxAdminKubeconfigPath
 	}
 
 	kubeConfig, err := kubeconfig.FromFile(kubeConfigPath)
@@ -318,6 +279,11 @@ func (c *CmdContext) EnsureK2sK8sContext(clusterName string) error {
 	}
 
 	if context.Name == kubeConfig.CurrentContext {
+		if runtime.GOOS == "linux" {
+			if err := os.Setenv("KUBECONFIG", kubeConfigPath); err != nil {
+				return fmt.Errorf("setting KUBECONFIG to validated kubeconfig failed: %w", err)
+			}
+		}
 		slog.Debug("K2s K8s context set as current context")
 		return nil
 	}

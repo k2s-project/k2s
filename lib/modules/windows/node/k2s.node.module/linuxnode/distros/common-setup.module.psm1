@@ -6,7 +6,8 @@
 $infraModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\k2s.infra.module.psm1"
 $provisioningModule = "$PSScriptRoot\..\baseimage\provisioning.module.psm1"
 $vmModule = "$PSScriptRoot\..\vm\vm.module.psm1"
-Import-Module $infraModule, $provisioningModule, $vmModule
+$webhookAuthModule = "$PSScriptRoot\clusterip-webhook-auth.module.psm1"
+Import-Module $infraModule, $provisioningModule, $vmModule, $webhookAuthModule
 
 $kubernetesVersion = Get-DefaultK8sVersion
 
@@ -245,18 +246,30 @@ Function Add-KubernetesArtifactsToRemoteComputer {
         [string] $Proxy = '',
         [string] $SourcePath = $(throw 'Argument missing: SourcePath'),
         [string] $TargetPath = $(throw 'Argument missing: TargetPath'),
-        [string] $InstalledDistribution = $(throw 'Argument missing: InstalledDistribution')
+        [string] $InstalledDistribution = $(throw 'Argument missing: InstalledDistribution'),
+        [string] $Architecture = 'amd64',
+        [string] $ControlPlaneArchitecture = 'amd64',
+        [switch] $UseNodePackageArtifacts = $false
     )
 
     #binPath\linuxnode\packages\debian12\ kubernetes
     $debPackagesSourcePath = "$SourcePath\$kubernetesDebPackagesDirectory"
     
-    if (Test-Path -Path $debPackagesSourcePath) {
+    $packageCacheExists = Test-Path -Path $debPackagesSourcePath
+    if ($packageCacheExists -and (Test-DebPackageArchitecture -SourcePath $debPackagesSourcePath -Architecture $Architecture)) {
         Copy-DebPackagesFromWindowsHostToRemoteComputer -UserName $UserName -IpAddress $IpAddress -SourcePath $debPackagesSourcePath -TargetPath $TargetPath
+        return
     }
-    else {
-        Get-KubernetesArtifactsFromInternet -UserName $UserName -IpAddress $IpAddress -Proxy $Proxy -K8sVersion $kubernetesVersion -TargetPath $TargetPath -InstalledDistribution $InstalledDistribution
+    if ($UseNodePackageArtifacts) {
+        throw "[NodeAdd] Node package Kubernetes artifacts are missing or do not match worker architecture '$Architecture'"
     }
+    if ($packageCacheExists) {
+        Write-Log "[NodeAdd] Ignoring Kubernetes package cache that does not match worker architecture '$Architecture'."
+    }
+    if ($Architecture -ne $ControlPlaneArchitecture) {
+        Write-Log "[NodeAdd] Worker architecture '$Architecture' differs from control-plane architecture '$ControlPlaneArchitecture'; downloading Kubernetes packages for the worker."
+    }
+    Get-KubernetesArtifactsFromInternet -UserName $UserName -IpAddress $IpAddress -Proxy $Proxy -K8sVersion $kubernetesVersion -TargetPath $TargetPath -InstalledDistribution $InstalledDistribution
 }
 
 Function Add-BuildahArtifactsToRemoteComputer {
@@ -265,17 +278,48 @@ Function Add-BuildahArtifactsToRemoteComputer {
         [string] $IpAddress = $(throw 'Argument missing: IpAddress'),
         [string] $SourcePath = $(throw 'Argument missing: SourcePath'),
         [string] $TargetPath = $(throw 'Argument missing: TargetPath'),
-        [string] $InstalledDistribution = $(throw 'Argument missing: InstalledDistribution')
+        [string] $InstalledDistribution = $(throw 'Argument missing: InstalledDistribution'),
+        [string] $Architecture = 'amd64',
+        [string] $ControlPlaneArchitecture = 'amd64',
+        [switch] $UseNodePackageArtifacts = $false
     )
 
     $debPackagesSourcePath = "$SourcePath\$buildahDebPackagesDirectory"
     
-    if (Test-Path -Path $debPackagesSourcePath) {
+    $packageCacheExists = Test-Path -Path $debPackagesSourcePath
+    if ($packageCacheExists -and (Test-DebPackageArchitecture -SourcePath $debPackagesSourcePath -Architecture $Architecture)) {
         Copy-DebPackagesFromWindowsHostToRemoteComputer -UserName $UserName -IpAddress $IpAddress -SourcePath $debPackagesSourcePath -TargetPath $TargetPath
+        return
     }
-    else {
-        Get-BuildahDebPackagesFromInternet -UserName $userName -IpAddress $IpAddress -TargetPath $TargetPath -InstalledDistribution $InstalledDistribution
+    if ($UseNodePackageArtifacts) {
+        throw "[NodeAdd] Node package Buildah artifacts are missing or do not match worker architecture '$Architecture'"
     }
+    if ($packageCacheExists) {
+        Write-Log "[NodeAdd] Ignoring Buildah package cache that does not match worker architecture '$Architecture'."
+    }
+    if ($Architecture -ne $ControlPlaneArchitecture) {
+        Write-Log "[NodeAdd] Worker architecture '$Architecture' differs from control-plane architecture '$ControlPlaneArchitecture'; downloading buildah packages for the worker."
+    }
+    Get-BuildahDebPackagesFromInternet -UserName $userName -IpAddress $IpAddress -TargetPath $TargetPath -InstalledDistribution $InstalledDistribution
+}
+
+Function Test-DebPackageArchitecture {
+    param (
+        [string] $SourcePath = $(throw 'Argument missing: SourcePath'),
+        [string] $Architecture = $(throw 'Argument missing: Architecture')
+    )
+    $debPackages = @(Get-ChildItem -LiteralPath $SourcePath -Filter '*.deb' -File -ErrorAction SilentlyContinue)
+    if ($debPackages.Count -eq 0) {
+        return $false
+    }
+
+    $architecturePattern = "_(all|$([regex]::Escape($Architecture)))\.deb$"
+    $incompatiblePackages = @($debPackages | Where-Object { $_.Name -notmatch $architecturePattern })
+    if ($incompatiblePackages.Count -gt 0) {
+        Write-Log "[NodeAdd] Package cache '$SourcePath' contains packages incompatible with '$Architecture': $($incompatiblePackages.Name -join ', ')"
+        return $false
+    }
+    return $true
 }
 
 Function Get-OfflineK2sDebPackagesPath {
@@ -340,8 +384,39 @@ Function Get-InstalledDistribution {
     }
     
     $installedDistribution = "$distributionName$distributionReleaseNumber".ToLower()
-    
+
     return $installedDistribution
+}
+
+Function Get-RemoteArchitecture {
+    <#
+    .SYNOPSIS
+        Detects the CPU architecture of a remote Linux computer via SSH, normalized to
+        Go-style names (amd64/arm64), matching the normalization already used for the
+        control-plane in install-cli-tools.sh.
+    #>
+    param (
+        [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
+        [string]$UserName = $(throw 'Argument missing: UserName'),
+        [ValidateScript({ Get-IsValidIPv4Address($_) })]
+        [string]$IpAddress = $(throw 'Argument missing: IpAddress')
+    )
+
+    $unameResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute 'uname -m' -UserName $UserName -IpAddress $IpAddress
+    if (!$unameResult.Success) {
+        throw "Cannot get the CPU architecture from the computer with IP '$IpAddress': $($unameResult.Output)"
+    }
+    $unameOutput = $unameResult.Output
+    if ([string]::IsNullOrWhiteSpace($unameOutput)) {
+        throw "Cannot get the CPU architecture from the computer with IP '$IpAddress'"
+    }
+    $arch = ([string]$unameOutput).Trim()
+
+    switch ($arch) {
+        'x86_64' { return 'amd64' }
+        'aarch64' { return 'arm64' }
+        default { return $arch }
+    }
 }
 
 
@@ -502,18 +577,47 @@ Function Copy-KubernetesImagesFromControlPlaneToRemoteComputer {
         [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
         [string] $UserName = $(throw 'Argument missing: UserName'),
         [ValidateScript({ Get-IsValidIPv4Address($_) })]
-        [string] $IpAddress = $(throw 'Argument missing: IpAddress')
+        [string] $IpAddress = $(throw 'Argument missing: IpAddress'),
+        [string] $Architecture = 'amd64',
+        [string] $ControlPlaneArchitecture = 'amd64',
+        [switch] $UseNodePackageArtifacts = $false
     )
 
-    $executeRemoteCommandOnRemoteComputer = { 
+    $executeRemoteCommandOnRemoteComputer = {
         param(
-            $command = $(throw 'Argument missing: Command'), 
+            $command = $(throw 'Argument missing: Command'),
             [switch]$IgnoreErrors = $false, [string]$RepairCmd = $null, [uint16]$Retries = 0
         )
         (Invoke-CmdOnVmViaSSHKey -CmdToExecute $command -UserName $UserName -IpAddress $IpAddress -Retries $Retries -RepairCmd $RepairCmd -IgnoreErrors:$IgnoreErrors).Output | Write-Log
     }
 
-    $imagesPath = $directoryOfKubenodeImagesOnWindowsHost
+    $imagesPath = Get-DirectoryOfKubenodeImagesOnWindowsHost -Architecture $Architecture
+    if ($UseNodePackageArtifacts) {
+        $imageArchives = @(Get-ChildItem -LiteralPath $imagesPath -Filter '*.tar' -File -ErrorAction SilentlyContinue)
+        if ($imageArchives.Count -eq 0) {
+            throw "[NodeAdd] Explicit node package contains no usable images for architecture '$Architecture' in '$imagesPath'."
+        }
+
+        Write-Log "[NodeAdd] Importing bundled container images for architecture '$Architecture' from '$imagesPath'"
+        foreach ($imageArchive in $imageArchives) {
+            Copy-ToRemoteComputerViaSshKey -Source $imageArchive.FullName -Target '/tmp/import.tar' -UserName $UserName -IpAddress $IpAddress
+            &$executeRemoteCommandOnRemoteComputer 'sudo buildah pull oci-archive:/tmp/import.tar 2>&1'
+            &$executeRemoteCommandOnRemoteComputer 'cd /tmp && sudo rm -rf import.tar'
+        }
+        return
+    }
+
+    if ($Architecture -ne $ControlPlaneArchitecture) {
+        $remoteUser = "$UserName@$IpAddress"
+        Write-Log "[NodeAdd] Worker architecture '$Architecture' differs from control-plane architecture '$ControlPlaneArchitecture'; pulling compatible Kubernetes and flannel images on the worker."
+        $kubernetesImageResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo kubeadm config images pull --cri-socket unix:///run/crio/crio.sock --kubernetes-version $kubernetesVersion" -UserName $UserName -IpAddress $IpAddress
+        Assert-ProvisioningCommandResult -Result $kubernetesImageResult -RemoteUser $remoteUser
+        foreach ($image in @('docker.io/flannel/flannel-cni-plugin:v1.10.0-flannel1', 'docker.io/flannel/flannel:v0.28.11')) {
+            $flannelImageResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo crictl --runtime-endpoint unix:///run/crio/crio.sock pull $image" -UserName $UserName -IpAddress $IpAddress
+            Assert-ProvisioningCommandResult -Result $flannelImageResult -RemoteUser $remoteUser
+        }
+        return
+    }
 
     Write-Log 'Copy container images from the control plane node to the Windows host' 
     Copy-KubernetesImagesFromControlPlaneNodeToWindowsHost -TargetPath $imagesPath
@@ -640,6 +744,155 @@ Function Install-BuildahDebPackages {
     Write-Log '[BuildahInstall] Finished installing buildah packages'
 }
 
+function Assert-ProvisioningCommandResult {
+    param (
+        [pscustomobject]$Result,
+        [string]$RemoteUser,
+        [switch]$IgnoreErrors
+    )
+
+    $Result.Output | Write-Log
+    if (!$Result.Success -and !$IgnoreErrors) {
+        throw "[Provision] Remote provisioning command failed on '$RemoteUser'. See command output above."
+    }
+}
+
+<#
+.SYNOPSIS
+Returns the shell commands that configure CRI-O to keep its image store after an unclean shutdown.
+.DESCRIPTION
+CRI-O's internal repair wipes the whole storage directory (images included) when the storage check
+or repair fails after an unclean shutdown. On offline nodes this removes the control plane images.
+The commands disable the internal repair and install a systemd ExecStartPre hook that runs
+'crio check --quick --repair --force' (never --wipe) only after an unclean shutdown. The hook always exits 0.
+#>
+function Get-CrioOfflineImageRetentionCommands {
+    $precheckScript = @'
+#!/bin/sh
+# K2s: repair CRI-O storage after an unclean shutdown without wiping images
+if [ ! -e /var/lib/crio/clean.shutdown ] && [ -e /var/lib/crio/clean.shutdown.supported ]; then
+    crio check --quick --repair --force || echo "k2s-crio-precheck: crio check exited with $?, continuing without wipe"
+fi
+exit 0
+'@
+    $crioDropIn = @'
+[crio]
+internal_repair = false
+'@
+    $systemdDropIn = @'
+[Service]
+ExecStartPre=/usr/local/sbin/k2s-crio-precheck
+'@
+    $toBase64 = { param($text) [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($text -replace "`r`n", "`n"))) }
+
+    return @(
+        "echo '$(& $toBase64 $precheckScript)' | base64 -d | sudo tee /usr/local/sbin/k2s-crio-precheck > /dev/null",
+        'sudo chmod 755 /usr/local/sbin/k2s-crio-precheck',
+        'sudo mkdir -p /etc/crio/crio.conf.d /etc/systemd/system/crio.service.d',
+        "echo '$(& $toBase64 $crioDropIn)' | base64 -d | sudo tee /etc/crio/crio.conf.d/99-k2s-image-retention.conf > /dev/null",
+        "echo '$(& $toBase64 $systemdDropIn)' | base64 -d | sudo tee /etc/systemd/system/crio.service.d/99-k2s-image-retention.conf > /dev/null",
+        'sudo systemctl daemon-reload'
+    )
+}
+
+<#
+.SYNOPSIS
+Configures CRI-O on a Linux node to keep its image store after an unclean shutdown.
+.PARAMETER ExecuteRemoteCommand
+Script block that runs one shell command on the node (first positional argument = command).
+#>
+function Set-CrioOfflineImageRetention {
+    param (
+        [Parameter(Mandatory = $true)]
+        [scriptblock] $ExecuteRemoteCommand
+    )
+    Write-Log '[CrioRetention] Disabling CRI-O internal repair and installing pre-start storage check'
+    foreach ($command in (Get-CrioOfflineImageRetentionCommands)) {
+        & $ExecuteRemoteCommand $command
+    }
+}
+
+# Returns the image reference with the highest version tag per repository, e.g. kube-apiserver:v1.37.3 over v1.36.4.
+function Select-NewestImageRefs {
+    param (
+        [string[]] $ImageRefs
+    )
+    $versionKey = {
+        param([string] $tag)
+        $numbers = @(if ($tag -match '^v?(\d+(?:\.\d+)*)') { @($Matches[1].Split('.') | ForEach-Object { [long]$_ }) } else { @() })
+        while ($numbers.Count -lt 4) { $numbers += 0 }
+        ($numbers[0..3] | ForEach-Object { $_.ToString('D10') }) -join '.'
+    }
+    $ImageRefs | Group-Object { $_.Substring(0, $_.LastIndexOf(':')) } | ForEach-Object {
+        $_.Group | Sort-Object -Property @{ Expression = { & $versionKey $_.Substring($_.LastIndexOf(':') + 1) } }, @{ Expression = { $_ } } | Select-Object -Last 1
+    }
+}
+
+<#
+.SYNOPSIS
+Exports the K2s system images (control plane, flannel, clusterip-webhook) present on the control plane node as OCI archives to the Windows host.
+.DESCRIPTION
+Image references are read from the node (crictl images), not hardcoded. All cached tags are kept so images referenced
+by the active cluster configuration remain recoverable. Only archives that are missing are written; other system
+archives are removed so the folder matches the images present on the node.
+.PARAMETER TargetPath
+The folder on the Windows host receiving the archives (normally bin\linuxnode\images).
+#>
+function Export-SystemImageArchivesToWindowsHost {
+    param (
+        [string] $TargetPath = $(throw 'Argument missing: TargetPath')
+    )
+
+    # no double quotes: Windows PowerShell drops them when passing the command to ssh.exe
+    $listCmd = 'sudo crictl images | grep -E ''registry.k8s.io/|docker.io/flannel|clusterip-webhook'' | grep -v ''<none>'' | awk -v OFS=: ''{ print $1, $2 }'''
+    $listResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute $listCmd -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress
+    if (!$listResult.Success) {
+        throw '[ImageArchive] Could not list system images on the control plane node'
+    }
+    $imageRefs = @($listResult.Output | ForEach-Object { "$_".Trim() } | Where-Object { $_ -match '^[^\s]+/[^\s]+:[^\s]+$' } | Select-Object -Unique)
+    if ($imageRefs.Count -eq 0) {
+        throw '[ImageArchive] No system images found on the control plane node'
+    }
+
+    if (!(Test-Path -Path $TargetPath)) {
+        New-Item -Path $TargetPath -ItemType Directory -Force -ErrorAction Stop | Out-Null
+    }
+
+    $expectedFiles = @{}
+    foreach ($imageRef in $imageRefs) {
+        $fileName = "$($imageRef.Replace('/','_').Replace(':', '__')).tar"
+        $expectedFiles[$fileName] = $true
+        $finalPath = Join-Path $TargetPath $fileName
+        if (Test-Path -Path $finalPath) {
+            Write-Log "[ImageArchive] Archive for '$imageRef' already present"
+            continue
+        }
+        $remotePath = "/tmp/$fileName"
+        $partialPath = "$finalPath.partial"
+        Write-Log "[ImageArchive] Exporting '$imageRef'"
+        $pushResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo buildah push $imageRef oci-archive:${remotePath}:$imageRef 2>&1" -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress
+        $pushResult.Output | Write-Log
+        if (!$pushResult.Success) {
+            throw "[ImageArchive] Could not export '$imageRef' on the control plane node"
+        }
+        # publish only complete archives; an existing final archive is never re-exported
+        Remove-Item -Path $partialPath -Force -ErrorAction SilentlyContinue
+        Copy-FromRemoteComputerViaSSHKey -Source $remotePath -Target $partialPath -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress
+        Move-Item -Path $partialPath -Destination $finalPath -Force
+        (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo rm -f $remotePath" -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress -IgnoreErrors).Output | Write-Log
+    }
+
+    $systemArchivePattern = '^(registry\.k8s\.io_|docker\.io_flannel|.*clusterip-webhook)'
+    Get-ChildItem -Path $TargetPath -Filter '*.tar' -File | Where-Object { !$expectedFiles.ContainsKey($_.Name) } | ForEach-Object {
+        if ($_.Name -notmatch $systemArchivePattern) {
+            Write-Log "[ImageArchive] Keeping non-system archive '$($_.Name)'"
+            return
+        }
+        Write-Log "[ImageArchive] Removing stale system archive '$($_.Name)'"
+        Remove-Item -Path $_.FullName -Force
+    }
+}
+
 <#
 .SYNOPSIS
 Installs tools into the VM.
@@ -672,7 +925,8 @@ Function Install-Tools {
             $Command = $(throw 'Argument missing: Command'), 
             [switch]$IgnoreErrors = $false, [string]$RepairCmd = $null, [uint16]$Retries = 0
         )
-        (Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $Command -RemoteUser "$remoteUser" -RemoteUserPwd "$remoteUserPwd").Output | Write-Log
+        $result = Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $Command -RemoteUser $remoteUser -RemoteUserPwd $remoteUserPwd -IgnoreErrors:$IgnoreErrors -RepairCmd $RepairCmd -Retries $Retries
+        Assert-ProvisioningCommandResult -Result $result -RemoteUser $remoteUser -IgnoreErrors:$IgnoreErrors
     }
 
     Write-Log 'Start installing tools in the Linux VM'
@@ -689,10 +943,13 @@ Function Install-Tools {
     &$executeRemoteCommand "if ! sudo sh -c 'command -v hwclock >/dev/null 2>&1 || [ -x /usr/sbin/hwclock ] || [ -x /sbin/hwclock ]'; then sudo DEBIAN_FRONTEND=noninteractive apt-get install -qq --yes util-linux util-linux-extra; fi 2>&1"
     Write-Log '[TimeSync] Verifying hwclock installation'
     &$executeRemoteCommand "if sudo sh -c 'command -v hwclock >/dev/null 2>&1 || [ -x /usr/sbin/hwclock ] || [ -x /sbin/hwclock ]'; then echo '[TimeSync] hwclock installed at:'; sudo sh -c 'command -v hwclock || ls -l /usr/sbin/hwclock /sbin/hwclock 2>/dev/null'; sudo hwclock --version; else echo '[TimeSync] hwclock not installed'; fi 2>&1"
-    
-    # Clean up any unnecessary packages
-    &$executeRemoteCommand 'sudo DEBIAN_FRONTEND=noninteractive apt-get autoremove -qq --yes'
 
+    # clusterip-webhook-auth.sh needs openssl on the control-plane node; it is installed explicitly so that the base
+    # image does not depend on another package pulling it in.
+    Write-Log '[Tools] Installing openssl for the webhook client authentication'
+    &$executeRemoteCommand 'sudo DEBIAN_FRONTEND=noninteractive apt-get install -qq --yes openssl 2>&1' -Retries 2 -RepairCmd 'sudo dpkg --configure -a; sudo apt --fix-broken install'
+    &$executeRemoteCommand 'command -v openssl && openssl version 2>&1'
+    
     # Temporary fix for [master] not recognized in buildah 1.22.3, we comment the section as this is only specific to container engine
     # Issue is fixed in buildah 1.26 but exists in experimental stage
     #&$executeRemoteCommand "sudo sed -i 's/\[machine/#&/' /usr/share/containers/containers.conf"
@@ -733,13 +990,12 @@ Function Install-Tools {
     &$executeRemoteCommand 'sudo mv /tmp/auth.json /root/.config/containers/auth.json'
 
     Write-Log 'Need to update registry conf file which is added as part of buildah installation'
-    #&$executeRemoteCommand "sudo sed -i '/.*unqualified-search-registries.*/cunqualified-search-registries = [\\\""docker.io\\\"", \\\""quay.io\\\""]' /etc/containers/registries.conf"
-    if ($PSVersionTable.PSVersion.Major -gt 5) {
-        &$executeRemoteCommand 'sudo echo unqualified-search-registries = [\"docker.io\", \"quay.io\"] | sudo tee -a /etc/containers/registries.conf'
-    }
-    else {
-        &$executeRemoteCommand 'sudo echo unqualified-search-registries = [\\\"docker.io\\\", \\\"quay.io\\\"] | sudo tee -a /etc/containers/registries.conf'
-    }
+    # Encode the TOML payload so Windows native argument parsing cannot strip its quotes.
+    $registryConfig = "unqualified-search-registries = [`"docker.io`", `"quay.io`"]`n"
+    $registryConfigEncoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($registryConfig))
+    &$executeRemoteCommand "if ! grep -q '^[[:space:]]*unqualified-search-registries[[:space:]]*=' /etc/containers/registries.conf 2>/dev/null; then echo '$registryConfigEncoded' | base64 -d | sudo tee -a /etc/containers/registries.conf; fi"
+    Set-CrioOfflineImageRetention -ExecuteRemoteCommand $executeRemoteCommand
+    # restart crio after updating registry.conf
     &$executeRemoteCommand 'sudo systemctl daemon-reload'
     &$executeRemoteCommand 'if ! sudo systemctl restart crio; then sudo systemctl status crio --no-pager -l; sudo journalctl -u crio -b --no-pager -n 100; exit 1; fi'
     &$executeRemoteCommand 'sudo crictl --runtime-endpoint unix:///var/run/crio/crio.sock info'
@@ -795,13 +1051,14 @@ function Get-FlannelImages {
     $remoteUserPwd = $UserPwd
 
     $executeRemoteCommand = { param($Command = $(throw 'Argument missing: Command'))
-        (Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $Command -RemoteUser "$remoteUser" -RemoteUserPwd "$remoteUserPwd").Output | Write-Log
+        $result = Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $Command -RemoteUser $remoteUser -RemoteUserPwd $remoteUserPwd
+        Assert-ProvisioningCommandResult -Result $result -RemoteUser $remoteUser
     }
 
     Write-Log 'Get images used by flannel'
 
-    &$executeRemoteCommand 'sudo crictl pull docker.io/flannel/flannel-cni-plugin:v1.9.1-flannel3'
-    &$executeRemoteCommand 'sudo crictl pull docker.io/flannel/flannel:v0.28.10'
+    &$executeRemoteCommand 'sudo crictl pull docker.io/flannel/flannel-cni-plugin:v1.10.0-flannel1'
+    &$executeRemoteCommand 'sudo crictl pull docker.io/flannel/flannel:v0.28.11'
 }
 
 <#
@@ -966,12 +1223,13 @@ function Get-ClusterIPWebhookImages {
     $remoteUserPwd = $UserPwd
 
     $executeRemoteCommand = { param($Command = $(throw 'Argument missing: Command'))
-        (Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $Command -RemoteUser "$remoteUser" -RemoteUserPwd "$remoteUserPwd").Output | Write-Log
+        $result = Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $Command -RemoteUser $remoteUser -RemoteUserPwd $remoteUserPwd
+        Assert-ProvisioningCommandResult -Result $result -RemoteUser $remoteUser
     }
 
     Write-Log 'Get images used by clusterip-webhook'
 
-    &$executeRemoteCommand 'sudo crictl pull shsk2s.azurecr.io/clusterip-webhook:v1.3.13'
+    &$executeRemoteCommand 'sudo crictl pull shsk2s.azurecr.io/clusterip-webhook:v1.3.20'
 }
 
 function AddRegistryMirrors {
@@ -987,21 +1245,27 @@ function AddRegistryMirrors {
     $remoteUserPwd = $UserPwd
 
     $executeRemoteCommand = { param($Command = $(throw 'Argument missing: Command')) 
-        (Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $Command -RemoteUser "$remoteUser" -RemoteUserPwd "$remoteUserPwd").Output | Write-Log
+        $result = Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $Command -RemoteUser $remoteUser -RemoteUserPwd $remoteUserPwd
+        Assert-ProvisioningCommandResult -Result $result -RemoteUser $remoteUser
     }
 
     Write-Log "Add mirrors to registry for VM with ip address: $IpAddress"
     $mirrorRegistries = Get-MirrorRegistries
+    if ($null -eq $mirrorRegistries -or @($mirrorRegistries).Count -eq 0) {
+        Write-Log "[RegistryMirror] No mirrorRegistries configured in config.json, skipping mirror setup on VM $IpAddress."
+        return
+    }
+
+    &$executeRemoteCommand 'mkdir -p /etc/containers/registries.conf.d'
     foreach ($registry in $mirrorRegistries) {
         $Name = $registry.registry
         $Mirror = $registry.mirror
         $fileName = $Name -replace ':', ''
-        &$executeRemoteCommand 'mkdir -p /etc/containers/registries.conf.d'
         &$executeRemoteCommand "echo -e `'[[registry]]\nlocation=\""$Name\""\ninsecure=true`' | sudo tee /etc/containers/registries.conf.d/$fileName.conf"
         &$executeRemoteCommand "echo -e `'[[registry.mirror]]\nlocation=\""$Mirror\""\ninsecure=true`' | sudo tee -a /etc/containers/registries.conf.d/$fileName.conf" 
-        &$executeRemoteCommand 'sudo systemctl daemon-reload'
-        &$executeRemoteCommand 'sudo systemctl restart crio'
     } 
+    &$executeRemoteCommand 'sudo systemctl daemon-reload'
+    &$executeRemoteCommand 'if ! sudo systemctl restart crio; then sudo systemctl reset-failed crio; if ! sudo systemctl restart crio; then sudo systemctl status crio --no-pager -l; sudo journalctl -u crio -b --no-pager -n 100; exit 1; fi; fi'
 }
 
 function Get-KubernetesImages {
@@ -1018,7 +1282,8 @@ function Get-KubernetesImages {
     $remoteUserPwd = $UserPwd
 
     $executeRemoteCommand = { param($Command = $(throw 'Argument missing: Command')) 
-        (Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $Command -RemoteUser "$remoteUser" -RemoteUserPwd "$remoteUserPwd").Output | Write-Log
+        $result = Invoke-CmdOnControlPlaneViaUserAndPwd -CmdToExecute $Command -RemoteUser $remoteUser -RemoteUserPwd $remoteUserPwd
+        Assert-ProvisioningCommandResult -Result $result -RemoteUser $remoteUser
     }
 
     Write-Log 'Pull images used by K8s'
@@ -1166,17 +1431,34 @@ Function Deploy-ClusterIPWebhook {
         [string]$IpAddress = $(throw 'Argument missing: IpAddress'),
         [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
         [string]$UserName = $(throw 'Argument missing: UserName'),
-        [string]$UserPwd = '',
-        [ScriptBlock]$ExecuteRemoteCommand = $(throw 'Argument missing: ExecuteRemoteCommand')
+        [string]$UserPwd = ''
     )
+
+    # Fresh installation only. kube-apiserver authenticates to the webhook with a client certificate:
+    # manifests -> node Ready -> namespace/RBAC -> stage clusterip-webhook-auth.sh -> provision ->
+    # ensure-apiserver (kube-apiserver restart with bounded readiness wait) -> publish (client CA ConfigMap) ->
+    # MutatingWebhookConfiguration (before the Deployment: init-cert injects its caBundle) -> Deployment -> rollout ->
+    # verify. Every failure aborts the installation; nothing is rolled back automatically.
+    # clusterip-webhook-auth.module connects with StrictHostKeyChecking=yes against the known_hosts files of the Windows
+    # account and fails closed on a missing or changed host key. Known limitation (separate SSH host-authentication
+    # issue): during a fresh installation that entry is recorded by the earlier, unchecked SSH steps of the setup, so its
+    # origin is trust on first use; the strict check pins the key for the provisioning but does not attest it.
+    if (-not [string]::IsNullOrWhiteSpace($UserPwd)) {
+        throw '[ClusterIP-Webhook] Password-based remote execution is not supported for the webhook client authentication; it runs only with the SSH key of the control-plane node. Installation aborted.'
+    }
+    $remoteUser = "$UserName@$IpAddress"
+    $controlPlaneUser = Get-ControlPlaneRemoteUser
+    if ("$controlPlaneUser" -cne $remoteUser) {
+        throw "[ClusterIP-Webhook] The webhook client authentication is set up only on the K2s control-plane node '$controlPlaneUser', not on '$remoteUser'. Installation aborted."
+    }
 
     $manifestDir = (Resolve-Path "$PSScriptRoot\..\..\..\..\..\..\manifests\clusterip-webhook").Path
     $remoteDir = '/tmp/clusterip-webhook'
-    $remoteUserPwd = $UserPwd
+    $remoteTarget = @{ UserName = $UserName; IpAddress = $IpAddress }
 
     Write-Log '[ClusterIP-Webhook] Deploying clusterip-webhook components' -Console
 
-    &$ExecuteRemoteCommand "mkdir -p $remoteDir"
+    Invoke-ClusterIPWebhookRemoteCommand -Command "mkdir -p $remoteDir" @remoteTarget
 
     $manifestFiles = @(
         'namespace.yaml',
@@ -1188,42 +1470,364 @@ Function Deploy-ClusterIPWebhook {
     foreach ($file in $manifestFiles) {
         $localPath = Join-Path $manifestDir $file
         Write-Log "[ClusterIP-Webhook] Copying $file to master node"
-        if ([string]::IsNullOrWhiteSpace($remoteUserPwd)) {
-            Copy-ToRemoteComputerViaSshKey -Source $localPath -Target "$remoteDir/$file" -UserName $UserName -IpAddress $IpAddress
-        }
-        else {
-            Copy-ToRemoteComputerViaUserAndPwd -Source $localPath -Target "$remoteDir/$file" -UserName $UserName -UserPwd $remoteUserPwd -IpAddress $IpAddress
-        }
+        Copy-ToRemoteComputerViaSshKey -Source $localPath -Target "$remoteDir/$file" -UserName $UserName -IpAddress $IpAddress
     }
 
     Write-Log '[ClusterIP-Webhook] Waiting for node to be ready before deploying webhook'
-    &$ExecuteRemoteCommand 'kubectl wait --for=condition=Ready node --all --timeout=120s' -Retries 3
+    Invoke-ClusterIPWebhookRemoteCommand -Command 'kubectl wait --for=condition=Ready node --all --timeout=120s' -Retries 3 @remoteTarget
 
     Write-Log '[ClusterIP-Webhook] Applying namespace and RBAC'
-    &$ExecuteRemoteCommand "kubectl apply -f $remoteDir/namespace.yaml" -Retries 3
-    &$ExecuteRemoteCommand "kubectl apply -f $remoteDir/rbac.yaml" -Retries 3
+    Invoke-ClusterIPWebhookRemoteCommand -Command "kubectl apply -f $remoteDir/namespace.yaml" -Retries 3 @remoteTarget
+    Invoke-ClusterIPWebhookRemoteCommand -Command "kubectl apply -f $remoteDir/rbac.yaml" -Retries 3 @remoteTarget
 
-    # Only create webhook config if it doesn't exist yet.
-    # On upgrade, re-applying would reset the caBundle to empty, causing TLS
-    # errors until the init container re-patches it (race condition).
+    Write-Log '[ClusterIP-Webhook] Staging clusterip-webhook-auth.sh on the control-plane node'
+    try {
+        $stagedScript = Copy-ClusterIPWebhookAuthScript
+    }
+    catch {
+        throw "[ClusterIP-Webhook] Cannot stage clusterip-webhook-auth.sh on the control-plane node: $($_.Exception.Message) Installation aborted; no automatic rollback is performed."
+    }
+    Write-Log "[ClusterIP-Webhook] Staged clusterip-webhook-auth.sh as '$($stagedScript.RemotePath)' (SHA-256 $($stagedScript.Sha256))"
+
+    foreach ($command in @('provision', 'ensure-apiserver', 'publish')) {
+        Write-Log "[ClusterIP-Webhook] Running clusterip-webhook-auth.sh $command"
+        $result = Invoke-ClusterIPWebhookAuthCommand -Command $command
+        Assert-ClusterIPWebhookAuthResult -Result $result -Command $command
+    }
+
+    # Only create the webhook configuration if it does not exist yet: re-applying it would reset the caBundle that the
+    # init-cert container injects, causing TLS errors until init-cert patches it again.
     Write-Log '[ClusterIP-Webhook] Checking MutatingWebhookConfiguration'
-    &$ExecuteRemoteCommand 'kubectl get mutatingwebhookconfiguration k2s-webhook' -IgnoreErrors
-    if ($LASTEXITCODE -ne 0) {
-        Write-Log '[ClusterIP-Webhook] Creating MutatingWebhookConfiguration'
-        &$ExecuteRemoteCommand "kubectl apply -f $remoteDir/webhook-config.yaml" -Retries 3
-    } else {
+    $configurationQuery = Invoke-ClusterIPWebhookRemoteCommand -Command 'kubectl get mutatingwebhookconfiguration k2s-webhook --ignore-not-found -o name' -Retries 3 -PassThru @remoteTarget
+    if (Test-ClusterIPWebhookConfigurationListed -Output $configurationQuery.Output) {
         Write-Log '[ClusterIP-Webhook] MutatingWebhookConfiguration already exists — skipping to preserve caBundle'
+    }
+    else {
+        Write-Log '[ClusterIP-Webhook] Creating MutatingWebhookConfiguration'
+        Invoke-ClusterIPWebhookRemoteCommand -Command "kubectl apply -f $remoteDir/webhook-config.yaml" -Retries 3 @remoteTarget
     }
 
     Write-Log '[ClusterIP-Webhook] Applying Deployment and Service'
-    &$ExecuteRemoteCommand "kubectl apply -f $remoteDir/deployment.yaml" -Retries 3
+    Invoke-ClusterIPWebhookRemoteCommand -Command "kubectl apply -f $remoteDir/deployment.yaml" -Retries 3 @remoteTarget
 
     Write-Log '[ClusterIP-Webhook] Waiting for webhook deployment to be ready'
-    &$ExecuteRemoteCommand 'kubectl rollout status deployment/clusterip-webhook -n k2s-webhook --timeout=120s' -Retries 3
+    Invoke-ClusterIPWebhookRemoteCommand -Command 'kubectl rollout status deployment/clusterip-webhook -n k2s-webhook --timeout=120s' -Retries 3 @remoteTarget
 
-    &$ExecuteRemoteCommand "rm -rf $remoteDir" -IgnoreErrors
+    Write-Log '[ClusterIP-Webhook] Verifying the webhook client authentication'
+    $verification = Invoke-ClusterIPWebhookAuthCommand -Command 'verify'
+    Assert-ClusterIPWebhookVerifyResult -Result $verification
 
+    Invoke-ClusterIPWebhookRemoteCommand -Command "rm -rf $remoteDir" -IgnoreErrors @remoteTarget
+
+    Write-Log '[ClusterIP-Webhook] kube-apiserver authenticates to the webhook with a client certificate'
     Write-Log '[ClusterIP-Webhook] ClusterIP webhook deployed successfully' -Console
+}
+
+<#
+.SYNOPSIS
+Runs a command of the clusterip-webhook deployment on the control-plane node and fails if the command fails.
+.DESCRIPTION
+Uses only the SSH key of the control-plane node. Invoke-CmdOnVmViaSSHKey does not throw but reports Success; every
+result without Success = $true is a failure. With -IgnoreErrors a failure is only logged. -PassThru returns the result.
+#>
+function Invoke-ClusterIPWebhookRemoteCommand {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$Command,
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$UserName,
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$IpAddress,
+        [uint16]$Retries = 0,
+        [switch]$IgnoreErrors,
+        [switch]$PassThru
+    )
+
+    $result = Invoke-CmdOnVmViaSSHKey -CmdToExecute $Command -UserName $UserName -IpAddress $IpAddress -Retries $Retries -IgnoreErrors:$IgnoreErrors
+    $output = @()
+    if ($null -ne $result -and $null -ne $result.Output) {
+        $output = @($result.Output | ForEach-Object { "$_" })
+        $output | Write-Log
+    }
+    $succeeded = ($null -ne $result) -and ($result.Success -is [bool]) -and $result.Success
+    if (-not $succeeded) {
+        $exitCode = 'none'
+        if ($null -ne $result -and $null -ne $result.ExitCode) {
+            $exitCode = $result.ExitCode
+        }
+        $message = "[ClusterIP-Webhook] Remote command failed on '$UserName@$IpAddress' (exit code: $exitCode): $Command"
+        $tail = @($output | Select-Object -Last 20)
+        if ($tail.Count -gt 0) {
+            $message += "`nOutput (last $($tail.Count) lines):`n$($tail -join "`n")"
+        }
+        if ($IgnoreErrors) {
+            Write-Log "$message`nIgnored."
+        }
+        else {
+            throw $message
+        }
+    }
+    if ($PassThru) {
+        return $result
+    }
+}
+
+# Whether the output of 'kubectl get mutatingwebhookconfiguration k2s-webhook --ignore-not-found -o name' lists the
+# configuration. stderr is merged into the output, so other lines (warnings) are allowed.
+function Test-ClusterIPWebhookConfigurationListed {
+    param(
+        [Parameter(Mandatory = $false)]
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]]$Output
+    )
+    foreach ($entry in @($Output)) {
+        foreach ($line in ("$entry" -split "`r?`n")) {
+            if ($line.Trim() -ceq 'mutatingwebhookconfiguration.admissionregistration.k8s.io/k2s-webhook') {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
+# Runs one command of clusterip-webhook-auth.sh. Invoke-ClusterIPWebhookAuth reports every outcome of a started run
+# in its result; an exception means the outcome is unknown. -Operation names the K2s operation in error messages
+# (installation, update, certificate renewal). -InstallationPath selects the K2s installation that provides the script.
+function Invoke-ClusterIPWebhookAuthCommand {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('provision', 'ensure-apiserver', 'publish', 'verify', 'renew', IgnoreCase = $false)]
+        [string]$Command,
+        [switch]$Force,
+        [string]$InstallationPath = '',
+        [ValidateSet('Installation', 'Update', 'Certificate renewal', IgnoreCase = $false)]
+        [string]$Operation = 'Installation'
+    )
+    $arguments = @{ Command = $Command }
+    if ($Force) {
+        $arguments.Force = $true
+    }
+    if (-not [string]::IsNullOrWhiteSpace($InstallationPath)) {
+        $arguments.InstallationPath = $InstallationPath
+    }
+    try {
+        return Invoke-ClusterIPWebhookAuth @arguments
+    }
+    catch {
+        throw "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command could not be run to completion: $($_.Exception.Message) Its outcome is unknown. Do NOT rerun the $($Operation.ToLowerInvariant()) before the control-plane node has been inspected (/var/lib/k2s/webhook-auth/runs). $Operation aborted; no automatic rollback is performed."
+    }
+}
+
+function Format-ClusterIPWebhookAuthValue {
+    param([AllowNull()]$Value)
+    if ($null -eq $Value -or "$Value" -eq '') {
+        return '<none>'
+    }
+    return "$Value"
+}
+
+# Diagnostic details of a result of Invoke-ClusterIPWebhookAuth: never contains key material.
+function Get-ClusterIPWebhookAuthResultDetail {
+    param([Parameter(Mandatory = $true)]$Result)
+    $lines = @(
+        "  Status: $(Format-ClusterIPWebhookAuthValue $Result.Status) ($(Format-ClusterIPWebhookAuthValue $Result.Reason))",
+        "  Exit code: $(Format-ClusterIPWebhookAuthValue $Result.ExitCode)",
+        "  Attempt: $(Format-ClusterIPWebhookAuthValue $Result.Attempt)",
+        "  RunId: $(Format-ClusterIPWebhookAuthValue $Result.RunId)",
+        "  RemotePid: $(Format-ClusterIPWebhookAuthValue $Result.RemotePid)",
+        "  RunDirectory: $(Format-ClusterIPWebhookAuthValue $Result.RunDirectory)",
+        "  RemoteProcessState: $(Format-ClusterIPWebhookAuthValue $Result.RemoteProcessState)",
+        "  Message: $(Format-ClusterIPWebhookAuthValue $Result.Message)"
+    )
+    $previous = $Result.PreviousAttempt
+    if ($null -ne $previous) {
+        $lines += "  Previous attempt: $(Format-ClusterIPWebhookAuthValue $previous.Status) ($(Format-ClusterIPWebhookAuthValue $previous.Reason)), exit code $(Format-ClusterIPWebhookAuthValue $previous.ExitCode), RunId $(Format-ClusterIPWebhookAuthValue $previous.RunId)"
+    }
+    $tail = @($Result.LogTail | Where-Object { -not [string]::IsNullOrEmpty("$_") })
+    if ($tail.Count -gt 0) {
+        $lines += '  Log tail:'
+        $lines += @($tail | ForEach-Object { "    $_" })
+    }
+    else {
+        $lines += '  Log tail: <none>'
+    }
+    return ($lines -join "`n")
+}
+
+<#
+.SYNOPSIS
+Accepts only a confirmed success of a clusterip-webhook-auth.sh command; every other outcome aborts the operation.
+.DESCRIPTION
+Succeeded requires Succeeded = $true and the success marker. Every other status throws with a status-specific message
+and the run details. Nothing is retried or rolled back here. -Operation names the aborted K2s operation (installation,
+update or certificate renewal).
+#>
+function Assert-ClusterIPWebhookAuthResult {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowNull()]
+        $Result,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('provision', 'ensure-apiserver', 'publish', 'verify', 'renew', IgnoreCase = $false)]
+        [string]$Command,
+        [ValidateSet('Installation', 'Update', 'Certificate renewal', IgnoreCase = $false)]
+        [string]$Operation = 'Installation'
+    )
+
+    $abort = "$Operation aborted; no automatic rollback is performed."
+    $operationName = $Operation.ToLowerInvariant()
+    if ($null -eq $Result -or @($Result).Count -ne 1) {
+        throw "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command returned no single result; its outcome is unknown. Do NOT rerun the $operationName before the control-plane node has been inspected (/var/lib/k2s/webhook-auth/runs). $abort"
+    }
+    if ("$($Result.Command)" -cne $Command) {
+        throw "[ClusterIP-Webhook] Expected the result of clusterip-webhook-auth.sh $Command, but got the result of '$($Result.Command)'. $abort"
+    }
+
+    $status = "$($Result.Status)"
+    if ($status -ceq 'Succeeded') {
+        if (($Result.Succeeded -is [bool]) -and $Result.Succeeded -and ($Result.MarkerFound -is [bool]) -and $Result.MarkerFound) {
+            foreach ($warning in @($Result.Warnings | Where-Object { -not [string]::IsNullOrEmpty("$_") })) {
+                Write-Log "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command reported: $warning"
+            }
+            $previous = $Result.PreviousAttempt
+            if ($null -ne $previous) {
+                Write-Log "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command succeeded only when repeated; the first attempt (run $(Format-ClusterIPWebhookAuthValue $previous.RunId)) ended with $(Format-ClusterIPWebhookAuthValue $previous.Status) ($(Format-ClusterIPWebhookAuthValue $previous.Reason)), exit code $(Format-ClusterIPWebhookAuthValue $previous.ExitCode)"
+            }
+            Write-Log "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command succeeded (run $(Format-ClusterIPWebhookAuthValue $Result.RunId))"
+            return
+        }
+        $status = 'Unknown'
+    }
+
+    $doNotRerun = "Do NOT rerun the $operationName or the command: the remote run may still be running or may have changed the node. Inspect the run directory on the control-plane node first."
+    switch -CaseSensitive ($status) {
+        'Failed' {
+            $message = "clusterip-webhook-auth.sh $Command failed."
+        }
+        'InvalidUsage' {
+            $message = "clusterip-webhook-auth.sh rejected the command '$Command' as invalid usage; the staged script and the installer do not match."
+        }
+        'Refused' {
+            $message = "clusterip-webhook-auth.sh $Command was refused: the kube-apiserver configuration on the control-plane node is custom or incomplete and was not changed."
+        }
+        'PrerequisiteMissing' {
+            $message = "clusterip-webhook-auth.sh $Command did not run: root rights or a required tool (such as openssl or kubectl) are missing on the control-plane node. Use a control-plane base image that contains openssl (rebuild the base image if it predates this release) and run the $operationName again."
+        }
+        'NotStarted' {
+            $message = "clusterip-webhook-auth.sh $Command did not start on the control-plane node."
+        }
+        'StagingFailed' {
+            $message = "clusterip-webhook-auth.sh could not be staged for $Command (SSH transport, host key or checksum)."
+        }
+        'Busy' {
+            $message = "clusterip-webhook-auth.sh $Command did not run: another run holds the lock on the control-plane node (run $(Format-ClusterIPWebhookAuthValue $Result.BusyRunId), PID $(Format-ClusterIPWebhookAuthValue $Result.BusyPid)). It is not retried; wait until that run has ended and inspect its result."
+        }
+        'Recovered' {
+            if ($Command -ceq 'renew') {
+                $message = "clusterip-webhook-auth.sh $Command failed (exit code 5): webhook client authentication did not work with the renewed client certificate. The previous client certificate was restored and verified; it stays in use until it expires."
+            }
+            else {
+                $message = "clusterip-webhook-auth.sh $Command failed (exit code 5): kube-apiserver did not become ready with the admission configuration. The original kube-apiserver manifest was restored and the recovery of kube-apiserver was confirmed. Webhook client authentication is NOT active."
+            }
+        }
+        'RecoveryUnconfirmed' {
+            if ($Command -ceq 'renew') {
+                $message = "clusterip-webhook-auth.sh $Command failed (exit code 6) and the restore of the previous client certificate could NOT be confirmed. Manual recovery is required: check webhook client authentication on the control-plane node now; the previous certificate is kept as /etc/kubernetes/k2s-webhook-auth-backup/client.crt."
+            }
+            else {
+                $message = "clusterip-webhook-auth.sh $Command failed (exit code 6) and the recovery of kube-apiserver could NOT be confirmed. Manual recovery is required: check kube-apiserver on the control-plane node now; if it does not start, restore the previous manifest with 'sudo cp -p /etc/kubernetes/k2s-webhook-auth-backup/kube-apiserver.yaml /etc/kubernetes/manifests/kube-apiserver.yaml' and wait until kube-apiserver is ready."
+            }
+        }
+        default {
+            $message = "The outcome of clusterip-webhook-auth.sh $Command is unknown (status '$status'). $doNotRerun"
+        }
+    }
+    throw "[ClusterIP-Webhook] $message $abort`n$(Get-ClusterIPWebhookAuthResultDetail -Result $Result)"
+}
+
+# Whether a verify result is an explicitly inconclusive verification whose run has exited: exit status 1, a complete
+# log whose last line is the inconclusive result and whose verification error names the inconclusive category.
+function Test-ClusterIPWebhookVerifyInconclusive {
+    param([AllowNull()]$Result)
+    if ($null -eq $Result -or @($Result).Count -ne 1) {
+        return $false
+    }
+    if ("$($Result.Command)" -cne 'verify' -or "$($Result.Status)" -cne 'Failed' -or "$($Result.Reason)" -cne 'CommandFailed' -or
+        "$($Result.RemoteProcessState)" -cne 'Exited' -or $null -eq $Result.ExitCode -or "$($Result.ExitCode)" -cne '1') {
+        return $false
+    }
+    if (-not (($Result.LogComplete -is [bool]) -and $Result.LogComplete)) {
+        return $false
+    }
+    $lines = @($Result.Log | ForEach-Object { "$_" } | Where-Object { $_ -ne '' })
+    if ($lines.Count -eq 0 -or $lines[-1] -cne 'K2S-WEBHOOK-AUTH-VERIFY:inconclusive') {
+        return $false
+    }
+    $prefix = '[ClusterIPWebhookAuth] ERROR: verification failed ('
+    $errorLine = $lines | Where-Object { $_.StartsWith($prefix, [System.StringComparison]::Ordinal) } | Select-Object -Last 1
+    return ($null -ne $errorLine) -and $errorLine.StartsWith("$($prefix)inconclusive): ", [System.StringComparison]::Ordinal)
+}
+
+<#
+.SYNOPSIS
+Accepts a verify result only if the verification succeeded, at most after one repetition of an inconclusive verification.
+.DESCRIPTION
+Invoke-ClusterIPWebhookAuth repeats a failed verify once by itself. The caller accepts that repetition only if the
+first verification was explicitly inconclusive and its run had exited; any other repeated failure (for example
+unauthenticated-accepted, admission-fail-open, webhook-unavailable or a TLS authentication failure) aborts the
+operation even if the repetition succeeded. A second inconclusive verification aborts as well.
+#>
+function Assert-ClusterIPWebhookVerifyResult {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowNull()]
+        $Result,
+        [ValidateSet('Installation', 'Update', 'Certificate renewal', IgnoreCase = $false)]
+        [string]$Operation = 'Installation'
+    )
+
+    $abort = "$Operation aborted; no automatic rollback is performed."
+    if ($null -ne $Result -and @($Result).Count -eq 1 -and $null -ne $Result.PreviousAttempt) {
+        $previous = $Result.PreviousAttempt
+        $repeatable = ("$($Result.Attempt)" -ceq '2') -and ("$($previous.Attempt)" -ceq '1') -and ($null -eq $previous.PreviousAttempt) -and
+            (Test-ClusterIPWebhookVerifyInconclusive -Result $previous)
+        if (-not $repeatable) {
+            throw ("[ClusterIP-Webhook] The webhook verification failed and was repeated, but only an explicitly inconclusive verification whose run has exited may be repeated; other verification failures are never retried. $abort`n" +
+                "First attempt:`n$(Get-ClusterIPWebhookAuthResultDetail -Result $previous)`nRepeated attempt:`n$(Get-ClusterIPWebhookAuthResultDetail -Result $Result)")
+        }
+        Write-Log "[ClusterIP-Webhook] The first verification (run $(Format-ClusterIPWebhookAuthValue $previous.RunId)) was inconclusive and has exited; it was repeated once (run $(Format-ClusterIPWebhookAuthValue $Result.RunId))"
+        if (Test-ClusterIPWebhookVerifyInconclusive -Result $Result) {
+            throw "[ClusterIP-Webhook] The webhook verification was inconclusive twice; it is not repeated again. $abort`n$(Get-ClusterIPWebhookAuthResultDetail -Result $Result)"
+        }
+    }
+    elseif (Test-ClusterIPWebhookVerifyInconclusive -Result $Result) {
+        throw "[ClusterIP-Webhook] The webhook verification was inconclusive and was not repeated. $abort`n$(Get-ClusterIPWebhookAuthResultDetail -Result $Result)"
+    }
+    Assert-ClusterIPWebhookAuthResult -Result $Result -Command 'verify' -Operation $Operation
+}
+
+<#
+.SYNOPSIS
+Whether a clusterip-webhook-auth.sh run may still be active on the control-plane node after a failed command.
+.DESCRIPTION
+Only the remote process states Exited, NotStarted and Vanished show that the run has ended or never started. Running,
+Undetermined, any other state and a missing result (Invoke-ClusterIPWebhookAuthCommand threw) mean that the run may
+still change kube-apiserver or its client credentials. Busy means that another run holds the lock and is still active.
+While this returns $true, the caller must not stop the control plane or roll back.
+#>
+function Test-ClusterIPWebhookAuthRunActive {
+    param([AllowNull()]$Result)
+    if ($null -eq $Result -or @($Result).Count -ne 1) {
+        return $true
+    }
+    if ("$($Result.Status)" -ceq 'Busy') {
+        return $true
+    }
+    return ("$($Result.RemoteProcessState)" -cnotin @('Exited', 'NotStarted', 'Vanished'))
 }
 
 function Set-K2sLinuxKubeletOverride {
@@ -1488,7 +2092,7 @@ failCgroupV1: false
 
 
     Write-Log 'Deploy ClusterIP mutating webhook'
-    Deploy-ClusterIPWebhook -IpAddress $IpAddress -UserName $UserName -UserPwd $UserPwd -ExecuteRemoteCommand $executeRemoteCommand
+    Deploy-ClusterIPWebhook -IpAddress $IpAddress -UserName $UserName -UserPwd $UserPwd
 
     Write-Log 'Run setup hook'
     &$Hook
@@ -1786,6 +2390,8 @@ function New-VmImageForKubernetesNode {
     $vmUserPwd = Get-DefaultUserPwdKubeNode
 
     $setUpKubenode = {
+        Invoke-Debian13NodeHardening -Stage prepare -InstalledDistribution 'debian13' -UserName $vmUserName -UserPwd $vmUserPwd -IpAddress $vmIpAddress
+
         $addToKubeNode = {
             AddRegistryMirrors -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd
             Get-KubernetesImages -IpAddress $vmIpAddress -UserName $vmUserName -UserPwd $vmUserPwd -K8sVersion $kubernetesVersion
@@ -1807,6 +2413,8 @@ function New-VmImageForKubernetesNode {
         New-KubernetesNode @kubeNodeParameters
 
         &$addToKubeNode
+
+        Invoke-Debian13NodeHardening -Stage cleanup -InstalledDistribution 'debian13' -UserName $vmUserName -UserPwd $vmUserPwd -IpAddress $vmIpAddress
     }
 
     $kubenodeBaseImageCreationParams = @{
@@ -2266,7 +2874,7 @@ function Set-ProxySettingsForContainerRuntime {
     # Container runtime
     if ($removeProxySettings) {
         Write-Log 'Delete proxy settings for container runtime'
-        (Invoke-CmdOnVmWithSSHPwd -Command 'sudo rm -fr /etc/systemd/system/crio.service.d' -UserName $UserName -IpAddress $IpAddress -UserPwd $UserPwd -ExecutionTimeoutSeconds $CommandExecutionTimeoutSeconds).Output | Write-Log
+        (Invoke-CmdOnVmWithSSHPwd -Command 'sudo rm -f /etc/systemd/system/crio.service.d/http-proxy.conf' -UserName $UserName -IpAddress $IpAddress -UserPwd $UserPwd -ExecutionTimeoutSeconds $CommandExecutionTimeoutSeconds).Output | Write-Log
     }
     else {
         Write-Log 'Set proxy settings for container runtime'
@@ -2323,7 +2931,11 @@ function Get-BaseDirectoryOfKubenodeDebPackagesOnWindowsHost {
 }
 
 function Get-DirectoryOfKubenodeImagesOnWindowsHost {
-    return $directoryOfKubenodeImagesOnWindowsHost
+    param([string] $Architecture = '')
+    if ([string]::IsNullOrWhiteSpace($Architecture)) {
+        return $directoryOfKubenodeImagesOnWindowsHost
+    }
+    return Join-Path $directoryOfKubenodeImagesOnWindowsHost $Architecture
 }
 
 function Get-DirectoryOfLinuxNodeArtifactsOnWindowsHost {
@@ -2373,6 +2985,29 @@ function Get-LinuxScriptPath {
     return $scriptPath
 }
 
+function Invoke-Debian13NodeHardening {
+    param (
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('prepare', 'cleanup')]
+        [string]$Stage,
+        [Parameter(Mandatory = $true)]
+        [string]$InstalledDistribution,
+        [Parameter(Mandatory = $true)]
+        [string]$UserName,
+        [Parameter(Mandatory = $true)]
+        [string]$IpAddress,
+        [string]$UserPwd = ''
+    )
+
+    if ($InstalledDistribution -ne 'debian13') {
+        return
+    }
+
+    $scriptPath = "$(Get-LinuxScriptPath -InstalledDistribution $InstalledDistribution)\harden-node.sh"
+    Invoke-RemoteScript -LocalScriptPath $scriptPath -UserName $UserName -IpAddress $IpAddress `
+        -UserPwd $UserPwd -Arguments @($Stage) -Retries 0 -CleanupAfterExecution -ErrorAction Stop
+}
+
 function Invoke-RemoteScript {
     param (
         [Parameter(Mandatory = $true)]
@@ -2415,9 +3050,10 @@ function Invoke-RemoteScript {
         Copy-ToRemoteComputerViaSshKey -Source $LocalScriptPath -Target $RemoteScriptPath -UserName $UserName -IpAddress $IpAddress
     }
     
-    # Build command with arguments
+    # Build command with arguments. Each argument is passed as a single-quoted shell word; embedded single
+    # quotes are written as '\'' so that no argument can terminate its quoting and inject shell code.
     $argumentString = if ($Arguments.Count -gt 0) { 
-        "'$($Arguments -join "' '")'" 
+        ($Arguments | ForEach-Object { "'" + ([string]$_).Replace("'", "'\''") + "'" }) -join ' '
     } else { 
         "" 
     }
@@ -2546,6 +3182,7 @@ Install-BuildahDebPackages,
 Set-UpComputerBeforeProvisioning,
 Copy-DebPackagesFromControlPlaneToWindowsHost,
 Get-InstalledDistribution,
+Get-RemoteArchitecture,
 Get-BaseDirectoryOfKubenodeDebPackagesOnWindowsHost,
 Get-DirectoryOfKubenodeImagesOnWindowsHost,
 Get-DirectoryOfLinuxNodeArtifactsOnWindowsHost,
@@ -2556,6 +3193,14 @@ Set-K2sLinuxKubeletOverride,
 Set-UpMasterNode,
 Set-HypervDynamicMemory,
 Get-LinuxScriptPath,
+Invoke-Debian13NodeHardening,
 Invoke-RemoteScript,
 Get-KubernetesPackageCachePath,
-Get-BuildahPackageCachePath
+Get-BuildahPackageCachePath,
+Get-CrioOfflineImageRetentionCommands,
+Set-CrioOfflineImageRetention,
+Export-SystemImageArchivesToWindowsHost,
+Invoke-ClusterIPWebhookAuthCommand,
+Assert-ClusterIPWebhookAuthResult,
+Assert-ClusterIPWebhookVerifyResult,
+Test-ClusterIPWebhookAuthRunActive

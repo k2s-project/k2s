@@ -120,6 +120,7 @@ addons/hooks
 /bin/cloudinitisobuilder
 /bin/httpproxy
 /bin/yaml2json
+/bin/dnsproxy
 
 tmp/**/*
 
@@ -185,6 +186,9 @@ bin/cni/vfprules.pdb
 
 addons/security/login
 addons/security/login.exe
+cmd/login/login.exe
+cmd/login/hydra.exe
+cmd/pause/pause.exe
 bin/linkerd.exe
 addons/security/manifests/linkerd/linkerd.yaml
 addons/security/manifests/linkerd/linkerd-crds.yaml
@@ -204,4 +208,8 @@ testResults.xml
 .github/instructions
 .github/prompts
 .github/skills
+
+build/bom/vcs-resolution-report.json
+build/bom/k2s-bom.json
+build/bom/k2s-bom.xml
 

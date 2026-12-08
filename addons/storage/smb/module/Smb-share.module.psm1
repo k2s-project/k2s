@@ -630,6 +630,7 @@ function Restore-SmbShareAndFolderWindowsHost {
         Write-Log "No access to shared folder '$($Config.WinMountPath)' yet, establishing it.."
     }
 
+    Install-DebianPackages -addon 'storage' -implementation 'smb' -packages 'cifs-utils'
     New-SmbHostOnWindowsIfNotExisting -Config $Config
     New-SharedFolderMountOnLinuxClient -Config $Config
     Wait-ForSharedFolderMountOnLinuxClient -Config $Config
@@ -1047,6 +1048,14 @@ function Enable-SmbShare {
     }
 
     foreach ($storageEntry in $storageConfig) {
+        $mountOptionsError = Get-StorageClassMountOptionsError -Config $storageEntry
+        if ($mountOptionsError) {
+            $err = New-Error -Severity Error -Code 'invalid-mount-options' -Message $mountOptionsError
+            return @{Error = $err }
+        }
+    }
+
+    foreach ($storageEntry in $storageConfig) {
         Restore-SmbShareAndFolder -SmbHostType $SmbHostType -SkipTest -Config $storageEntry        
     }
 
@@ -1340,6 +1349,11 @@ function Restore-AddonData {
 }
 
 function New-SmbShareNamespace {    
+    if ((Invoke-Kubectl -Params 'get', 'namespace', $namespace).Success -eq $true) {
+        Write-Log "Namespace '$namespace' already exists, skipping creation."
+        return
+    }
+
     $params = 'create', 'namespace', $namespace
     Write-Log "Invoking kubectl with '$params'.."
     $result = Invoke-Kubectl -Params $params
@@ -1439,6 +1453,8 @@ function Get-StorageConfigFromRaw {
                 SmbDialect                = $smbDialect
                 EnablePosixExtensions     = $enablePosix
                 UseServerInode            = $useServerInode
+                # Optional; when set, replaces the generated StorageClass mount options (validated on enable).
+                MountOptions              = $_.mountOptions
             }
         }   
     )

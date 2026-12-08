@@ -8,9 +8,22 @@ fi
 readonly K2S_LIFECYCLE_SH_LOADED=1
 
 k2s_load_operation() {
-  [[ "${1:-}" == '--operation-file' && -f "${2:-}" ]] || return 2
-  [[ $(stat -c '%a' "$2") == 600 ]] || return 1
-  jq -e '(.installDir | type == "string" and length > 0) and (.configDir | type == "string" and length > 0) and ((.noProxy // []) | type == "array") and ((.skipStart // false) | type == "boolean") and ((.skipPurge // false) | type == "boolean")' "$2" >/dev/null || return 2
+  if [[ "${1:-}" != '--operation-file' || -z "${2:-}" ]]; then
+    printf '%s\n' 'Expected --operation-file <configuration.json>. Use the k2s CLI to generate the operation configuration.' >&2
+    return 2
+  fi
+  if [[ ! -f "$2" ]]; then
+    printf 'Lifecycle operation file does not exist: %s\n' "$2" >&2
+    return 2
+  fi
+  if [[ $(stat -c '%a' "$2") != 600 ]]; then
+    printf 'Lifecycle operation file must have permissions 0600: %s\n' "$2" >&2
+    return 1
+  fi
+  jq -e '(.installDir | type == "string" and length > 0) and (.configDir | type == "string" and length > 0) and ((.noProxy // []) | type == "array") and ((.skipStart // false) | type == "boolean") and ((.skipPurge // false) | type == "boolean") and ((.noRestart // false) | type == "boolean") and ((.stopAuthorized // false) | type == "boolean")' "$2" >/dev/null || {
+    printf 'Invalid lifecycle operation configuration: %s\n' "$2" >&2
+    return 2
+  }
   K2S_INSTALL_DIR=$(jq -er '.installDir' "$2") || return 2
   K2S_CONFIG_DIR=$(jq -er '.configDir' "$2") || return 2
   K2S_VERSION=$(jq -r '.version // empty' "$2") || return 2
@@ -21,6 +34,8 @@ k2s_load_operation() {
   K2S_NO_PROXY=$(jq -r '.noProxy // [] | join(",")' "$2") || return 2
   K2S_SKIP_START=$(jq -r '.skipStart // false' "$2") || return 2
   K2S_SKIP_PURGE=$(jq -r '.skipPurge // false' "$2") || return 2
+  K2S_NO_RESTART=$(jq -r '.noRestart // false' "$2") || return 2
+  K2S_STOP_AUTHORIZED=$(jq -r '.stopAuthorized // false' "$2") || return 2
   K2S_LINUX_ONLY=$(jq -r '.linuxOnly // false' "$2") || return 2
   K2S_WORKER_CPU_COUNT=$(jq -r '.workerCPUCount // empty' "$2") || return 2
   K2S_WORKER_MEMORY=$(jq -r '.workerMemory // empty' "$2") || return 2
@@ -29,7 +44,7 @@ k2s_load_operation() {
   K2S_WORKER_MEMORY=${K2S_WORKER_MEMORY:-8GB}
   K2S_WORKER_DISK_SIZE=${K2S_WORKER_DISK_SIZE:-64GB}
   K2S_WINDOWS_QCOW2_PATH=$(jq -r '.windowsQCOW2Path // empty' "$2") || return 2
-  export K2S_INSTALL_DIR K2S_CONFIG_DIR K2S_VERSION K2S_CLUSTER_NAME K2S_CONTROL_PLANE_HOSTNAME K2S_PROXY K2S_NO_PROXY K2S_SKIP_START K2S_SKIP_PURGE K2S_LINUX_ONLY K2S_WORKER_CPU_COUNT K2S_WORKER_MEMORY K2S_WORKER_DISK_SIZE K2S_WINDOWS_QCOW2_PATH
+  export K2S_INSTALL_DIR K2S_CONFIG_DIR K2S_VERSION K2S_CLUSTER_NAME K2S_CONTROL_PLANE_HOSTNAME K2S_PROXY K2S_NO_PROXY K2S_SKIP_START K2S_SKIP_PURGE K2S_NO_RESTART K2S_STOP_AUTHORIZED K2S_LINUX_ONLY K2S_WORKER_CPU_COUNT K2S_WORKER_MEMORY K2S_WORKER_DISK_SIZE K2S_WINDOWS_QCOW2_PATH
 }
 
 k2s_lock_and_run() {
@@ -54,14 +69,19 @@ k2s_merge_no_proxy() {
 }
 
 k2s_require_host() {
-  k2s_require_root || return 3
+  [[ ${EUID} -eq 0 ]] || { k2s_log_prereq_failure 'K2s Linux host operations must be run as root.'; return 3; }
   k2s_require_install_dir || return 1
-  [[ $(. /etc/os-release; printf '%s-%s' "$ID" "$VERSION_ID") == debian-13* ]] || return 3
+  [[ $(. /etc/os-release; printf '%s-%s' "$ID" "$VERSION_ID") == debian-13* ]] || { k2s_log_prereq_failure 'K2s native Linux hosts require Debian 13.'; return 3; }
   local tool
   for tool in jq flock systemctl apt-get dpkg modprobe sysctl chattr lsattr ip ss; do
-    k2s_require_command "$tool" || return 4
+    command -v "$tool" >/dev/null 2>&1 || { k2s_log_prereq_failure "Required command is not available: $tool"; return 4; }
   done
-  [[ $(wc -l < /proc/swaps) -le 1 ]] || return 3
+  for tool in ssh ssh-keygen; do
+    command -v "$tool" >/dev/null 2>&1 || { k2s_log_prereq_failure "Required command $tool is not available. Install the package openssh-client."; return 4; }
+  done
+  # The kube-apiserver client certificate for the ClusterIP webhook is issued with openssl (clusterip-webhook-auth.sh).
+  command -v openssl >/dev/null 2>&1 || { k2s_log_prereq_failure 'Required command openssl is not available. Install the package openssl.'; return 4; }
+  [[ $(wc -l < /proc/swaps) -le 1 ]] || { k2s_log_prereq_failure 'Swap must be disabled on the host.'; return 3; }
 }
 
 k2s_windows_worker_install() {
@@ -118,21 +138,119 @@ k2s_enable_host_ssh() {
   systemctl enable --now ssh || { k2s_log WARN 'Could not enable the native Debian host SSH service.'; return 0; }
 }
 
+k2s_clusterip_webhook_auth_script() {
+  printf '%s\n' "$K2S_INSTALL_DIR/lib/modules/windows/node/k2s.node.module/linuxnode/distros/scripts/clusterip-webhook-auth.sh"
+}
+
+k2s_clusterip_webhook_auth_exit_reason() {
+  case "$1" in
+    1) printf '%s' 'failed' ;;
+    2) printf '%s' 'usage error' ;;
+    3) printf '%s' 'conflict with existing configuration; nothing was changed' ;;
+    4) printf '%s' 'missing prerequisite' ;;
+    5) printf '%s' 'failed; the previous configuration was restored and verified' ;;
+    6) printf '%s' 'failed; restoring the previous configuration could NOT be confirmed' ;;
+    *) printf '%s' 'failed with an unexpected exit code' ;;
+  esac
+}
+
+# Runs one command of clusterip-webhook-auth.sh (mutual TLS between kube-apiserver and the ClusterIP webhook).
+# Succeeds only with exit code 0 and the success marker on the last output line.
+k2s_clusterip_webhook_auth() {
+  local command="$1" script output exit_code=0 last_line
+  shift
+  script=$(k2s_clusterip_webhook_auth_script)
+  [[ -f "$script" && ! -L "$script" ]] || { k2s_log ERROR "[ClusterIP-Webhook] Provisioning script is missing: $script"; return 1; }
+  output=$(bash "$script" "$command" "$@" 2>&1) || exit_code=$?
+  K2S_WEBHOOK_AUTH_OUTPUT="$output"
+  [[ -z "$output" ]] || printf '%s\n' "$output" | k2s_log_output
+  last_line=$(printf '%s\n' "$output" | awk 'NF { line = $0 } END { print line }')
+  if (( exit_code == 0 )) && [[ "$last_line" == "K2S-WEBHOOK-AUTH-OK:$command" ]]; then
+    k2s_log INFO "[ClusterIP-Webhook] clusterip-webhook-auth.sh $command succeeded."
+    return 0
+  fi
+  if (( exit_code == 0 )); then
+    k2s_log ERROR "[ClusterIP-Webhook] clusterip-webhook-auth.sh $command ended without its success marker; treating it as failed."
+    return 1
+  fi
+  k2s_log ERROR "[ClusterIP-Webhook] clusterip-webhook-auth.sh $command: $(k2s_clusterip_webhook_auth_exit_reason "$exit_code") (exit code $exit_code). See $K2S_LOG_FILE."
+  return "$exit_code"
+}
+
+# verify may be inconclusive because of concurrent admissions; it is repeated once in that case only.
+k2s_clusterip_webhook_verify() {
+  local exit_code=0
+  k2s_clusterip_webhook_auth verify || exit_code=$?
+  (( exit_code != 0 )) || return 0
+  if printf '%s\n' "$K2S_WEBHOOK_AUTH_OUTPUT" | grep -qx 'K2S-WEBHOOK-AUTH-VERIFY:inconclusive'; then
+    k2s_log WARN '[ClusterIP-Webhook] The webhook verification was inconclusive; repeating it once.'
+    exit_code=0
+    k2s_clusterip_webhook_auth verify || exit_code=$?
+  fi
+  return "$exit_code"
+}
+
+k2s_clusterip_webhook_diagnostics() {
+  k2s_kubectl -n k2s-webhook get pods -o wide 2>&1 | k2s_log_output || true
+  k2s_kubectl -n k2s-webhook get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 | k2s_log_output || true
+}
+
+# Deploys the ClusterIP allocation webhook with mutual TLS: the webhook requires the kube-apiserver client
+# certificate (--client-ca-file from ConfigMap clusterip-webhook-client-ca), so the credentials, the kube-apiserver
+# admission configuration and the published client CA must exist before the Deployment is applied.
+k2s_deploy_clusterip_webhook() {
+  local manifest_dir="$K2S_INSTALL_DIR/lib/manifests/clusterip-webhook" manifest command
+  k2s_log INFO '[ClusterIP-Webhook] Deploying ClusterIP allocation webhook.'
+  for manifest in namespace.yaml rbac.yaml; do
+    k2s_kubectl apply -f "$manifest_dir/$manifest" || return 1
+  done
+  k2s_log INFO '[ClusterIP-Webhook] Provisioning kube-apiserver client credentials for the webhook (mutual TLS).'
+  for command in provision ensure-apiserver publish; do
+    k2s_clusterip_webhook_auth "$command" || return $?
+  done
+  if [[ -n $(k2s_kubectl get mutatingwebhookconfiguration k2s-webhook --ignore-not-found -o name) ]]; then
+    k2s_log INFO '[ClusterIP-Webhook] MutatingWebhookConfiguration k2s-webhook exists; keeping its caBundle.'
+  else
+    k2s_kubectl apply -f "$manifest_dir/webhook-config.yaml" || return 1
+  fi
+  local rendered_deployment linux_service windows_service
+  linux_service=$(k2s_cfg '.smallsetup.servicesCIDRLinux') || return 1
+  windows_service=$(k2s_cfg '.smallsetup.servicesCIDRWindows') || return 1
+  rendered_deployment=$(mktemp)
+  sed "s|--linux-subnet=172.21.0.0/24|--linux-subnet=$linux_service|;s|--windows-subnet=172.21.1.0/24|--windows-subnet=$windows_service|" "$manifest_dir/deployment.yaml" > "$rendered_deployment" || { rm -f "$rendered_deployment"; return 1; }
+  k2s_kubectl apply -f "$rendered_deployment" || { rm -f "$rendered_deployment"; return 1; }
+  rm -f "$rendered_deployment"
+  if ! k2s_kubectl -n k2s-webhook rollout status deployment/clusterip-webhook --timeout=120s; then
+    k2s_log ERROR '[ClusterIP-Webhook] ClusterIP webhook rollout did not complete. Capturing pod and event diagnostics.'
+    k2s_clusterip_webhook_diagnostics
+    return 1
+  fi
+  k2s_log INFO '[ClusterIP-Webhook] Verifying webhook mutual TLS.'
+  k2s_clusterip_webhook_verify
+}
+
 k2s_install_cluster() {
   [[ ! -e /etc/kubernetes/admin.conf ]] || return 5
   k2s_log INFO 'Validating native Debian 13 host prerequisites.'
   k2s_require_host || return $?
   k2s_merge_no_proxy || return $?
   if [[ "$K2S_LINUX_ONLY" != true ]]; then
+    k2s_log INFO 'Preflighting managed KVM Windows worker.'
+    k2s_windows_worker_preflight_host || return $?
     k2s_windows_worker_install_host_dependencies || return $?
+    k2s_windows_worker_preflight_tools || return $?
   fi
   k2s_log INFO 'Configuring K2s proxy compatibility network.'
   k2s_proxy_network_install || return $?
+  k2s_log INFO 'Ensuring the K2s SSH key pair.'
+  k2s_ssh_ensure_key || return $?
   k2s_enable_host_ssh || return $?
   k2s_log INFO 'Configuring K2s HTTP proxy service.'
   k2s_proxy_install || return $?
+  k2s_proxy_config_write || return $?
   k2s_log INFO 'Provisioning Kubernetes and CRI-O packages.'
   k2s_packages_install || return $?
+  k2s_crio_configure_mirror_registries || return $?
   k2s_log INFO 'Initializing the Kubernetes control plane.'
   k2s_control_plane_install || return $?
   k2s_log INFO 'Binding kube-proxy to the configured KubeSwitch IPv4 address.'
@@ -146,28 +264,11 @@ k2s_install_cluster() {
   k2s_log INFO 'Waiting for Flannel CNI to become ready.'
   if ! k2s_kubectl -n kube-flannel rollout status daemonset/kube-flannel-ds --timeout=120s; then
     k2s_log ERROR 'Flannel did not become ready. Capturing pod and event diagnostics.'
-    k2s_kubectl -n kube-flannel get pods -o wide 2>&1 | tee -a "$K2S_LOG_FILE" || true
-    k2s_kubectl -n kube-flannel get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 | tee -a "$K2S_LOG_FILE" || true
+    k2s_kubectl -n kube-flannel get pods -o wide 2>&1 | k2s_log_output || true
+    k2s_kubectl -n kube-flannel get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 | k2s_log_output || true
     return 1
   fi
-  k2s_log INFO 'Deploying ClusterIP allocation webhook.'
-  for manifest in namespace.yaml rbac.yaml webhook-config.yaml; do
-    k2s_kubectl apply -f "$K2S_INSTALL_DIR/lib/manifests/clusterip-webhook/$manifest" || return 1
-  done
-  local deployment rendered_deployment linux_service windows_service
-  deployment="$K2S_INSTALL_DIR/lib/manifests/clusterip-webhook/deployment.yaml"
-  linux_service=$(k2s_cfg '.smallsetup.servicesCIDRLinux') || return 1
-  windows_service=$(k2s_cfg '.smallsetup.servicesCIDRWindows') || return 1
-  rendered_deployment=$(mktemp)
-  sed "s|--linux-subnet=172.21.0.0/24|--linux-subnet=$linux_service|;s|--windows-subnet=172.21.1.0/24|--windows-subnet=$windows_service|" "$deployment" > "$rendered_deployment" || return 1
-  k2s_kubectl apply -f "$rendered_deployment" || { rm -f "$rendered_deployment"; return 1; }
-  rm -f "$rendered_deployment"
-  if ! k2s_kubectl -n k2s-webhook rollout status deployment/clusterip-webhook --timeout=120s; then
-    k2s_log ERROR 'ClusterIP webhook rollout did not complete. Capturing pod and event diagnostics.'
-    k2s_kubectl -n k2s-webhook get pods -o wide 2>&1 | tee -a "$K2S_LOG_FILE" || true
-    k2s_kubectl -n k2s-webhook get events --sort-by=.lastTimestamp 2>&1 | tail -n 40 | tee -a "$K2S_LOG_FILE" || true
-    return 1
-  fi
+  k2s_deploy_clusterip_webhook || return $?
   k2s_log INFO 'Installing bundled Linux control-plane tools.'
   k2s_install_control_plane_tools || return $?
   k2s_kubectl taint nodes --all node-role.kubernetes.io/control-plane- || true
@@ -179,6 +280,7 @@ k2s_install_cluster() {
 }
 
 k2s_start_cluster() {
+  local start_worker="${1:-true}"
   k2s_log INFO 'Starting native Debian 13 K2s services.'
   if [[ "$K2S_LINUX_ONLY" == true ]]; then
     systemctl start k2s-proxy-network || return 1
@@ -194,9 +296,178 @@ k2s_start_cluster() {
     sleep 3
   done
   k2s_dns_start
-  [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_start
+  [[ "$K2S_LINUX_ONLY" == true || "$start_worker" != true ]] || k2s_windows_worker_start
 }
-k2s_stop_cluster() { [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop || true; k2s_dns_stop; systemctl stop kubelet 2>/dev/null || true; systemctl stop crio k2s-httpproxy k2s-proxy-network 2>/dev/null || true; }
+
+k2s_stop_cluster() {
+  [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop || true
+  k2s_dns_stop
+  systemctl stop kubelet 2>/dev/null || true
+  k2s_log INFO 'Stopping all pods.'
+  k2s_crio_stop_pods
+  systemctl stop crio k2s-httpproxy k2s-proxy-network 2>/dev/null || true
+  k2s_wait_for_api_port_release || k2s_log WARN 'Port 6443 is still in use after stopping K2s.'
+}
+
+K2S_COMPACT_TEMPORARY_DISK=
+K2S_COMPACT_CONVERT_PID=
+K2S_COMPACT_DOMAIN_XML=
+K2S_COMPACT_DOMAIN_UNDEFINED=false
+K2S_COMPACT_STOP_ATTEMPTED=false
+K2S_COMPACT_WAS_WORKER_RUNNING=false
+K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING=false
+
+k2s_control_plane_state() {
+  local service state running=false
+  for service in kubelet crio k2s-httpproxy; do
+    state=$(systemctl show --property=ActiveState --value "$service") || {
+      k2s_log ERROR "Cannot determine the control-plane state from service '$service'."
+      return 1
+    }
+    case "$state" in
+      active|activating|reloading|maintenance) running=true ;;
+      inactive|failed|deactivating) ;;
+      *)
+        k2s_log ERROR "Cannot determine the control-plane state from service '$service' (state '${state:-unknown}')."
+        return 1
+        ;;
+    esac
+  done
+  if [[ "$running" == true ]]; then
+    printf 'running\n'
+  else
+    printf 'stopped\n'
+  fi
+}
+
+k2s_compact_restart_prior_state() {
+  if [[ "$K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING" == true ]]; then
+    k2s_start_cluster "$K2S_COMPACT_WAS_WORKER_RUNNING"
+  elif [[ "$K2S_COMPACT_WAS_WORKER_RUNNING" == true ]]; then
+    k2s_windows_worker_network_create || return 1
+    k2s_windows_worker_start
+  fi
+}
+
+k2s_compact_cleanup() {
+  local cleanup_status=0
+  if [[ -n "$K2S_COMPACT_CONVERT_PID" ]]; then
+    kill -TERM "$K2S_COMPACT_CONVERT_PID" 2>/dev/null || true
+    wait "$K2S_COMPACT_CONVERT_PID" 2>/dev/null || true
+    K2S_COMPACT_CONVERT_PID=
+  fi
+  if [[ -n "$K2S_COMPACT_TEMPORARY_DISK" ]]; then
+    rm -f -- "$K2S_COMPACT_TEMPORARY_DISK" || cleanup_status=1
+    K2S_COMPACT_TEMPORARY_DISK=
+  fi
+  if [[ -n "$K2S_COMPACT_DOMAIN_XML" ]]; then
+    k2s_windows_worker_compact_restore_domain || cleanup_status=1
+  fi
+  if [[ "$K2S_COMPACT_STOP_ATTEMPTED" == true ]]; then
+    if [[ "$K2S_NO_RESTART" == true ]]; then
+      K2S_COMPACT_STOP_ATTEMPTED=false
+      k2s_log INFO 'Cluster not restarted (--no-restart specified). To restart: k2s start'
+    else
+      k2s_log INFO 'Restarting the cluster to its previous state.'
+      if k2s_compact_restart_prior_state; then
+        K2S_COMPACT_STOP_ATTEMPTED=false
+      else
+        k2s_log ERROR 'Restarting the cluster failed. Start it manually with: k2s start'
+        cleanup_status=1
+      fi
+    fi
+  fi
+  return "$cleanup_status"
+}
+
+k2s_compact_handle_signal() {
+  local signal="$1" exit_code=130
+  [[ "$signal" != TERM ]] || exit_code=143
+  [[ "$signal" != HUP ]] || exit_code=129
+  trap - INT TERM HUP
+  k2s_log WARN "Compaction interrupted by $signal; cleaning up."
+  k2s_compact_cleanup || true
+  exit "$exit_code"
+}
+
+# The managed Windows worker is the only VM on a Linux host, so its QCOW2 overlay
+# is the disk to compact. Like the Windows-host VHDX compaction, the whole
+# cluster is stopped while the disk is rewritten and restarted afterwards.
+k2s_compact_cluster() {
+  if [[ "$K2S_LINUX_ONLY" == true ]]; then
+    k2s_log ERROR 'Linux-only setups have no VM disk to compact; the control plane runs natively on the host.'
+    return 2
+  fi
+  k2s_windows_worker_compact_recover_domain || return $?
+  local disk state control_plane_state result=0 cleanup_result
+  disk=$(k2s_windows_worker_disk) || return $?
+  k2s_log INFO "Windows worker disk: $disk"
+  k2s_windows_worker_compact_preflight "$disk" || return $?
+  K2S_COMPACT_TEMPORARY_DISK=
+  K2S_COMPACT_CONVERT_PID=
+  K2S_COMPACT_DOMAIN_XML=
+  K2S_COMPACT_DOMAIN_UNDEFINED=false
+  K2S_COMPACT_STOP_ATTEMPTED=false
+  K2S_COMPACT_WAS_WORKER_RUNNING=false
+  K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING=false
+  trap 'k2s_compact_handle_signal INT' INT
+  trap 'k2s_compact_handle_signal TERM' TERM
+  trap 'k2s_compact_handle_signal HUP' HUP
+
+  if ! state=$(k2s_windows_worker_domain_state); then
+    k2s_log ERROR 'Cannot determine the Windows worker state; refusing to compact its disk.'
+    result=1
+  elif [[ "$state" == running ]]; then
+    K2S_COMPACT_WAS_WORKER_RUNNING=true
+  elif [[ "$state" != 'shut off' ]]; then
+    k2s_log ERROR "The Windows worker is in state '${state:-unknown}'. Compaction requires it to be running or shut off."
+    result=1
+  fi
+  if (( result == 0 )); then
+    if ! control_plane_state=$(k2s_control_plane_state); then
+      result=1
+    elif [[ "$control_plane_state" == running ]]; then
+      K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING=true
+    fi
+  fi
+  if (( result == 0 )) &&
+    { [[ "$K2S_COMPACT_WAS_WORKER_RUNNING" == true ]] || [[ "$K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING" == true ]]; } &&
+    [[ "$K2S_STOP_AUTHORIZED" != true ]]; then
+    k2s_log ERROR 'The cluster is running, but stopping it was not authorized. Rerun with --yes to authorize stopping.'
+    result=1
+  fi
+  if (( result == 0 )) && [[ "$K2S_COMPACT_WAS_WORKER_RUNNING" == true ]]; then
+    k2s_log INFO 'Trimming free space inside the Windows worker.'
+    k2s_windows_worker_trim || k2s_log WARN 'Trimming free space inside the Windows worker failed; continuing with the compaction.'
+  fi
+  if (( result == 0 )) &&
+    { [[ "$K2S_COMPACT_WAS_WORKER_RUNNING" == true ]] || [[ "$K2S_COMPACT_WAS_CONTROL_PLANE_RUNNING" == true ]]; }; then
+    k2s_log INFO 'Stopping the cluster for the compaction.'
+    K2S_COMPACT_STOP_ATTEMPTED=true
+    k2s_stop_cluster
+    if ! state=$(k2s_windows_worker_domain_state) || [[ "$state" != 'shut off' ]]; then
+      k2s_log ERROR "The Windows worker is in state '${state:-unknown}' after stopping the cluster; cannot compact its disk."
+      result=1
+    fi
+    if ! control_plane_state=$(k2s_control_plane_state) || [[ "$control_plane_state" != stopped ]]; then
+      k2s_log ERROR "The control plane is in state '${control_plane_state:-unknown}' after stopping the cluster; cannot compact its disk."
+      result=1
+    fi
+  elif (( result == 0 )); then
+    k2s_log INFO 'The Windows worker and control plane are stopped; skipping the cluster stop.'
+  fi
+  if (( result == 0 )); then
+    k2s_windows_worker_compact_disk "$disk" || result=$?
+  fi
+  if k2s_compact_cleanup; then
+    :
+  else
+    cleanup_result=$?
+    (( result != 0 )) || result=$cleanup_result
+  fi
+  trap - INT TERM HUP
+  return "$result"
+}
 
 k2s_wait_for_api_port_release() {
   local deadline=$((SECONDS + 60))
@@ -215,14 +486,14 @@ k2s_stop_cluster_for_uninstall() {
   # Stop static-pod containers before CRI-O is disabled so kube-apiserver
   # releases port 6443 deterministically for the next installation.
   if command -v crictl >/dev/null 2>&1; then
-    for container_id in $(crictl --runtime-endpoint unix:///var/run/crio/crio.sock ps -q 2>/dev/null); do
-      crictl --runtime-endpoint unix:///var/run/crio/crio.sock stop "$container_id" 2>/dev/null || true
-      crictl --runtime-endpoint unix:///var/run/crio/crio.sock rm "$container_id" 2>/dev/null || true
+    for container_id in $(k2s_crictl ps -q 2>/dev/null); do
+      k2s_crictl stop "$container_id" 2>/dev/null || true
+      k2s_crictl rm "$container_id" 2>/dev/null || true
     done
     # Remove any residual pods/containers (etcd, apiserver, etc.) that would otherwise be
     # resumed on the next start and keep control-plane ports (6443/2379/2380/10257/10259) bound.
-    crictl --runtime-endpoint unix:///var/run/crio/crio.sock rm -fa 2>/dev/null || true
-    crictl --runtime-endpoint unix:///var/run/crio/crio.sock rmp -fa 2>/dev/null || true
+    k2s_crictl rm -fa 2>/dev/null || true
+    k2s_crictl rmp -fa 2>/dev/null || true
   fi
   systemctl disable --now crio 2>/dev/null || true
   systemctl stop k2s-httpproxy k2s-proxy-network 2>/dev/null || true
@@ -251,7 +522,9 @@ k2s_uninstall_cluster() {
   ip link delete cni0 2>/dev/null || true
   ip link delete flannel.1 2>/dev/null || true
   rm -f /etc/systemd/system/k2s-dnsproxy.service /etc/k2s/dnsproxy.yaml /etc/systemd/system/kubelet.service.d/20-k2s-logging.conf
+  k2s_crio_remove_mirror_registries
   k2s_proxy_cleanup || return $?
+  [[ "$K2S_SKIP_PURGE" == true ]] || k2s_ssh_remove_key || true
   rm -rf "$K2S_CONFIG_DIR"
 }
 
@@ -260,10 +533,8 @@ k2s_dispatch_lifecycle() {
   shift
 
   k2s_load_operation "$@" || return $?
-  k2s_initialize_logging
+  k2s_initialize_logging --capture
   k2s_log INFO "Starting native Debian 13 lifecycle operation: $operation"
-  export K2S_LOG_STREAMED=true
-  exec > >(tee -a "$K2S_LOG_FILE") 2>&1
   trap 'exit_code=$?; k2s_log ERROR "Native Debian 13 lifecycle operation failed at shell line $LINENO (exit code $exit_code)"' ERR
   if k2s_lock_and_run "k2s_${operation}_cluster"; then
     k2s_log INFO "Completed native Debian 13 lifecycle operation: $operation"

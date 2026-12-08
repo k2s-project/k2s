@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText:  © 2026 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 
 //go:build windows
 
@@ -42,7 +42,7 @@ func (o *WindowsOrchestrator) Install(config InstallConfig) error {
 		cmd += " -WSL"
 	}
 	if config.Proxy != "" {
-		cmd += " -Proxy " + config.Proxy
+		cmd += " -Proxy " + utils.EscapeWithSingleQuotes(config.Proxy)
 	}
 	if config.AdditionalHooksDir != "" {
 		cmd += " -AdditionalHooksDir " + utils.EscapeWithSingleQuotes(config.AdditionalHooksDir)

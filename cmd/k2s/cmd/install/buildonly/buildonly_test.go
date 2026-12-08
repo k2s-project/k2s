@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText:  © 2026 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 
 package buildonly
 
@@ -87,7 +87,7 @@ var _ = Describe("buildonly", func() {
 		Context("with all switches", func() {
 			It("returns expected command", func() {
 				const staticPartOfExpectedCmd = `\lib\scripts\windows\buildonly\install\install.ps1' -MasterVMProcessorCount 5 -MasterVMMemory 6GB -MasterDiskSize 7GB` +
-					` -Proxy my_proxy -ShowLogs -DeleteFilesForOfflineInstallation -ForceOnlineInstallation -WSL -AppendLogFile`
+					` -Proxy 'my_proxy' -ShowLogs -DeleteFilesForOfflineInstallation -ForceOnlineInstallation -WSL -AppendLogFile`
 				expected := "&'" + utils.InstallDir() + staticPartOfExpectedCmd
 
 				config := &ic.InstallConfig{

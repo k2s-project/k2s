@@ -1,5 +1,5 @@
-// SPDX-FileCopyrightText:  © 2025 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-FileCopyrightText:  © 2026 The K2s Authors
+// SPDX-License-Identifier: Apache-2.0
 
 //go:build linux
 
@@ -7,47 +7,77 @@ package provider
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
-	linuxlifecycle "github.com/k2s-project/k2s/internal/linux/lifecycle"
+	"github.com/k2s-project/k2s/internal/linux/lifecycle"
+	"github.com/k2s-project/k2s/internal/output"
 )
 
 type linuxClusterProvider struct {
 	installDir string
 	configDir  string
+	stdWriter  output.StreamWriter
 }
 
 func newLinuxClusterProvider(cfg ProviderConfig) *linuxClusterProvider {
 	return &linuxClusterProvider{
 		installDir: cfg.InstallDir,
 		configDir:  cfg.ConfigDir,
+		stdWriter:  cfg.StdWriter,
 	}
 }
 
 func (p *linuxClusterProvider) Install(cfg ClusterInstallConfig) error {
-	return linuxlifecycle.Execute("Install", linuxlifecycle.Operation{
-		InstallDir: cfg.InstallDir, ConfigDir: cfg.ConfigDir, Version: cfg.Version,
-		ClusterName: cfg.ClusterName, ControlPlaneHostname: cfg.ControlPlaneHostname,
-		Proxy: cfg.Proxy, NoProxy: cfg.NoProxy, SkipStart: cfg.SkipStart, LinuxOnly: cfg.LinuxOnly,
-		WorkerCPUCount: cfg.WorkerCPUCount, WorkerMemory: cfg.WorkerMemory,
-		WorkerDiskSize: cfg.WorkerDiskSize, WindowsQCOW2Path: cfg.WindowsQCOW2Path,
-	})
+	if cfg.StdWriter == nil {
+		return errors.New("install requires a StdWriter")
+	}
+
+	return lifecycle.Execute("Install", lifecycle.Operation{
+		InstallDir:           cfg.InstallDir,
+		ConfigDir:            cfg.ConfigDir,
+		Version:              cfg.Version,
+		ClusterName:          cfg.ClusterName,
+		ControlPlaneHostname: cfg.ControlPlaneHostname,
+		Proxy:                cfg.Proxy,
+		NoProxy:              cfg.NoProxy,
+		SkipStart:            cfg.SkipStart,
+		LinuxOnly:            cfg.LinuxOnly,
+		WorkerCPUCount:       cfg.WorkerCPUCount,
+		WorkerMemory:         cfg.WorkerMemory,
+		WorkerDiskSize:       cfg.WorkerDiskSize,
+		WindowsQCOW2Path:     cfg.WindowsQCOW2Path,
+	}, cfg.StdWriter, cfg.ShowLogs)
 }
 
 func (p *linuxClusterProvider) Uninstall(cfg ClusterUninstallConfig) error {
-	return linuxlifecycle.Execute("Uninstall", linuxlifecycle.Operation{InstallDir: p.installDir, ConfigDir: cfg.ConfigDir, LinuxOnly: cfg.LinuxOnly, SkipPurge: cfg.SkipPurge})
+	return lifecycle.Execute("Uninstall", lifecycle.Operation{
+		InstallDir: p.installDir,
+		ConfigDir:  cfg.ConfigDir,
+		LinuxOnly:  cfg.LinuxOnly,
+		SkipPurge:  cfg.SkipPurge,
+	}, p.stdWriter, cfg.ShowLogs)
 }
 
 func (p *linuxClusterProvider) Start(cfg ClusterStartConfig) error {
-	return linuxlifecycle.Execute("Start", linuxlifecycle.Operation{InstallDir: p.installDir, ConfigDir: p.configDir, LinuxOnly: cfg.LinuxOnly})
+	return lifecycle.Execute("Start", lifecycle.Operation{
+		InstallDir: p.installDir,
+		ConfigDir:  p.configDir,
+		LinuxOnly:  cfg.LinuxOnly,
+	}, p.stdWriter, cfg.ShowLogs)
 }
 
 func (p *linuxClusterProvider) Stop(cfg ClusterStopConfig) error {
-	return linuxlifecycle.Execute("Stop", linuxlifecycle.Operation{InstallDir: p.installDir, ConfigDir: p.configDir, LinuxOnly: cfg.LinuxOnly})
+	return lifecycle.Execute("Stop", lifecycle.Operation{
+		InstallDir: p.installDir,
+		ConfigDir:  p.configDir,
+		LinuxOnly:  cfg.LinuxOnly,
+	}, p.stdWriter, cfg.ShowLogs)
 }
 
 func (p *linuxClusterProvider) Status(_ ClusterStatusConfig) (*ClusterStatus, error) {
@@ -156,12 +186,7 @@ func gatherNodeStatus() ([]NodeStatus, error) {
 			},
 		}
 
-		for label := range n.Metadata.Labels {
-			if strings.HasPrefix(label, "node-role.kubernetes.io/") {
-				node.Role = strings.TrimPrefix(label, "node-role.kubernetes.io/")
-				break
-			}
-		}
+		node.Role = nodeRole(n.Metadata.Labels)
 
 		for _, cond := range n.Status.Conditions {
 			if cond.Type == "Ready" {
@@ -192,6 +217,27 @@ func gatherNodeStatus() ([]NodeStatus, error) {
 	}
 
 	return nodes, nil
+}
+
+// nodeRole follows Get-NodeRole on a Windows host: control-plane label, then kubernetes.io/role.
+func nodeRole(labels map[string]string) string {
+	if _, ok := labels["node-role.kubernetes.io/control-plane"]; ok {
+		return "control-plane"
+	}
+	if role := labels["kubernetes.io/role"]; role != "" {
+		return role
+	}
+	var roles []string
+	for label := range labels {
+		if role, ok := strings.CutPrefix(label, "node-role.kubernetes.io/"); ok && role != "" {
+			roles = append(roles, role)
+		}
+	}
+	slices.Sort(roles)
+	if len(roles) == 0 {
+		return ""
+	}
+	return roles[0]
 }
 
 type k8sPodListItems struct {

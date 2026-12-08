@@ -42,14 +42,21 @@ EOF
 }
 
 k2s_proxy_install() {
-  local gateway pod service primary args network_dependencies
+  local gateway pod service primary args network_dependencies container_bridge
   gateway=$(k2s_cfg '.smallsetup.kubeSwitch')
   pod=$(k2s_cfg '.smallsetup.podNetworkCIDR')
   service=$(k2s_cfg '.smallsetup.servicesCIDR')
+  # 10.88.0.0/16 is the default CNI/Netavark bridge subnet for CRI-O and Buildah containers.
+  # Traffic from this bridge is intentionally permitted so container image builds (such as
+  # RUN steps during buildah bud) can access the HTTP proxy.
+  container_bridge=$(k2s_cfg '.smallsetup.crioBridgeCIDR // empty' 2>/dev/null || true)
+  if [[ -z "$container_bridge" ]]; then
+    container_bridge='10.88.0.0/16'
+  fi
   primary=$(ip -4 route get 1.1.1.1 | awk '/src/ {for(i=1;i<=NF;i++)if($i=="src"){print $(i+1);exit}}')
   [[ -x "$K2S_INSTALL_DIR/bin/httpproxy" && -n "$primary" ]] || return 1
 
-  args="--addr :8181 --allowed-cidr 127.0.0.0/8 --allowed-cidr $pod --allowed-cidr $service --allowed-cidr $(k2s_cfg '.smallsetup.masterNetworkCIDR') --allowed-cidr $primary/32"
+  args="--addr :8181 --allowed-cidr 127.0.0.0/8 --allowed-cidr $pod --allowed-cidr $service --allowed-cidr $(k2s_cfg '.smallsetup.masterNetworkCIDR') --allowed-cidr $primary/32 --allowed-cidr $container_bridge"
   [[ -n "$K2S_PROXY" ]] && args="$args --forwardproxy $K2S_PROXY"
   network_dependencies='After=network-online.target'
   [[ ${K2S_LINUX_ONLY:-true} == true ]] && network_dependencies='After=network-online.target k2s-proxy-network.service
@@ -77,6 +84,27 @@ EOF
   systemctl daemon-reload || return 1
   systemctl enable --now k2s-httpproxy
   systemctl restart k2s-httpproxy || return 1
+}
+
+# Same file and format as on a Windows host (Get-ProxyConfig); it may contain credentials.
+k2s_proxy_config_write() {
+  local file="$K2S_CONFIG_DIR/proxy.conf"
+  (umask 077 && printf 'http_proxy=%s\nhttps_proxy=%s\nno_proxy=%s\n' "$K2S_PROXY" "$K2S_PROXY" "$K2S_NO_PROXY" > "$file") || return 1
+  chmod 600 "$file"
+}
+
+# Prints the http_proxy of the proxy configuration; nothing without a configuration or proxy.
+k2s_proxy_config_http() {
+  local file="${1:-$K2S_CONFIG_DIR}/proxy.conf"
+  [[ -f $file ]] || return 0
+  sed -n 's/^http_proxy=//p' "$file" | head -n 1 | tr -d "\"'\r"
+}
+
+# Prints the no_proxy of the proxy configuration; nothing without a configuration.
+k2s_proxy_config_no_proxy() {
+  local file="${1:-$K2S_CONFIG_DIR}/proxy.conf"
+  [[ -f $file ]] || return 0
+  sed -n 's/^no_proxy=//p' "$file" | head -n 1 | tr -d "\"'\r"
 }
 
 k2s_proxy_cleanup() {

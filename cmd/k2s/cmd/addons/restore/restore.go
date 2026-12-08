@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText:  © 2026 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 
 package restore
 
@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -22,10 +21,11 @@ import (
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/common"
 	"github.com/k2s-project/k2s/cmd/k2s/utils"
 	cconfig "github.com/k2s-project/k2s/internal/contracts/config"
+	"github.com/k2s-project/k2s/internal/core/addonplacement"
 	"github.com/k2s-project/k2s/internal/core/addons"
 	"github.com/k2s-project/k2s/internal/core/config"
 	k2sos "github.com/k2s-project/k2s/internal/os"
-	"github.com/k2s-project/k2s/internal/providers/powershell"
+	"github.com/k2s-project/k2s/internal/provider"
 	"github.com/spf13/cobra"
 )
 
@@ -35,10 +35,16 @@ const (
 )
 
 type backupManifest struct {
-	K2sVersion     string   `json:"k2sVersion"`
-	Files          []string `json:"files"`
-	Addon          string   `json:"addon"`
-	Implementation string   `json:"implementation,omitempty"`
+	K2sVersion        string   `json:"k2sVersion"`
+	Files             []string `json:"files"`
+	Addon             string   `json:"addon"`
+	Implementation    string   `json:"implementation,omitempty"`
+	InfraNodeSelector string   `json:"infraNodeSelector,omitempty"`
+	StorageNode       string   `json:"storageNode,omitempty"`
+	Ingress           string   `json:"ingress,omitempty"`
+	OmitGrafana       *bool    `json:"omitGrafana,omitempty"`
+	OmitOpensearch    *bool    `json:"omitOpensearch,omitempty"`
+	OmitCertMgr       *bool    `json:"omitCertMgr,omitempty"`
 }
 
 var restoreExample = `
@@ -61,7 +67,7 @@ func NewCommand() *cobra.Command {
 		RunE:    runRestore,
 	}
 
-	cmd.Flags().StringP(fileFlagName, fileFlagShorthand, "", "Input zip file path (default: newest matching zip in C:\\Temp\\k2s\\Addons)")
+	cmd.Flags().StringP(fileFlagName, fileFlagShorthand, "", "Input zip file path (default: newest matching zip in the addons backup directory)")
 	cmd.Flags().SortFlags = false
 	cmd.Flags().PrintDefaults()
 
@@ -77,7 +83,7 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	}
 	ac.LogAddons(allAddons)
 
-	zipPath, err := getAndValidateZipPath(cmd, impl.AddonsCmdName)
+	zipPath, defaultArchive, err := getAndValidateZipPath(cmd, impl.AddonsCmdName)
 	if err != nil {
 		return err
 	}
@@ -95,7 +101,7 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	}
 	defer cleanup()
 
-	if err := extractZipToDir(zipPath, stagingDir); err != nil {
+	if err := extractZipToDirWithTrust(zipPath, stagingDir, defaultArchive); err != nil {
 		return err
 	}
 
@@ -106,12 +112,27 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	if err := validateManifestTargets(manifest, addon.Metadata.Name, impl.Name); err != nil {
 		return err
 	}
+	context := cmd.Context().Value(common.ContextKeyCmdContext).(*common.CmdContext)
+	restoreConfig := provider.AddonRestoreConfig{
+		AddonName:         addon.Metadata.Name,
+		Implementation:    impl.Name,
+		AddonDirectory:    impl.Directory,
+		BackupDir:         stagingDir,
+		EnableParams:      selectorEnableParams(addon.Metadata.Name, manifest),
+		InfraNodeSelector: strings.TrimSpace(manifest.InfraNodeSelector),
+	}
+	if manifest.OmitCertMgr != nil {
+		restoreConfig.Params = map[string]string{"omitcertmgr": strconv.FormatBool(*manifest.OmitCertMgr)}
+	}
 	if len(manifest.Files) == 0 {
 		slog.Info("Backup contains no files; restore will only (re)enable the addon", "addon", addon.Metadata.Name, "implementation", impl.Name)
 	}
 
 	runtimeConfig, err := ensureK8sContext(cmd)
 	if err != nil {
+		return err
+	}
+	if err := context.Providers().Addon.ValidateRestore(restoreConfig); err != nil {
 		return err
 	}
 	if isAddonEnabled(runtimeConfig, addon.Metadata.Name, impl.Name) {
@@ -123,31 +144,8 @@ func runRestore(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	enableScriptPath := filepath.Join(impl.Directory, "EnableForRestore.ps1")
-	useEnableForRestore := k2sos.PathExists(enableScriptPath)
-	if !useEnableForRestore {
-		enableScriptPath = filepath.Join(impl.Directory, "Enable.ps1")
-	}
-	if !k2sos.PathExists(enableScriptPath) {
-		return fmt.Errorf("Enable.ps1 not found for addon '%s'", impl.AddonsCmdName)
-	}
-	// Pass the staging directory to EnableForRestore scripts so they can read
-	// backup.json for addon-specific enable parameters (e.g. security addon
-	// flags like --type, --ingress, --omitKeycloak). Only EnableForRestore.ps1
-	// scripts accept -BackupDir; plain Enable.ps1 scripts do not.
-	if useEnableForRestore {
-		enableParams := []string{fmt.Sprintf(" -BackupDir %s", utils.EscapeWithSingleQuotes(stagingDir))}
-		if err := executeScript(enableScriptPath, outputFlag, enableParams...); err != nil {
-			return err
-		}
-	} else {
-		if err := executeScript(enableScriptPath, outputFlag); err != nil {
-			return err
-		}
-	}
-
-	restoreParams := []string{fmt.Sprintf(" -BackupDir %s", utils.EscapeWithSingleQuotes(stagingDir))}
-	if err := executeScript(restoreScriptPath, outputFlag, restoreParams...); err != nil {
+	restoreConfig.ShowOutput = outputFlag
+	if err := context.Providers().Addon.Restore(restoreConfig); err != nil {
 		return err
 	}
 
@@ -156,27 +154,64 @@ func runRestore(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func getAndValidateZipPath(cmd *cobra.Command, addonsCmdName string) (string, error) {
+func selectorEnableParams(addonName string, manifest backupManifest) []string {
+	var params []string
+	if addonplacement.SupportsAddon(addonName) && strings.TrimSpace(manifest.InfraNodeSelector) != "" {
+		params = append(params, fmt.Sprintf(" -InfraNodeSelector %s", utils.EscapeWithSingleQuotes(strings.TrimSpace(manifest.InfraNodeSelector))))
+		if storageNode := strings.TrimSpace(manifest.StorageNode); storageNode != "" {
+			params = append(params, fmt.Sprintf(" -StorageNode %s", utils.EscapeWithSingleQuotes(storageNode)))
+		}
+		if ingress := strings.TrimSpace(manifest.Ingress); ingress != "" && !strings.EqualFold(addonName, "dashboard") {
+			params = append(params, fmt.Sprintf(" -Ingress %s", utils.EscapeWithSingleQuotes(ingress)))
+		}
+		if manifest.OmitGrafana != nil {
+			params = append(params, fmt.Sprintf(" -OmitGrafana:%s", powershellBool(*manifest.OmitGrafana)))
+		}
+		if manifest.OmitOpensearch != nil {
+			params = append(params, fmt.Sprintf(" -OmitOpensearch:%s", powershellBool(*manifest.OmitOpensearch)))
+		}
+		if manifest.OmitCertMgr != nil && !strings.EqualFold(addonName, "ingress") {
+			params = append(params, fmt.Sprintf(" -OmitCertMgr:%s", powershellBool(*manifest.OmitCertMgr)))
+		}
+	}
+	if strings.EqualFold(addonName, "ingress") && manifest.OmitCertMgr != nil {
+		params = append(params, fmt.Sprintf(" -OmitCertMgr:%s", powershellBool(*manifest.OmitCertMgr)))
+	}
+	return params
+}
+
+func powershellBool(value bool) string {
+	if value {
+		return "$true"
+	}
+	return "$false"
+}
+
+func getAndValidateZipPath(cmd *cobra.Command, addonsCmdName string) (string, bool, error) {
 	zipPath, err := cmd.Flags().GetString(fileFlagName)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	zipPath = strings.TrimSpace(zipPath)
+	defaultArchive := zipPath == ""
 	if zipPath == "" {
 		latest, err := findLatestBackupZip(addonsCmdName)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		zipPath = latest
 	}
 	if !k2sos.PathExists(zipPath) {
-		return "", fmt.Errorf("backup file not found: %s", zipPath)
+		return "", false, fmt.Errorf("backup file not found: %s", zipPath)
 	}
-	return zipPath, nil
+	return zipPath, defaultArchive, nil
 }
 
 func findLatestBackupZip(addonsCmdName string) (string, error) {
-	backupDir := defaultAddonsBackupDir()
+	backupDir, err := ac.EnsureDefaultBackupDir()
+	if err != nil {
+		return "", err
+	}
 	safe := strings.NewReplacer(" ", "_", "\\\\", "_", "/", "_").Replace(addonsCmdName)
 	pattern := filepath.Join(backupDir, fmt.Sprintf("%s_backup_*.zip", safe))
 
@@ -211,10 +246,7 @@ func findLatestBackupZip(addonsCmdName string) (string, error) {
 }
 
 func defaultAddonsBackupDir() string {
-	if runtime.GOOS == "windows" {
-		return `C:\Temp\k2s\Addons`
-	}
-	return filepath.Join(os.TempDir(), "k2s", "Addons")
+	return ac.DefaultBackupDir()
 }
 
 func loadAddonAndImpl(args []string) (allAddons addons.Addons, addon addons.Addon, impl addons.Implementation, err error) {
@@ -232,7 +264,20 @@ func loadAddonAndImpl(args []string) (allAddons addons.Addons, addon addons.Addo
 }
 
 func createStagingDir(pattern string) (dir string, cleanup func(), err error) {
-	dir, err = os.MkdirTemp("", pattern)
+	parent, err := ac.EnsureAddonStagingDir()
+	if err != nil {
+		return "", nil, err
+	}
+	return createStagingDirIn(parent, pattern)
+}
+
+func createStagingDirIn(parent, pattern string) (dir string, cleanup func(), err error) {
+	if parent != "" {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return "", nil, fmt.Errorf("failed to create staging directory parent: %w", err)
+		}
+	}
+	dir, err = os.MkdirTemp(parent, pattern)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create temp dir: %w", err)
 	}
@@ -242,6 +287,14 @@ func createStagingDir(pattern string) (dir string, cleanup func(), err error) {
 func validateManifestTargets(manifest backupManifest, addonName, implementationName string) error {
 	if !strings.EqualFold(manifest.Addon, addonName) {
 		return fmt.Errorf("backup is for addon '%s', not '%s'", manifest.Addon, addonName)
+	}
+	if strings.TrimSpace(manifest.InfraNodeSelector) != "" && !addonplacement.SupportsAddon(addonName) {
+		return fmt.Errorf("addon '%s' cannot replay the backup's infrastructure placement; its installation owner is not integrated", addonName)
+	}
+	if manifest.InfraNodeSelector != "" {
+		if _, err := addonplacement.ParseSelector(manifest.InfraNodeSelector); err != nil {
+			return fmt.Errorf("invalid backup infrastructure placement: %w", err)
+		}
 	}
 	if addonName != implementationName {
 		if !strings.EqualFold(manifest.Implementation, implementationName) {
@@ -272,24 +325,6 @@ func ensureK8sContext(cmd *cobra.Command) (*cconfig.K2sRuntimeConfig, error) {
 
 func parseOutputFlag(cmd *cobra.Command) (bool, error) {
 	return strconv.ParseBool(cmd.Flags().Lookup(common.OutputFlagName).Value.String())
-}
-
-func executeScript(scriptPath string, outputFlag bool, params ...string) error {
-	psCmd := utils.FormatScriptFilePath(scriptPath)
-	allParams := make([]string, 0, len(params)+1)
-	allParams = append(allParams, params...)
-	if outputFlag {
-		allParams = append(allParams, " -ShowLogs")
-	}
-
-	cmdResult, err := powershell.ExecutePsWithStructuredResult[*common.CmdResult](psCmd, "CmdResult", common.NewPtermWriter(), allParams...)
-	if err != nil {
-		return err
-	}
-	if cmdResult.Failure != nil {
-		return cmdResult.Failure
-	}
-	return nil
 }
 
 func isAddonEnabled(runtimeConfig *cconfig.K2sRuntimeConfig, addonName, implementationName string) bool {
@@ -335,11 +370,15 @@ func readAndValidateManifest(manifestPath string) (backupManifest, error) {
 }
 
 func extractZipToDir(zipPath, destinationDir string) error {
-	r, err := zip.OpenReader(zipPath)
+	return extractZipToDirWithTrust(zipPath, destinationDir, false)
+}
+
+func extractZipToDirWithTrust(zipPath, destinationDir string, trustedDefault bool) error {
+	r, closeReader, err := openZipReader(zipPath, trustedDefault)
 	if err != nil {
 		return fmt.Errorf("failed to open zip: %w", err)
 	}
-	defer r.Close()
+	defer closeReader()
 
 	base, err := filepath.Abs(destinationDir)
 	if err != nil {

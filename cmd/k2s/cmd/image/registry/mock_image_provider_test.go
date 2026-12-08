@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText:  © 2026 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 
 package registry
 
@@ -59,12 +59,28 @@ func (m *mockImageProvider) Clean(config provider.ImageCleanConfig) error {
 	return m.Called(config).Error(0)
 }
 
+func (m *mockImageProvider) Repair(config provider.ImageRepairConfig) error {
+	return m.Called(config).Error(0)
+}
+
 func (m *mockImageProvider) RegistryAdd(config provider.ImageRegistryAddConfig) error {
 	return m.Called(config).Error(0)
 }
 
 func (m *mockImageProvider) RegistryRemove(config provider.ImageRegistryRemoveConfig) error {
 	return m.Called(config).Error(0)
+}
+
+func (m *mockImageProvider) RegistryList(ctx context.Context, config provider.ImageRegistryListConfig) ([]string, error) {
+	args := m.Called(ctx, config)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).([]string), args.Error(1)
+}
+
+func (m *mockImageProvider) ResetWinStorage(ctx context.Context, config provider.ImageResetWinStorageConfig) error {
+	return m.Called(ctx, config).Error(0)
 }
 
 func setupTestCmdContext(cmd *cobra.Command, mockImg *mockImageProvider, linuxOnly bool, cpHostname string) string {

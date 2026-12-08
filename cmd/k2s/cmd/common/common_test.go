@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText:  © 2026 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 
 package common
 
@@ -8,14 +8,16 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/go-logr/logr"
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
+	"github.com/k2s-project/k2s/internal/core/clusterconfig"
 	"github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/providers/kubeconfig"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v2"
 )
@@ -57,6 +59,33 @@ var _ = Describe("common", func() {
 			params := AppendNodesParam([]string{" -ImagePath 'image.tar'"}, " , , ")
 
 			Expect(params).To(Equal([]string{" -ImagePath 'image.tar'"}))
+		})
+
+		It("validates Linux-only node selectors without false-positiving on 'darwin'", func() {
+			installConfig := config.NewK2sInstallConfig("k2s", true, "1.0.0", false, false)
+			cpConfig := config.NewK2sControlPlaneConfig("darwin")
+			runtimeConfig := config.NewK2sRuntimeConfig(nil, installConfig, cpConfig)
+
+			Expect(ValidateNodeSelector("darwin", runtimeConfig)).To(Succeed())
+			Expect(ValidateNodeSelector("windows", runtimeConfig)).To(HaveOccurred())
+			Expect(ValidateNodeSelector("win-worker", runtimeConfig)).To(HaveOccurred())
+			Expect(ValidateNodeSelector("k2s-win-worker", runtimeConfig)).To(HaveOccurred())
+		})
+
+		It("allows configured external Linux workers and multi-node selectors from cluster.json on Linux-only setups", func() {
+			installConfig := config.NewK2sInstallConfig("k2s", true, "1.0.0", false, false)
+			cpConfig := config.NewK2sControlPlaneConfig("k2s-cp")
+			runtimeConfig := config.NewK2sRuntimeConfig(nil, installConfig, cpConfig)
+			clusterCfg := &clusterconfig.Cluster{
+				Nodes: []clusterconfig.Node{
+					{Name: "debian-worker-01", OS: clusterconfig.OsTypeLinux, Role: clusterconfig.RoleWorker},
+				},
+			}
+
+			Expect(validateNodeSelectorWithClusterConfig("debian-worker-01", runtimeConfig, clusterCfg)).To(Succeed())
+			Expect(validateNodeSelectorWithClusterConfig("k2s-cp,debian-worker-01", runtimeConfig, clusterCfg)).To(Succeed())
+			Expect(validateNodeSelectorWithClusterConfig("unknown-node", runtimeConfig, clusterCfg)).To(HaveOccurred())
+			Expect(validateNodeSelectorWithClusterConfig("k2s-cp,windows", runtimeConfig, clusterCfg)).To(HaveOccurred())
 		})
 	})
 
@@ -112,6 +141,10 @@ var _ = Describe("common", func() {
 
 			BeforeEach(func() {
 				kubeConfigDir = GinkgoT().TempDir()
+				originalAdminPath := linuxAdminKubeconfigPath
+				linuxAdminKubeconfigPath = filepath.Join(kubeConfigDir, "admin.conf")
+				DeferCleanup(func() { linuxAdminKubeconfigPath = originalAdminPath })
+				GinkgoT().Setenv("KUBECONFIG", "")
 			})
 
 			writeKubeConfig := func(currentContext, contextName, clusterName string) {
@@ -133,6 +166,9 @@ var _ = Describe("common", func() {
 
 				kubeConfigPath := filepath.Join(kubeConfigDir, kubeconfig.DefaultFileName)
 				Expect(os.WriteFile(kubeConfigPath, bytes, os.ModePerm)).To(Succeed())
+				if runtime.GOOS == "linux" && kubeConfigPath != linuxAdminKubeconfigPath {
+					Expect(os.WriteFile(linuxAdminKubeconfigPath, bytes, 0o600)).To(Succeed())
+				}
 			}
 
 			newSut := func() *CmdContext {
@@ -186,6 +222,35 @@ var _ = Describe("common", func() {
 
 					Expect(err).ToNot(HaveOccurred())
 				})
+			})
+
+			It("binds Linux kubectl to the validated kubeconfig", Label("unit"), func() {
+				if runtime.GOOS != "linux" {
+					Skip("Linux-specific kubeconfig binding")
+				}
+				writeKubeConfig("remote-context", "remote-context", "kubernetes")
+				adminContent := map[string]any{
+					"current-context": "my-context",
+					"contexts": []map[string]any{
+						{
+							"name": "my-context",
+							"context": map[string]any{
+								"cluster": "my-cluster",
+								"user":    "admin",
+							},
+						},
+					},
+				}
+				adminBytes, err := yaml.Marshal(adminContent)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(os.WriteFile(linuxAdminKubeconfigPath, adminBytes, 0o600)).To(Succeed())
+				GinkgoT().Setenv("KUBECONFIG", filepath.Join(kubeConfigDir, "other-config"))
+
+				sut := newSut()
+				err = sut.EnsureK2sK8sContext("my-cluster")
+
+				Expect(err).ToNot(HaveOccurred())
+				Expect(os.Getenv("KUBECONFIG")).To(Equal(linuxAdminKubeconfigPath))
 			})
 
 			When("the cluster context is not the current context", func() {

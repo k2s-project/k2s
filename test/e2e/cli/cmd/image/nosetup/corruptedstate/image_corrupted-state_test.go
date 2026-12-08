@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText:  © 2024 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 package corruptedstate
 
 import (
@@ -54,7 +54,7 @@ var _ = Describe("image", Ordered, func() {
 
 		currentDir, err := kos.ExecutableDir()
 		Expect(err).ToNot(HaveOccurred())
-		installDir := filepath.Join(currentDir, "..\\..\\..\\..\\..\\..\\..\\..")
+		installDir := filepath.Join(currentDir, "..", "..", "..", "..", "..", "..", "..", "..")
 
 		GinkgoWriter.Println("Current test dir: <", currentDir, ">, install dir: <", installDir, ">")
 

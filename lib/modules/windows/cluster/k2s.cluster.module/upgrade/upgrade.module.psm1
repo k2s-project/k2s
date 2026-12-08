@@ -297,7 +297,9 @@ function Import-NotNamespacedResources {
 		[Parameter(Mandatory = $false, HelpMessage = 'If set to true, any error during resource import will cause the operation to fail immediately')]
 		[bool] $ErrorOnFailure = $false,
 		[Parameter(Mandatory = $false, HelpMessage = 'Show all logs in terminal')]
-		[bool] $ShowLogs = $false
+		[bool] $ShowLogs = $false,
+		[Parameter(Mandatory = $false, HelpMessage = 'Resource types (file base names) that are skipped here and restored later by the caller')]
+		[string[]] $DeferredResourceTypes = @()
 	)
 
     Write-Log "Import not namespaced resources from existing cluster"
@@ -327,6 +329,12 @@ function Import-NotNamespacedResources {
     # Apply resources in order
     foreach ($resourceType in $orderedResourceTypes) {
         $file = Join-Path $folderResources "$resourceType.yaml"
+        if ($DeferredResourceTypes -contains $resourceType) {
+            if (Test-Path $file) {
+                Write-Log "[Restore] Deferring cluster resource: $resourceType (applied after addon re-enablement)"
+            }
+            continue
+        }
         if (Test-Path $file) {
             Write-Log "[Restore] Applying cluster resource: $resourceType"
             $output = & "$ExePath\kubectl.exe" apply --server-side --force-conflicts -f $file 2>&1
@@ -361,7 +369,7 @@ function Import-NotNamespacedResources {
 
     # Apply remaining unordered resources
     Get-ChildItem -Path $folderResources -Filter *.yaml | ForEach-Object {
-        if ($orderedResourceTypes -notcontains $_.BaseName) {
+        if ($orderedResourceTypes -notcontains $_.BaseName -and $DeferredResourceTypes -notcontains $_.BaseName) {
             $file = $_.FullName
             Write-Log "[Restore] Applying cluster resource: $($_.BaseName)"
             $output = & "$ExePath\kubectl.exe" apply --server-side --force-conflicts -f $file 2>&1
@@ -526,6 +534,86 @@ function Import-NamespacedResources {
     }
 
     return @{ Errors = $errors; Warnings = $warnings; WebhookFailures = $webhookFailures }
+}
+
+function Invoke-RestoreKubectl {
+	param (
+		[Parameter(Mandatory = $true)]
+		[string] $ExePath,
+		[Parameter(Mandatory = $true)]
+		[string[]] $Arguments
+	)
+	# with an inherited 'Stop' preference, Windows PowerShell 5.1 turns native stderr (e.g. AlreadyExists) into a terminating error
+	$previousErrorActionPreference = $ErrorActionPreference
+	$ErrorActionPreference = 'Continue'
+	try {
+		$output = & "$ExePath\kubectl.exe" @Arguments 2>&1
+		$exitCode = $LASTEXITCODE
+	}
+	finally {
+		$ErrorActionPreference = $previousErrorActionPreference
+	}
+	# ToString() keeps each stderr line as plain text (Out-String would decorate the first one with PowerShell error details)
+	$text = (@($output | ForEach-Object { $_.ToString() }) -join "`n").Trim()
+	return [pscustomobject]@{ Output = $text; ExitCode = $exitCode }
+}
+
+<#
+.SYNOPSIS
+Restores backed-up ClusterIssuers once cert-manager is available again.
+.DESCRIPTION
+ClusterIssuers are validated by the fail-closed cert-manager admission webhook, so they cannot be applied
+before addon re-enablement has installed cert-manager. Readiness is checked with the existing
+Wait-ForCertManagerAvailable ('cmctl check api', which performs a dry-run Certificate create through the webhook).
+Issuers are created, not applied: ClusterIssuers that already exist (e.g. created by the re-enabled addons of the
+new version) are left unchanged, so only issuers lost during the upgrade are restored. This is idempotent.
+Returns the list of error messages; it is empty when there is nothing to restore or the restore succeeded.
+#>
+function Restore-DeferredClusterIssuers {
+	param (
+		[Parameter(Mandatory = $true, HelpMessage = 'Location of the backed-up not namespaced resources')]
+		[string] $folderResources,
+		[Parameter(Mandatory = $true, HelpMessage = 'Directory containing kubectl.exe of the current cluster')]
+		[string] $ExePath
+	)
+
+	$file = Join-Path $folderResources 'clusterissuers.yaml'
+	if (-not (Test-Path $file)) {
+		return @()
+	}
+
+	Write-Log '[Restore] Restoring deferred cluster resource: clusterissuers' -Console
+
+	$webhook = Invoke-RestoreKubectl -ExePath $ExePath -Arguments @('get', 'deployment', 'cert-manager-webhook', '-n', 'cert-manager', '--ignore-not-found', '-o', 'name')
+	if ($webhook.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($webhook.Output)) {
+		return @("Backed-up ClusterIssuers were not restored: cert-manager is not installed after addon re-enablement. $($webhook.Output)".Trim())
+	}
+
+	$certManagerReady = $false
+	try {
+		$certManagerReady = (Wait-ForCertManagerAvailable) -eq $true
+	}
+	catch {
+		Write-Log "[Restore] cert-manager readiness check failed: $_"
+	}
+	if (-not $certManagerReady) {
+		return @('Backed-up ClusterIssuers were not restored: the cert-manager API/webhook did not become ready')
+	}
+
+	$result = Invoke-RestoreKubectl -ExePath $ExePath -Arguments @('create', '-f', $file)
+	Write-Log $result.Output
+	if ($result.ExitCode -ne 0) {
+		# A nonzero create can mix AlreadyExists with real failures; only an existence check of every backed-up issuer proves the restore
+		$verify = Invoke-RestoreKubectl -ExePath $ExePath -Arguments @('get', '-f', $file, '-o', 'name')
+		Write-Log $verify.Output
+		if ($verify.ExitCode -ne 0) {
+			return @("Backed-up ClusterIssuers could not be restored or verified. Create output: $($result.Output) Verification output: $($verify.Output) Restore the missing ClusterIssuers manually: kubectl create -f `"$file`"")
+		}
+		Write-Log "[Restore] Verified all backed-up ClusterIssuers exist; existing ClusterIssuers were kept unchanged"
+	}
+
+	Write-Log '[Restore] Backed-up ClusterIssuers restored' -Console
+	return @()
 }
 
 
@@ -1191,6 +1279,172 @@ function Remove-SetupConfigIfExisting {
 		Remove-Item -Path $setupConfigPath -Force | Out-Null
 	}
 }
+
+# Classifies the per-PV result hashtable (PV name -> $true/$false) of Backup-AllPersistentVolumes and
+# Restore-AllPersistentVolumes. Only a boolean $true counts as success; any other result is invalid or failed.
+function Get-PVOperationSummary {
+	param(
+		[object] $Result
+	)
+	$succeeded = @()
+	$failed = @()
+	if ($Result -isnot [System.Collections.IDictionary]) {
+		return [pscustomobject]@{ IsValid = $false; Succeeded = $succeeded; Failed = $failed }
+	}
+	foreach ($entry in $Result.GetEnumerator()) {
+		if ($entry.Value -is [bool] -and $entry.Value) {
+			$succeeded += [string]$entry.Key
+		} else {
+			$failed += [string]$entry.Key
+		}
+	}
+	return [pscustomobject]@{ IsValid = $true; Succeeded = @($succeeded | Sort-Object); Failed = @($failed | Sort-Object) }
+}
+
+# Classifies the report of Backup-AllPersistentVolumes. Every discovered PV ends up in exactly one category:
+# Excluded (intentionally not backed up), Unsupported (volume type cannot be backed up), Succeeded, Failed,
+# or Missing (neither excluded nor reported as backed up). PV entries are objects with Name and Type.
+function Get-PVBackupReportSummary {
+	param(
+		[object] $Report
+	)
+	$invalid = [pscustomobject]@{ IsValid = $false }
+	if ($null -eq $Report -or $Report -is [System.Collections.IDictionary] -or $Report -is [string] -or $Report -is [ValueType]) {
+		return $invalid
+	}
+	foreach ($property in @('Discovered', 'Excluded', 'Unsupported', 'Results')) {
+		if ($Report.PSObject.Properties.Name -notcontains $property) {
+			return $invalid
+		}
+	}
+	$resultSummary = Get-PVOperationSummary -Result $Report.Results
+	if (-not $resultSummary.IsValid) {
+		return $invalid
+	}
+
+	$discovered = @($Report.Discovered | Where-Object { $null -ne $_ } | ForEach-Object { [pscustomobject]@{ Name = [string]$_.Name; Type = [string]$_.Type } })
+	$typeByName = @{}
+	foreach ($pv in $discovered) {
+		$typeByName[$pv.Name] = $pv.Type
+	}
+	$toPVEntry = {
+		param([string] $Name)
+		$type = if ($typeByName.ContainsKey($Name) -and $typeByName[$Name]) { $typeByName[$Name] } else { 'unknown' }
+		[pscustomobject]@{ Name = $Name; Type = $type }
+	}
+
+	$excluded = @($Report.Excluded | Where-Object { $_ } | ForEach-Object { [string]$_ } | Sort-Object)
+	$unsupported = @($Report.Unsupported | Where-Object { $null -ne $_ } | ForEach-Object { [pscustomobject]@{ Name = [string]$_.Name; Type = [string]$_.Type } } | Sort-Object Name)
+	$unsupportedNames = @($unsupported | ForEach-Object { $_.Name })
+	$accountedNames = @($excluded) + $unsupportedNames + $resultSummary.Succeeded + $resultSummary.Failed
+	$missing = @($discovered | Where-Object { $accountedNames -notcontains $_.Name } | Sort-Object Name)
+
+	return [pscustomobject]@{
+		IsValid     = $true
+		Discovered  = $discovered
+		Excluded    = $excluded
+		Unsupported = $unsupported
+		Succeeded   = @($resultSummary.Succeeded | ForEach-Object { & $toPVEntry $_ })
+		Failed      = @($resultSummary.Failed | ForEach-Object { & $toPVEntry $_ })
+		Missing     = $missing
+	}
+}
+
+# Logs the outcome of a summary from Get-PVBackupReportSummary and returns an error message if any discovered,
+# non-excluded PV was not backed up successfully, or $null if every such PV was backed up.
+function Get-PVBackupErrorMessage {
+	param(
+		[Parameter(Mandatory = $true)]
+		[pscustomobject] $Summary
+	)
+	if ($Summary.Excluded.Count -gt 0) {
+		Write-Log "[PVBackup] $($Summary.Excluded.Count) persistent volume(s) intentionally excluded from backup: $($Summary.Excluded -join ', ')" -Console
+	}
+	$formatPVs = { param($PVs) ($PVs | ForEach-Object { "$($_.Name) ($($_.Type))" }) -join ', ' }
+
+	$errorParts = @()
+	if ($Summary.Unsupported.Count -gt 0) {
+		foreach ($pv in $Summary.Unsupported) {
+			Write-Log "[PVBackup] ERROR: Persistent volume '$($pv.Name)' (type '$($pv.Type)') is not backed up: unsupported volume type" -Console
+		}
+		$errorParts += "Unsupported volume type for $($Summary.Unsupported.Count) persistent volume(s): $(& $formatPVs $Summary.Unsupported)"
+	}
+	if ($Summary.Failed.Count -gt 0) {
+		foreach ($pv in $Summary.Failed) {
+			Write-Log "[PVBackup] ERROR: Backup of persistent volume '$($pv.Name)' (type '$($pv.Type)') failed" -Console
+		}
+		$attemptedCount = $Summary.Failed.Count + $Summary.Succeeded.Count
+		$errorParts += "PV backup failed for $($Summary.Failed.Count) of $attemptedCount persistent volume(s): $(& $formatPVs $Summary.Failed)"
+	}
+	if ($Summary.Missing.Count -gt 0) {
+		foreach ($pv in $Summary.Missing) {
+			Write-Log "[PVBackup] ERROR: Persistent volume '$($pv.Name)' (type '$($pv.Type)') was neither excluded nor backed up" -Console
+		}
+		$errorParts += "No backup result for $($Summary.Missing.Count) persistent volume(s): $(& $formatPVs $Summary.Missing)"
+	}
+
+	$notBackedUpCount = $Summary.Unsupported.Count + $Summary.Failed.Count + $Summary.Missing.Count
+	if ($notBackedUpCount -eq 0) {
+		return $null
+	}
+	return "$notBackedUpCount of $($Summary.Discovered.Count) discovered persistent volume(s) are neither excluded nor backed up. $($errorParts -join '. ')"
+}
+
+# Restores the PV backups created by PrepareClusterUpgrade and returns the list of restore errors (empty on success).
+# An empty PVBackupPath means that no PV backup was expected; a missing directory, missing archives or
+# unprocessed archives are errors.
+function Restore-UpgradePersistentVolumes {
+	param(
+		[string] $PVBackupPath,
+		[switch] $ShowProgress
+	)
+	$errors = @()
+	if ([string]::IsNullOrEmpty($PVBackupPath)) {
+		Write-Log "No PV backup was created (no PVs to back up), skipping PV restore" -Console
+		return $errors
+	}
+	if (-not (Test-Path -Path $PVBackupPath -PathType Container)) {
+		return @("PV backup directory '$PVBackupPath' not found, the backed-up persistent volumes could not be restored")
+	}
+	if ($ShowProgress -eq $true) {
+		Write-Progress -Activity 'Restoring persistent volumes..' -Id 1 -Status '7/10' -PercentComplete 70 -CurrentOperation 'Restoring PVs, please wait..'
+	}
+
+	$backupArchives = @(Get-ChildItem -Path $PVBackupPath -Filter '*-backup.tar.gz' -File)
+	# metadata is written after a successful archive transfer, so metadata without archive means a missing archive
+	foreach ($metadataFile in @(Get-ChildItem -Path $PVBackupPath -Filter '*-backup-metadata.json' -File)) {
+		$archiveName = $metadataFile.Name -replace '-metadata\.json$', '.tar.gz'
+		if (-not (Test-Path -Path (Join-Path $PVBackupPath $archiveName) -PathType Leaf)) {
+			$errors += "Backup archive '$archiveName' of persistent volume '$($metadataFile.Name -replace '-backup-metadata\.json$', '')' is missing in '$PVBackupPath'"
+		}
+	}
+	if ($backupArchives.Count -eq 0) {
+		return @($errors) + "No PV backup archives found in '$PVBackupPath', the backed-up persistent volumes could not be restored"
+	}
+
+	try {
+		Write-Log "Starting PV restore process..." -Console
+		$restoreResult = Restore-AllPersistentVolumes -BackupPath $PVBackupPath -Force -RequireBackups
+		$restoreSummary = Get-PVOperationSummary -Result $restoreResult
+		if (-not $restoreSummary.IsValid) {
+			return @($errors) + 'PV restore returned an unexpected result, it cannot be verified that the persistent volumes were restored'
+		}
+		foreach ($failedPV in $restoreSummary.Failed) {
+			$errors += "Persistent volume '$failedPV' could not be restored"
+		}
+		$processedNames = @($restoreSummary.Succeeded) + @($restoreSummary.Failed)
+		$notProcessed = @($backupArchives | ForEach-Object { $_.Name -replace '-backup\.tar\.gz$', '' } | Where-Object { $processedNames -notcontains $_ } | Sort-Object)
+		if ($notProcessed.Count -gt 0) {
+			$errors += "Only $($backupArchives.Count - $notProcessed.Count) of $($backupArchives.Count) PV backup archive(s) in '$PVBackupPath' were restored, not restored: $($notProcessed -join ', ')"
+		}
+		Write-Log "PV restore completed: $($restoreSummary.Succeeded.Count) persistent volume(s) restored, $($restoreSummary.Failed.Count) failed" -Console
+	}
+	catch {
+		$errors += "PV restore failed: $_"
+	}
+	return $errors
+}
+
 function PrepareClusterUpgrade {
 	param(
 		[switch] $ShowProgress,
@@ -1290,22 +1544,34 @@ function PrepareClusterUpgrade {
 			Write-Progress -Activity 'Backing up persistent volumes..' -Id 1 -Status '4/10' -PercentComplete 40 -CurrentOperation 'Backing up PVs, please wait..'
 		}
 
+		# the current cluster must not be uninstalled unless every discovered PV was backed up
+		Write-Log "Starting PV backup process..." -Console
+		$pvBackupPath.Value = Join-Path $BackupDir 'pv'
+		$pvBackupAbortMessage = "Upgrade aborted before uninstalling the current cluster; the backup data is kept in '$BackupDir'."
 		try {
-			Write-Log "Starting PV backup process..." -Console
-			$pvBackupPath.Value = Join-Path $BackupDir 'pv'
 			$pvBackupResult = Backup-AllPersistentVolumes -ExportPath $pvBackupPath.Value
-			
-			if ($pvBackupResult) {
-				$successCount = ($pvBackupResult.GetEnumerator() | Where-Object { $_.Value -eq $true }).Count
-				Write-Log "PV backup completed: $successCount PV(s) backed up successfully" -Console
-			} else {
-				Write-Log "No persistent volumes found to backup" -Console
-				$pvBackupPath.Value = ""  # No PVs to backup
-			}
 		}
 		catch {
-			Write-Log "Warning: PV backup failed - $_. Continuing with upgrade..." -Console
-			$pvBackupPath.Value = ""  # Mark as failed
+			Write-Log "[PVBackup] ERROR: PV backup failed: $_" -Console
+			throw "PV backup failed: $_. $pvBackupAbortMessage"
+		}
+
+		$pvBackupSummary = Get-PVBackupReportSummary -Report $pvBackupResult
+		if (-not $pvBackupSummary.IsValid) {
+			throw "PV backup returned an unexpected result, it cannot be verified that all persistent volumes were backed up. $pvBackupAbortMessage"
+		}
+		$pvBackupError = Get-PVBackupErrorMessage -Summary $pvBackupSummary
+		if ($pvBackupError) {
+			throw "$pvBackupError. $pvBackupAbortMessage"
+		}
+		if ($pvBackupSummary.Succeeded.Count -gt 0) {
+			Write-Log "PV backup completed: $($pvBackupSummary.Succeeded.Count) PV(s) backed up successfully" -Console
+		} elseif ($pvBackupSummary.Discovered.Count -eq 0) {
+			Write-Log "No persistent volumes found to backup" -Console
+			$pvBackupPath.Value = ""  # No PVs to backup
+		} else {
+			Write-Log "No persistent volumes to backup: all $($pvBackupSummary.Discovered.Count) discovered PV(s) are excluded" -Console
+			$pvBackupPath.Value = ""  # No PVs to backup
 		}
 
 		# backup user application images
@@ -1388,7 +1654,8 @@ function PerformClusterUpgrade {
 		[string] $imagesBackupPath,
 		[string] $pvBackupPath,
 		[switch] $skipImages,
-		[switch] $skipResources
+		[switch] $skipResources,
+		[ref] $resourceRestoreErrors
 	)
 	try {
 		# uninstall of old cluster
@@ -1489,28 +1756,14 @@ function PerformClusterUpgrade {
 			Write-Log "Skipping restore hooks (rollback mode)"
 		}
 
-		# restore persistent volumes
-		if (-not [string]::IsNullOrEmpty($pvBackupPath) -and (Test-Path $pvBackupPath)) {
-			if ($ShowProgress -eq $true) {
-				Write-Progress -Activity 'Restoring persistent volumes..' -Id 1 -Status '7/10' -PercentComplete 70 -CurrentOperation 'Restoring PVs, please wait..'
-			}
-			
-			try {
-				Write-Log "Starting PV restore process..." -Console
-				$pvRestoreResult = Restore-AllPersistentVolumes -BackupPath $pvBackupPath -Force
-				
-				if ($pvRestoreResult) {
-					$successCount = ($pvRestoreResult.GetEnumerator() | Where-Object { $_.Value -eq $true }).Count
-					Write-Log "Successfully restored $successCount persistent volume(s)" -Console
-				} else {
-					Write-Log "No persistent volumes were restored" -Console
-				}
-			}
-			catch {
-				Write-Log "Warning: PV restore failed - $_. Continuing with upgrade..." -Console
-			}
-		} else {
-			Write-Log "No PV backup found or PVs were skipped during backup" -Console
+		# restore persistent volumes; failures are recorded so that the backup directory is kept
+		$pvRestoreErrors = @(Restore-UpgradePersistentVolumes -PVBackupPath $pvBackupPath -ShowProgress:$ShowProgress)
+		foreach ($pvRestoreError in $pvRestoreErrors) {
+			Write-Log "[PVRestore] ERROR: $pvRestoreError" -Console
+		}
+		# record immediately so a later failure in this function cannot lose the PV restore errors
+		if ($null -ne $resourceRestoreErrors) {
+			$resourceRestoreErrors.Value = @($pvRestoreErrors)
 		}
 
 		$kubeExeFolder = Get-KubeBinPathGivenKubePath -KubePathLocal $K2sPathToInstallFrom
@@ -1522,7 +1775,8 @@ function PerformClusterUpgrade {
 			if ($ShowProgress -eq $true) {
 				Write-Progress -Activity 'Apply not namespaced resources on cluster..' -Id 1 -Status '8/10' -PercentComplete 80 -CurrentOperation 'Apply not namespaced resources, please wait..'
 			}
-			Import-NotNamespacedResources -folderResources (Join-Path $BackupDir 'NotNamespaced') -ExePath $kubeExeFolder
+			# ClusterIssuers need the cert-manager webhook, which is installed later by addon re-enablement
+			Import-NotNamespacedResources -folderResources (Join-Path $BackupDir 'NotNamespaced') -ExePath $kubeExeFolder -DeferredResourceTypes @('clusterissuers')
 			
 			if ($ShowProgress -eq $true) {
 				Write-Progress -Activity 'Apply namespaced resources on cluster..' -Id 1 -Status '8.5/10' -PercentComplete 85 -CurrentOperation 'Apply namespaced resources, please wait..'
@@ -1562,6 +1816,24 @@ function PerformClusterUpgrade {
 					$addonsReenabledFailed += $addonDisplay
 				}
 			}
+		}
+
+		$restoreErrors = @()
+		if (-not $skipResources) {
+			try {
+				$restoreErrors = @(Restore-DeferredClusterIssuers -folderResources (Join-Path $BackupDir 'NotNamespaced') -ExePath $kubeExeFolder)
+			}
+			catch {
+				# a ClusterIssuer restore failure must not trigger an upgrade rollback
+				$restoreErrors = @("Backed-up ClusterIssuers were not restored: $_")
+			}
+			foreach ($restoreError in $restoreErrors) {
+				Write-Log "[Restore] ERROR: $restoreError" -Console
+			}
+		}
+		if ($null -ne $resourceRestoreErrors) {
+			# append: PV restore errors recorded earlier must not be overwritten
+			$resourceRestoreErrors.Value = @(@($resourceRestoreErrors.Value) + $restoreErrors | Where-Object { $_ })
 		}
 		
 		# show completion
@@ -1608,6 +1880,34 @@ function PerformClusterUpgrade {
 			}
 		} else {
 			Write-Log "Rolled back to K2s version: $(Get-ProductVersionGivenKubePath -KubePathLocal $K2sPathToInstallFrom) ($K2sPathToInstallFrom)" -Console
+		}
+
+		if ($restoreErrors.Count -gt 0) {
+			$clusterIssuersBackup = Join-Path (Join-Path $BackupDir 'NotNamespaced') 'clusterissuers.yaml'
+			Write-Log '' -Console
+			Write-Log '********************************************************************************************' -Console
+			Write-Log '** RESOURCE RESTORE ERRORS                                                                **' -Console
+			Write-Log '********************************************************************************************' -Console
+			foreach ($restoreError in $restoreErrors) {
+				Write-Log "**   - $restoreError" -Console
+			}
+			Write-Log "** The backup directory is kept: $BackupDir" -Console
+			Write-Log '** After cert-manager is available, restore the missing backed-up ClusterIssuers with:' -Console
+			Write-Log "**   kubectl create -f `"$clusterIssuersBackup`"" -Console
+			Write-Log '********************************************************************************************' -Console
+		}
+
+		if ($pvRestoreErrors.Count -gt 0) {
+			Write-Log '' -Console
+			Write-Log '********************************************************************************************' -Console
+			Write-Log '** PERSISTENT VOLUME RESTORE ERRORS                                                       **' -Console
+			Write-Log '********************************************************************************************' -Console
+			foreach ($pvRestoreError in $pvRestoreErrors) {
+				Write-Log "**   - $pvRestoreError" -Console
+			}
+			Write-Log "** The backup directory is kept: $BackupDir" -Console
+			Write-Log "** The PV backup archives are located in: $pvBackupPath" -Console
+			Write-Log '********************************************************************************************' -Console
 		}
 
 		# info on env variables
@@ -1703,26 +2003,54 @@ function Invoke-PVBackup {
         Write-Log "Excluding addon-managed PVs: $($excludeNames -join ', ')" -Console
 
         # Invoke the core backup function
-        $backupResult = Backup-AllPersistentVolumes -ExportPath $BackupDirectory -ExcludeNames $excludeNames
+        $backupReport = Backup-AllPersistentVolumes -ExportPath $BackupDirectory -ExcludeNames $excludeNames
 
-        if ($backupResult) {
-            $successCount = ($backupResult.GetEnumerator() | Where-Object { $_.Value -eq $true }).Count
-            Write-Log "PV backup completed: $successCount PV(s) backed up successfully" -Console
+        # success requires every discovered, non-excluded PV to be backed up successfully
+        $summary = Get-PVBackupReportSummary -Report $backupReport
+        if (-not $summary.IsValid) {
+            $message = 'PV backup returned an unexpected result, it cannot be verified that all persistent volumes were backed up'
+            Write-Log "[PVBackup] ERROR: $message" -Console
+            return @{
+                Success = $false
+                BackedUpCount = 0
+                Details = @{}
+                Message = $message
+            }
+        }
+        $backupResult = $backupReport.Results
+
+        $message = Get-PVBackupErrorMessage -Summary $summary
+        if ($message) {
+            Write-Log "[PVBackup] ERROR: $message" -Console
+            return @{
+                Success = $false
+                BackedUpCount = $summary.Succeeded.Count
+                Details = $backupResult
+                Message = $message
+            }
+        }
+
+        if ($summary.Succeeded.Count -gt 0) {
+            Write-Log "PV backup completed: $($summary.Succeeded.Count) PV(s) backed up successfully" -Console
 
             return @{
                 Success = $true
-                BackedUpCount = $successCount
+                BackedUpCount = $summary.Succeeded.Count
                 Details = $backupResult
             }
         }
-        else {
+
+        if ($summary.Discovered.Count -eq 0) {
             Write-Log "No persistent volumes found to backup" -Console
-            return @{
-                Success = $true
-                BackedUpCount = 0
-                Details = @{}
-                Message = "No PVs to backup"
-            }
+        }
+        else {
+            Write-Log "No persistent volumes to backup: all $($summary.Discovered.Count) discovered PV(s) are excluded" -Console
+        }
+        return @{
+            Success = $true
+            BackedUpCount = 0
+            Details = @{}
+            Message = "No PVs to backup"
         }
     }
     catch {

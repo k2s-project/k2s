@@ -1,6 +1,6 @@
 <!--
 SPDX-FileCopyrightText: © 2026 The K2s Authors
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: Apache-2.0
 -->
 
 # Configuration Reference
@@ -83,7 +83,7 @@ installBehavior:
 | `nodes[].resources.cpu` | integer | Virtual CPU count for the Linux control-plane VM |
 | `nodes[].resources.memory` | string | RAM with unit suffix (e.g. `6GB`) |
 | `nodes[].resources.disk` | string | Disk size with unit suffix (e.g. `50GB`) |
-| `env.httpProxy` | string | HTTP proxy URL for network access during install |
+| `env.httpProxy` | string | HTTP proxy for network access during install, in the form `[scheme://][user[:password]@]host[:port]`. Percent-encode special characters in the user and password (e.g. `$` as `%24`) |
 | `env.additionalHooksDir` | string | Path to custom hook scripts (see [Hook System](hook-system.md)) |
 | `env.restartPostInstallCount` | integer | Automatic restarts after install (useful for stabilization) |
 | `env.k8sBins` | string | Path to locally-built K8s binaries (kubelet, kubeadm, kubectl) |
@@ -97,7 +97,7 @@ installBehavior:
 | `kubeletOverrides.<role>.config.kubeReserved.cpu` | quantity string | CPU reserved for Kubernetes processes |
 | `kubeletOverrides.<role>.config.kubeReserved.memory` | quantity string | Memory reserved for Kubernetes processes |
 
-Unknown roles, fields, invalid quantity strings, and mistyped values are rejected before installation starts. Omitting `kubeletOverrides` preserves previous behavior. See [Customizing Kubelet Configuration](customizing-kubelet.md) for topology and lifecycle details.
+Malformed `cpu`, `memory`, `disk`, `restartPostInstallCount` and `httpProxy` values as well as unknown roles, fields, invalid quantity strings, and mistyped values are rejected before installation starts. Omitting `kubeletOverrides` preserves previous behavior. See [Customizing Kubelet Configuration](customizing-kubelet.md) for topology and lifecycle details.
 
 ---
 
@@ -128,7 +128,7 @@ The effective snapshot is stored next to `setup.json` as `effective-install-conf
 
 ## Cluster Configuration (cluster.json)
 
-Multi-node cluster topology is stored in `C:\ProgramData\K2s\cluster.json`. This file tracks every node in the cluster.
+Multi-node cluster topology is stored in `cluster.json` in the K2s configuration directory: `C:\ProgramData\K2s\cluster.json` on a Windows host, `/var/lib/k2s/cluster.json` on a Linux host *(experimental)*. This file tracks the nodes added with `k2s node add`.
 
 ### Node Properties
 
@@ -145,8 +145,10 @@ Multi-node cluster topology is stored in `C:\ProgramData\K2s\cluster.json`. This
 
 **Node types:**
 
-- `HOST` — the local Windows host machine acting as a worker node
-- `VM-EXISTING` — a pre-existing VM or bare-metal machine joined to the cluster
+- `HOST` — a physical machine or a VM outside of K2s (bare-metal target), reached over SSH
+- `VM-EXISTING` — an existing Hyper-V VM on the Windows host, attached to KubeSwitch (Windows host only)
+
+On a Linux host, added nodes are always of type `HOST`, role `worker` and OS `linux`.
 
 Use `k2s node add` / `k2s node remove` to manage nodes rather than editing this file directly.
 
@@ -227,6 +229,18 @@ The `backup` section configures what is excluded from `k2s system backup`:
 | `configDir.docker` | `~/.docker` | Docker config directory |
 | `configDir.k2s` | `C:\ProgramData\K2s` | K2s runtime data directory |
 | `clusterName` | `k2s-cluster` | Kubernetes cluster name |
+
+### SSH Key
+
+The K2s SSH key pair is used to access the control plane and additional nodes. It is stored in the sub directory `sshKey.subDir` of `configDir.ssh` (default `~/.ssh/k2s`), so the key always follows the configured SSH directory. The file names are read from this section on all host platforms.
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `sshKey.subDir` | `k2s` | Sub directory of `configDir.ssh` that contains the K2s SSH key pair; `~` in `configDir.ssh` is replaced by the home directory of the user running *K2s* (`/root` when using `sudo` on a Linux host) |
+| `sshKey.fileName.windows` | `id_rsa` | Private key file name on *Windows* hosts (RSA); the public key has the suffix `.pub` |
+| `sshKey.fileName.linux` | `id_ed25519` | Private key file name on *Linux* hosts (ed25519); the public key has the suffix `.pub` |
+
+The key pair is created during `k2s install` and deleted by `k2s uninstall`.
 
 ---
 

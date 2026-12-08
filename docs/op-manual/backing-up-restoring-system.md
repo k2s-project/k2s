@@ -1,7 +1,7 @@
 <!--
-SPDX-FileCopyrightText: © 2025 The K2s Authors
+SPDX-FileCopyrightText: © 2026 The K2s Authors
 
-SPDX-License-Identifier: MIT
+SPDX-License-Identifier: Apache-2.0
 -->
 
 # Backing Up and Restoring the K2s System
@@ -13,11 +13,11 @@ This guide explains how to back up and restore your entire K2s cluster state, in
 K2s provides comprehensive backup and restore functionality for your cluster across supported platforms:
 
 - **`k2s system backup`**: Creates a complete backup of cluster resources, persistent volumes, and container images (supported on both Windows and Linux hosts)
-- **`k2s system restore`**: Restores cluster state from a backup archive
+- **`k2s system restore`**: Restores cluster state from a backup archive (supported on both Windows and Linux hosts)
 - **Integration with Upgrade**: The `k2s system upgrade` command automatically creates a backup before upgrading
 
 !!! tip "Dual-Platform Support"
-    `k2s system backup` runs natively on both **Windows** (using PowerShell automation) and **Linux** hosts (using Go native orchestration and CLI tools).
+    Both `k2s system backup` and `k2s system restore` run natively on **Windows** (using PowerShell automation) and **Linux** hosts (using Go native orchestration and CLI tools).
 
 ## Configuration Settings
 
@@ -217,6 +217,22 @@ Addon-managed PVs are excluded from system backup (they're handled by addon-spec
 !!! tip "Large PVs"
     Backing up large persistent volumes can significantly increase backup time and size. Consider using `--skip-pvs` if you have external PV backup solutions or if PV data is not critical.
 
+### Allowed Host-Path Roots on Linux Hosts
+
+On Linux hosts, both `k2s system backup` and `k2s system restore` restrict host-path and local persistent volumes to trusted root directories to prevent reading or overwriting arbitrary host paths:
+
+- `/mnt`
+- `/srv`
+- `/var/lib/k2s/volumes`
+- `/registry`
+
+If your cluster stores persistent volumes under additional host directories, extend the allowlist using the `K2S_RESTORE_PV_ROOTS` environment variable (comma-separated absolute paths, excluding protected system directories such as `/etc`, `/usr`, `/var/lib/kubelet`, `/var/lib/etcd`):
+
+```console
+K2S_RESTORE_PV_ROOTS="/data/k2s-volumes,/storage/pvs" k2s system backup -f backup.zip
+K2S_RESTORE_PV_ROOTS="/data/k2s-volumes,/storage/pvs" k2s system restore -f backup.zip
+```
+
 ## Container Images Backup
 
 ### What Gets Backed Up
@@ -341,9 +357,10 @@ k2s system restore [options]
 | Option | Short | Description | Required |
 |--------|-------|-------------|----------|
 | `--file` | `-f` | Path to backup archive file (`.zip`) | Yes |
-| `--error-on-conflict` | `-e` | Fail if resource conflicts occur (default: warnings only) | No |
-| `--output-style` | `-o` | Output style (standard, verbose, structured) | No |
-| `--show-logs` | `-v` | Show detailed logs during restore | No |
+| `--error-on-failure` | `-e` | Fail if errors occur while restoring resources (default: warnings only) | No |
+| `--additional-hooks-dir` | | Directory with additional custom hook scripts | No |
+| `--output` | `-o` | Show command output in terminal | No |
+| `--verbosity` | `-v` | Log level verbosity (`debug`, `info`, `warn`, `error`) | No |
 | `--help` | `-h` | Display help information | No |
 
 ### Examples
@@ -354,7 +371,13 @@ k2s system restore [options]
 k2s system restore -f c:\backups\k2s-backup.zip
 ```
 
-#### Strict Restore (Fail on Any Conflict)
+On Linux hosts:
+
+```console
+k2s system restore -f /tmp/backups/k2s-backup.zip
+```
+
+#### Strict Restore (Fail on Any Error)
 
 ```console
 k2s system restore -f c:\backups\k2s-backup.zip -e
@@ -363,7 +386,7 @@ k2s system restore -f c:\backups\k2s-backup.zip -e
 #### Verbose Restore with Detailed Logs
 
 ```console
-k2s system restore -f c:\backups\k2s-backup.zip -o -v
+k2s system restore -f c:\backups\k2s-backup.zip -o -v debug
 ```
 
 ## Restore Behavior
@@ -421,7 +444,7 @@ The `k2s system upgrade` command automatically integrates backup/restore:
 ### Upgrade Workflow
 
 ```console
-k2s system upgrade -v <new-version>
+k2s system upgrade
 ```
 
 **Internal Sequence**:
@@ -436,13 +459,13 @@ k2s system upgrade -v <new-version>
 
 ### Upgrade with Custom Backup Options
 
-The upgrade command supports backup-related flags:
+The upgrade command supports flags that control what is taken over from the old cluster:
 
 ```console
-k2s system upgrade -v 1.7.0 --skip-images --skip-pvs
+k2s system upgrade --skip-images --skip-resources
 ```
 
-These flags are passed to the internal `k2s system backup` call.
+`--skip-images` (`-i`) skips the takeover of container images and `--skip-resources` (`-s`) skips the takeover of Kubernetes resources.
 
 ## Error Handling
 

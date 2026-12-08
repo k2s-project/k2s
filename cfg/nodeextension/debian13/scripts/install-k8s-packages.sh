@@ -58,8 +58,38 @@ wait_for_dpkg_lock
 # ---------------------------------------------------------------------------
 # Install .deb packages
 # ---------------------------------------------------------------------------
+# Links packages with an absent or incompatible installed version into a new directory and prints
+# that directory. Kubernetes and runtime packages use the bundled version exactly; other packages
+# are retained when their installed version is at least as new as the bundled dependency version.
+stage_missing_debs() {
+    local source_dir="$1" target_dir deb package package_version installed_status installed_version
+    target_dir="$(mktemp -d)"
+    for deb in "$source_dir"/*.deb; do
+        [ -e "$deb" ] || continue
+        package="$(dpkg-deb -f "$deb" Package)"
+        package_version="$(dpkg-deb -f "$deb" Version)"
+        installed_status="$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)"
+        if [[ "$installed_status" == 'install ok installed' ]]; then
+            installed_version="$(dpkg-query -W -f='${Version}' "$package")"
+            case "$package" in
+                kubelet|kubeadm|kubectl|cri-o|cri-tools)
+                    [[ "$installed_version" == "$package_version" ]] && continue
+                    ;;
+                *)
+                    dpkg --compare-versions "$installed_version" ge "$package_version" && continue
+                    ;;
+            esac
+        fi
+        deb="$(realpath "$deb")"
+        ln -s "$deb" "$target_dir/"
+    done
+    echo "$target_dir"
+}
+
 echo "[InstallK8s] Installing deb packages from $K8S_DEB_PACKAGES_PATH"
-sudo DEBIAN_FRONTEND=noninteractive dpkg -i "$K8S_DEB_PACKAGES_PATH"/*.deb || true
+MISSING_DEBS_PATH="$(stage_missing_debs "$K8S_DEB_PACKAGES_PATH")"
+echo "[InstallK8s] Packages not yet installed on this node: $(ls "$MISSING_DEBS_PATH" | wc -l)"
+sudo DEBIAN_FRONTEND=noninteractive dpkg -i "$MISSING_DEBS_PATH"/*.deb || true
 sudo DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y
 
 if ! command -v crictl >/dev/null 2>&1; then
@@ -172,11 +202,30 @@ else
 fi
 
 # Add unqualified-search-registries only if not already present (prevents duplicate entries on retry)
+sudo mkdir -p /etc/containers
 if ! grep -q '^[[:space:]]*unqualified-search-registries[[:space:]]*=' /etc/containers/registries.conf 2>/dev/null; then
     echo 'unqualified-search-registries = ["docker.io", "quay.io"]' | sudo tee -a /etc/containers/registries.conf
 else
     echo "[InstallK8s] unqualified-search-registries already configured in /etc/containers/registries.conf, skipping"
 fi
+
+# ---------------------------------------------------------------------------
+# CRI-O offline image retention (issue #3284)
+# ---------------------------------------------------------------------------
+# Same files as Get-CrioOfflineImageRetentionCommands (common-setup.module.psm1); keep both in sync.
+echo "[InstallK8s] Configuring CRI-O offline image retention"
+sudo mkdir -p /etc/crio/crio.conf.d /etc/systemd/system/crio.service.d
+sudo tee /usr/local/sbin/k2s-crio-precheck > /dev/null <<'EOF'
+#!/bin/sh
+# K2s: repair CRI-O storage after an unclean shutdown without wiping images
+if [ ! -e /var/lib/crio/clean.shutdown ] && [ -e /var/lib/crio/clean.shutdown.supported ]; then
+    crio check --quick --repair --force || echo "k2s-crio-precheck: crio check exited with $?, continuing without wipe"
+fi
+exit 0
+EOF
+sudo chmod 755 /usr/local/sbin/k2s-crio-precheck
+printf '[crio]\ninternal_repair = false\n' | sudo tee /etc/crio/crio.conf.d/99-k2s-image-retention.conf > /dev/null
+printf '[Service]\nExecStartPre=/usr/local/sbin/k2s-crio-precheck\n' | sudo tee /etc/systemd/system/crio.service.d/99-k2s-image-retention.conf > /dev/null
 
 KUBEADM_VERSION="$(kubeadm version -o short)"
 KUBEADM_PAUSE_IMAGE="$(kubeadm config images list --kubernetes-version "$KUBEADM_VERSION" | grep '/pause:' | tail -n 1 || true)"

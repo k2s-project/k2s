@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 site_name: K2s - Kubernetes distribution for Windows & Linux workloads
-site_url: https://k2s-project.github.io/K2s
+site_url: https://k2s-project.github.io/k2s
 copyright: >-
-  Copyright k2s a Series of LF Projects, LLC<br><br>
+  <strong>Copyright K2s Series of LF Projects, LLC<br><br>
   For website terms of use, trademark policy and other project policies please see
-  <a href="https://lfprojects.org/policies/">lfprojects.org/policies/</a>.
+  <a href="https://lfprojects.org/policies/">lfprojects.org/policies/</a>.</strong>
 repo_url: https://github.com/k2s-project/k2s/
 edit_uri: edit/main/docs/
 strict: true
@@ -90,6 +90,7 @@ nav:
   - Home: index.md
   - Getting Started:
       - Quick Start: quickstart/index.md
+      - Quick Start (Linux Host): quickstart/linux-host.md
   - User Guide:
       - Hosting Variants: user-guide/hosting-variants.md
       - k2s CLI: user-guide/k2s-cli.md
@@ -158,7 +159,9 @@ nav:
       - HSTS & Certificate Issues: troubleshooting/hsts-certificate-issues.md
 not_in_nav: |
   /includes/**/*.*
+  /op-manual/preparing-windows-worker-qcow2.md
 extra:
+  generator: false
   version:
     provider: mike
     default: latest

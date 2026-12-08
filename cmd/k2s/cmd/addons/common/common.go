@@ -1,11 +1,14 @@
 // SPDX-FileCopyrightText:  © 2026 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 
 package common
 
 import (
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -15,6 +18,46 @@ import (
 
 	"github.com/samber/lo"
 )
+
+func DefaultBackupDir() string {
+	if runtime.GOOS == "windows" {
+		return `C:\Temp\k2s\Addons`
+	}
+	return filepath.Join(string(filepath.Separator), "var", "backups", "k2s", "Addons")
+}
+
+func EnsureDefaultBackupDir() (string, error) {
+	dir := DefaultBackupDir()
+	mode := os.FileMode(0o700)
+	if runtime.GOOS == "windows" {
+		mode = 0o755
+	}
+	if err := os.MkdirAll(dir, mode); err != nil {
+		return "", fmt.Errorf("failed to create default addons backup directory: %w", err)
+	}
+	if runtime.GOOS == "linux" {
+		if err := validateDefaultBackupDir(dir); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
+}
+
+func EnsureAddonStagingDir() (string, error) {
+	dir := os.TempDir()
+	if runtime.GOOS == "linux" {
+		dir = filepath.Join(string(filepath.Separator), "var", "lib", "k2s", ".addon-staging")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("failed to create addon staging directory: %w", err)
+	}
+	if runtime.GOOS == "linux" {
+		if err := validateDefaultBackupDir(dir); err != nil {
+			return "", err
+		}
+	}
+	return dir, nil
+}
 
 var defaultImplementations = map[string]string{
 	"storage": "smb",

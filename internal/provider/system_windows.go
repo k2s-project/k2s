@@ -1,5 +1,5 @@
 // SPDX-FileCopyrightText:  © 2026 The K2s Authors
-// SPDX-License-Identifier:   MIT
+// SPDX-License-Identifier: Apache-2.0
 
 //go:build windows
 
@@ -16,12 +16,14 @@ import (
 
 type windowsSystemProvider struct {
 	installDir string
+	configDir  string
 	stdWriter  output.StreamWriter
 }
 
 func newWindowsSystemProvider(cfg ProviderConfig) *windowsSystemProvider {
 	return &windowsSystemProvider{
 		installDir: cfg.InstallDir,
+		configDir:  cfg.ConfigDir,
 		stdWriter:  cfg.StdWriter,
 	}
 }
@@ -42,7 +44,7 @@ func (p *windowsSystemProvider) Dump(cfg SystemDumpConfig) error {
 	psCmd := p.scriptPath("dump/dump.ps1")
 	var params string
 	if cfg.SkipOpenDump {
-		params += " -OpenDumpFolder `$false"
+		params += " -OpenDumpFolder $false"
 	}
 	if cfg.ShowOutput {
 		params += " -ShowLogs"
@@ -57,8 +59,8 @@ func (p *windowsSystemProvider) Upgrade(cfg SystemUpgradeConfig) error {
 	if cfg.NodeName != "" && cfg.NodePackagePath != "" {
 		psCmd := p.scriptPath("upgrade/Upgrade-K2sNode.ps1")
 		var params string
-		params += " -NodeName " + cfg.NodeName
-		params += fmt.Sprintf(" -NodePackagePath '%s'", cfg.NodePackagePath)
+		params += " -NodeName " + utils.EscapeWithSingleQuotes(cfg.NodeName)
+		params += " -NodePackagePath " + utils.EscapeWithSingleQuotes(cfg.NodePackagePath)
 		if cfg.ShowOutput {
 			params += " -ShowLogs"
 		}
@@ -87,13 +89,13 @@ func (p *windowsSystemProvider) clusterUpgradeCommand(cfg SystemUpgradeConfig) s
 		params += " -Config " + utils.EscapeWithSingleQuotes(cfg.ConfigFile)
 	}
 	if cfg.Proxy != "" {
-		params += " -Proxy " + cfg.Proxy
+		params += " -Proxy " + utils.EscapeWithSingleQuotes(cfg.Proxy)
 	}
 	if cfg.BackupDir != "" {
-		params += fmt.Sprintf(" -BackupDir '%s'", cfg.BackupDir)
+		params += " -BackupDir " + utils.EscapeWithSingleQuotes(cfg.BackupDir)
 	}
 	if cfg.AdditionalHooksDir != "" {
-		params += fmt.Sprintf(" -AdditionalHooksDir '%s'", cfg.AdditionalHooksDir)
+		params += " -AdditionalHooksDir " + utils.EscapeWithSingleQuotes(cfg.AdditionalHooksDir)
 	}
 	if cfg.Force {
 		params += " -Force"
@@ -102,12 +104,46 @@ func (p *windowsSystemProvider) clusterUpgradeCommand(cfg SystemUpgradeConfig) s
 }
 
 func (p *windowsSystemProvider) Package(cfg SystemPackageConfig) error {
+	if cfg.NodePackage {
+		if !cfg.ForDeltaPackage && cfg.Architecture != "" && cfg.Architecture != "amd64" {
+			return fmt.Errorf("Windows node package builds only support amd64; build '%s' node packages natively on Linux", cfg.Architecture)
+		}
+		psCmd, params := p.nodePackageCommand(cfg)
+		return p.execPS(psCmd, params...)
+	}
 	psCmd := p.scriptPath("package/New-K2sPackage.ps1")
 	var params []string
 	if cfg.ShowOutput {
 		params = append(params, " -ShowLogs")
 	}
 	return p.execPS(psCmd, params...)
+}
+
+func (p *windowsSystemProvider) nodePackageCommand(cfg SystemPackageConfig) (string, []string) {
+	var params []string
+	if cfg.ShowOutput {
+		params = append(params, " -ShowLogs")
+	}
+	params = append(params, " -TargetDirectory "+utils.EscapeWithSingleQuotes(cfg.OutputDir))
+	params = append(params, " -ZipPackageFileName "+utils.EscapeWithSingleQuotes(cfg.PackageName))
+
+	if cfg.ForDeltaPackage {
+		params = append(params, " -InputPackageOne "+utils.EscapeWithSingleQuotes(cfg.BasePackagePath))
+		params = append(params, " -InputPackageTwo "+utils.EscapeWithSingleQuotes(cfg.TargetPackagePath))
+		if cfg.OS != "" {
+			params = append(params, " -OS "+utils.EscapeWithSingleQuotes(cfg.OS))
+		}
+		return p.scriptPath("package/New-K2sNodeDeltaPackage.ps1"), params
+	}
+
+	params = append(params, " -OS "+utils.EscapeWithSingleQuotes(cfg.OS))
+	if cfg.Proxy != "" {
+		params = append(params, " -Proxy "+utils.EscapeWithSingleQuotes(cfg.Proxy))
+	}
+	if cfg.IncludeGPU {
+		params = append(params, " -IncludeGpu")
+	}
+	return p.scriptPath("package/New-K2sNodePackage.ps1"), params
 }
 
 func (p *windowsSystemProvider) Reset(cfg SystemResetConfig) error {
@@ -126,7 +162,7 @@ func (p *windowsSystemProvider) ResetNetwork(cfg SystemResetNetworkConfig) error
 		params = append(params, " -Force")
 	}
 	if cfg.AdditionalHooksDir != "" {
-		params = append(params, fmt.Sprintf(" -AdditionalHooksDir '%s'", cfg.AdditionalHooksDir))
+		params = append(params, " -AdditionalHooksDir "+utils.EscapeWithSingleQuotes(cfg.AdditionalHooksDir))
 	}
 	if cfg.ShowOutput {
 		params = append(params, " -ShowLogs")
@@ -174,13 +210,13 @@ func (p *windowsSystemProvider) Restore(cfg SystemRestoreConfig) error {
 	psCmd := p.scriptPath("restore/Start-SystemRestore.ps1")
 	var params string
 	if cfg.BackupFile != "" {
-		params += fmt.Sprintf(" -BackupFile '%s'", cfg.BackupFile)
+		params += " -BackupFile " + utils.EscapeWithSingleQuotes(cfg.BackupFile)
 	}
 	if cfg.ErrorOnFailure {
 		params += " -ErrorOnFailure"
 	}
 	if cfg.AdditionalHooksDir != "" {
-		params += fmt.Sprintf(" -AdditionalHooksDir '%s'", cfg.AdditionalHooksDir)
+		params += " -AdditionalHooksDir " + utils.EscapeWithSingleQuotes(cfg.AdditionalHooksDir)
 	}
 	if cfg.ShowOutput {
 		params += " -ShowLogs"

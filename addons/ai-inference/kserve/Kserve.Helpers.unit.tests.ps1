@@ -164,6 +164,28 @@ Describe 'KServe lifecycle' -Tag 'unit', 'ci', 'addon' {
         Should -Invoke Invoke-Kubectl -Times 0 -ParameterFilter { $Params[0] -eq 'delete' -and $Params[-1] -like '*\controller' }
     }
 
+    It 'cleans up an early failed installation without querying missing custom APIs' {
+        Mock Invoke-Kubectl { return @{ Success = $true; Output = '' } } -ParameterFilter {
+            $Params[0] -eq 'get' -and $Params[1] -eq 'crd' -and $Params[-1] -eq 'name'
+        }
+        Uninstall-Kserve
+        Should -Invoke Invoke-Kubectl -Times 0 -ParameterFilter {
+            $Params[0] -eq 'get' -and $Params[1] -like '*.serving.kserve.io'
+        }
+        Should -Invoke Invoke-Kubectl -Times 0 -ParameterFilter {
+            $Params[0] -eq 'delete' -and ($Params[-1] -like '*\runtimes' -or $Params[-1] -like '*\controller')
+        }
+        Should -Invoke Invoke-Kubectl -Times 1 -ParameterFilter { $Params[0] -eq 'delete' -and $Params[1] -eq 'job' }
+    }
+
+    It 'refuses cleanup of another installation before deleting resources' {
+        Mock Invoke-Kubectl { return @{ Success = $true; Output = '{"metadata":{"labels":{}}}' } } -ParameterFilter {
+            $Params[0] -eq 'get' -and $Params[1] -eq 'namespace'
+        }
+        { Uninstall-Kserve } | Should -Throw '*Refusing to take over*'
+        Should -Invoke Invoke-Kubectl -Times 0 -ParameterFilter { $Params[0] -eq 'delete' }
+    }
+
     It 'cleans up temporary patch files on failure' {
         $script:PatchPath = $null
         Mock Invoke-Kubectl {
@@ -324,6 +346,28 @@ Describe 'KServe grouped addon commands' -Tag 'unit', 'ci', 'addon' {
         { & $script:DisableScript } | Should -Throw '*already disabled*'
         Should -Invoke Uninstall-Kserve -Times 0
         Should -Invoke Remove-AddonFromSetupJson -Times 0
+    }
+
+    It 'cleans up a failed enable without requiring or removing a saved setup entry' {
+        Mock Invoke-KserveKubectl { return '{"metadata":{"labels":{"app.kubernetes.io/managed-by":"k2s-kserve"}}}' }
+        & $script:DisableScript
+        Should -Invoke Uninstall-Kserve -Times 1
+        Should -Invoke Remove-ScriptsFromHooksDir -Times 1
+        Should -Invoke Remove-AddonFromSetupJson -Times 0
+    }
+
+    It 'propagates incomplete-install cleanup failures without removing hooks or setup state' {
+        Mock Invoke-KserveKubectl { return '{"metadata":{"labels":{"app.kubernetes.io/managed-by":"k2s-kserve"}}}' }
+        Mock Uninstall-Kserve { throw 'custom workloads still exist' }
+        { & $script:DisableScript } | Should -Throw '*custom workloads still exist*'
+        Should -Invoke Remove-ScriptsFromHooksDir -Times 0
+        Should -Invoke Remove-AddonFromSetupJson -Times 0
+    }
+
+    It 'does not treat an API failure as an absent installation' {
+        Mock Invoke-KserveKubectl { throw 'API unavailable' }
+        { & $script:DisableScript } | Should -Throw '*API unavailable*'
+        Should -Invoke Uninstall-Kserve -Times 0
     }
 }
 

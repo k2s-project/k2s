@@ -239,6 +239,8 @@ function Uninstall-Kserve {
     Assert-KserveOwnership
     $resources = @()
     foreach ($kind in @('inferenceservices', 'inferencegraphs', 'trainedmodels', 'servingruntimes')) {
+        $crd = Invoke-KserveKubectl -Params 'get', 'crd', "$kind.serving.kserve.io", '--ignore-not-found', '-o', 'name'
+        if (-not $crd) { continue }
         $json = Invoke-KserveKubectl -Params 'get', "$kind.serving.kserve.io", '--all-namespaces', '-o', 'json'
         $items = @((($json | ConvertFrom-Json -ErrorAction Stop).items))
         foreach ($item in $items) {
@@ -255,8 +257,15 @@ function Uninstall-Kserve {
     foreach ($item in $resources) {
         Invoke-KserveKubectl -Params 'delete', 'inferenceservice', $item.metadata.name, '-n', $item.metadata.namespace, '--wait=true', '--timeout=180s' | Write-Log
     }
-    Invoke-KserveKubectl -Params 'delete', '--ignore-not-found', '--timeout=180s', '-k', "$script:KserveManifests\runtimes" | Write-Log
-    Invoke-KserveKubectl -Params 'delete', '--ignore-not-found', '--timeout=180s', '-k', "$script:KserveManifests\controller" | Write-Log
+    $runtimeCrd = Invoke-KserveKubectl -Params 'get', 'crd', 'clusterservingruntimes.serving.kserve.io', '--ignore-not-found', '-o', 'name'
+    if ($runtimeCrd) {
+        Invoke-KserveKubectl -Params 'delete', '--ignore-not-found', '--timeout=180s', '-k', "$script:KserveManifests\runtimes" | Write-Log
+    }
+    # The controller is installed only after every CRD is established; its bundle includes a ClusterStorageContainer.
+    $storageCrd = Invoke-KserveKubectl -Params 'get', 'crd', 'clusterstoragecontainers.serving.kserve.io', '--ignore-not-found', '-o', 'name'
+    if ($storageCrd) {
+        Invoke-KserveKubectl -Params 'delete', '--ignore-not-found', '--timeout=180s', '-k', "$script:KserveManifests\controller" | Write-Log
+    }
     Invoke-KserveKubectl -Params 'delete', 'job', 'k2s-kserve-certgen', '-n', 'kserve', '--ignore-not-found', '--wait=true', '--timeout=60s' | Write-Log
     Invoke-KserveKubectl -Params 'delete', 'secret', 'kserve-webhook-server-cert', 'k2s-kserve-webhook-next', '-n', 'kserve', '--ignore-not-found' | Write-Log
     Invoke-KserveKubectl -Params 'delete', '--ignore-not-found', '-k', $script:KserveCertificateManifests | Write-Log

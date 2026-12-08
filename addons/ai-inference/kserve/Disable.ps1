@@ -23,13 +23,20 @@ try {
         $errorCode = $systemError.Code
         throw $systemError.Message
     }
-    if (-not (Test-IsAddonEnabled -Addon ([pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve' }))) {
-        $errorCode = Get-ErrCodeAddonAlreadyDisabled
-        throw "[KServe] Addon 'ai-inference kserve' is already disabled."
+    $enabled = Test-IsAddonEnabled -Addon ([pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve' })
+    if (-not $enabled) {
+        $namespace = Invoke-KserveKubectl -Params 'get', 'namespace', 'kserve', '--ignore-not-found', '-o', 'json'
+        if (-not $namespace) {
+            $errorCode = Get-ErrCodeAddonAlreadyDisabled
+            throw "[KServe] Addon 'ai-inference kserve' is already disabled."
+        }
+        Write-Log '[KServe] No enabled setup entry exists. Checking ownership and cleaning up resources left by an incomplete or previous installation.' -Console
     }
     Uninstall-Kserve
     Remove-ScriptsFromHooksDir -ScriptNames @(Get-ChildItem -LiteralPath "$PSScriptRoot\hooks" -Filter '*.ps1' | ForEach-Object { $_.Name })
-    Remove-AddonFromSetupJson -Addon ([pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve' })
+    if ($enabled) {
+        Remove-AddonFromSetupJson -Addon ([pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve' })
+    }
 }
 catch {
     Write-Log "[KServe] Disable failed: $($_.Exception.Message)" -Error -ErrorAction Continue

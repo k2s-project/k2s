@@ -160,7 +160,11 @@ manually after checking that no custom resources or consumers remain.
 
 Enabled configuration is saved only after readiness succeeds. A failed enable
 leaves resources for diagnosis: fix the reported problem and retry the **same**
-enable command. It does not forcibly adopt resources or strip finalizers.
+enable command, adding corrected proxy or CA flags as needed. Alternatively,
+run `k2s addons disable ai-inference kserve` to clean up the incomplete
+installation even though it has no enabled setup entry. Cleanup still checks
+addon ownership and refuses to remove custom workloads. Retained namespaces
+allow cleanup to be repeated. It does not forcibly adopt resources or strip finalizers.
 To change model selection or download settings after successful installation,
 disable and re-enable with the desired flags.
 

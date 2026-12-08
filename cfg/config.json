@@ -75,7 +75,7 @@
             "excludedclusterresources": "componentstatuses,nodes,csinodes,ipaddresses,certificatesigningrequests,storageclasses,servicecidrs,apiservices,flowschemas,prioritylevelconfigurations,ingressclasses,runtimeclasses,storageclasses,mutatingwebhookconfigurations",
             "excludedaddonpersistentvolumes": "postgresql-pv-volume,dicom-pv-volume,orthanc-pv,registry-pv,smb-static-pv,opensearch-cluster-master-pv",
             "linux": {
-                "excludednamespaces": "kube-flannel,kube-node-lease,kube-public,kube-system",
+                "excludednamespaces": "kube-flannel,kube-node-lease,kube-public,kube-system,k2s-webhook",
                 "excludednamespacedresources": "endpoints,endpointslices,events",
                 "excludedclusterresources": "componentstatuses,nodes,csinodes,ipaddresses,certificatesigningrequests,servicecidrs,apiservices,flowschemas,prioritylevelconfigurations,ingressclasses,runtimeclasses,mutatingwebhookconfigurations",
                 "excludedaddonpersistentvolumes": ""

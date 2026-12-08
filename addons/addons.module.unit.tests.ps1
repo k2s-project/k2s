@@ -1813,39 +1813,6 @@ Describe 'Enable-AddonFromConfig' -Tag 'unit', 'ci', 'addon' {
         }
     }  
 
-    Context 'saved addon options' {
-        BeforeAll {
-            Mock -ModuleName $moduleName Write-Log {}
-            $script:replayRoot = Join-Path $TestDrive 'replay-addons'
-            foreach ($dirName in @('ai-inference\kserve', 'dashboard')) {
-                New-Item -ItemType File -Force -Path "$script:replayRoot\$dirName\Enable.ps1" -Value 'param([pscustomobject] $Config, [string] $InfraNodeSelector) $global:ReplayedEnableParameters = $PSBoundParameters' | Out-Null
-            }
-        }
-
-        AfterEach {
-            Remove-Variable -Name ReplayedEnableParameters -Scope Global -ErrorAction SilentlyContinue
-        }
-
-        It 'forwards the saved KServe entry as -Config' {
-            $config = [pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve'; Model = 'qwen-cpu'; Proxy = 'http://proxy:8080'; CaBundlePem = 'pem' }
-            InModuleScope -ModuleName $moduleName -Parameters @{ Config = $config; Root = $script:replayRoot } {
-                Enable-AddonFromConfig -Config $Config -Root $Root
-            }
-            $global:ReplayedEnableParameters.Keys | Should -Be @('Config')
-            $global:ReplayedEnableParameters['Config'].Model | Should -Be 'qwen-cpu'
-            $global:ReplayedEnableParameters['Config'].Proxy | Should -Be 'http://proxy:8080'
-            $global:ReplayedEnableParameters['Config'].CaBundlePem | Should -Be 'pem'
-        }
-
-        It 'does not forward -Config to other addons' {
-            $config = [pscustomobject]@{ Name = 'dashboard'; Model = 'ignored' }
-            InModuleScope -ModuleName $moduleName -Parameters @{ Config = $config; Root = $script:replayRoot } {
-                Enable-AddonFromConfig -Config $Config -Root $Root
-            }
-            $global:ReplayedEnableParameters.Count | Should -Be 0
-        }
-    }
-
     Context 'addon implementation files are missing in the installation' {
         BeforeAll {
             Mock -ModuleName $moduleName Test-Path { return $false } -ParameterFilter { $Path -match '\\a1\\impl1\\Enable.ps1' }

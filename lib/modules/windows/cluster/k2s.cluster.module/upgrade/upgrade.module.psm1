@@ -129,44 +129,6 @@ function Invoke-Cmd {
 	}
 }
 
-function Get-BackupExcludedNamespaces {
-	# default namespaces are only the kubernetes ones, more shall be available in the default config file
-	$excludednamespaces = 'kube-flannel', 'kube-node-lease', 'kube-public', 'kube-system', 'k2s-webhook'
-	$enspaces = $rootConfig.backup.excludednamespaces
-	if ( $enspaces ) {
-		$excludednamespaces = $enspaces.Split(',')
-	}
-	return $excludednamespaces
-}
-
-function Remove-WebhooksServedFromExcludedNamespaces {
-	param (
-		[Parameter(Mandatory = $true)]
-		[string] $ResourceListJson,
-		[Parameter(Mandatory = $false)]
-		[string[]] $ExcludedNamespaces = @()
-	)
-	# Webhooks served by addon namespaces are recreated when the addon is re-enabled; restoring them earlier
-	# would reject (fail closed) the restore of resources they validate because their service does not exist yet.
-	$list = $ResourceListJson | ConvertFrom-Json
-	$kept = @($list.items | Where-Object {
-			$configuration = $_
-			$servedFromExcluded = @($configuration.webhooks | Where-Object {
-					$null -ne $_.clientConfig.service -and $ExcludedNamespaces -contains $_.clientConfig.service.namespace
-				})
-			if ($servedFromExcluded.Count -gt 0) {
-				Write-Log "[Backup] Skipping webhook configuration $($configuration.metadata.name) served from an excluded namespace"
-				return $false
-			}
-			return $true
-		})
-	if ($kept.Count -eq 0) {
-		return $null
-	}
-	$list.items = $kept
-	return ($list | ConvertTo-Json -Depth 100)
-}
-
 function Export-NotNamespacedResources {
 	param (
 		[parameter(Mandatory = $true, HelpMessage = 'Location where to install')]
@@ -229,10 +191,6 @@ function Export-NotNamespacedResources {
 			$filter = $filter -replace '\r*\n', ''
 			$filter = $filter -replace '"', '\"'
 			$res2 = &$ExePath\kubectl.exe get $name -o json 2>$null | & $jqExe $filter
-			if ($name -eq 'validatingwebhookconfigurations') {
-				$res2 = Remove-WebhooksServedFromExcludedNamespaces -ResourceListJson ($res2 -join "`n") -ExcludedNamespaces (Get-BackupExcludedNamespaces)
-				if ($null -eq $res2) { continue }
-			}
 			$res3 = $res2 | & $yqExe eval - -P
 			$file = "$FolderOut\\$name.yaml"
 			Write-Log " $name -> $file"
@@ -257,7 +215,12 @@ function Export-NamespacedResources {
 	$namespaces = &$ExePath\kubectl.exe get ns --no-headers -o custom-columns=":metadata.name" 2>$null
 
 	# get excluded namespaces
-	$excludednamespaces = Get-BackupExcludedNamespaces
+	# default namespaces are only the kubernetes ones, more shall be available in the default config file
+	$excludednamespaces = 'kube-flannel', 'kube-node-lease', 'kube-public', 'kube-system', 'k2s-webhook'
+	$enspaces = $rootConfig.backup.excludednamespaces
+	if ( $enspaces ) {
+		$excludednamespaces = $enspaces.Split(',')
+	}
 	# excluded resource list
 	$excludednamespacedresources = @()
 	$enamespacedres = $rootConfig.backup.excludednamespacedresources
@@ -1540,18 +1503,6 @@ function PrepareClusterUpgrade {
 		$enabledAddonsList.Value = Get-EnabledAddons
 		if ($enabledAddonsList.Value.Count -gt 0) {
 			Write-Log "Captured $($enabledAddonsList.Value.Count) enabled addon(s) for post-upgrade notification" -Console
-			# keep saved addon options (e.g. KServe model, proxy, CA bundle) because setup.json is recreated by the upgrade
-			if (Get-Command Get-AddonsConfig -ErrorAction SilentlyContinue) {
-				$savedAddonConfigs = @(Get-AddonsConfig)
-				foreach ($addon in $enabledAddonsList.Value) {
-					$implementation = $null
-					if ($null -ne $addon.Implementations -and $addon.Implementations.Count -gt 0) { $implementation = $addon.Implementations[0] }
-					$savedConfig = $savedAddonConfigs | Where-Object { $_.Name -eq $addon.Name -and $_.Implementation -eq $implementation } | Select-Object -First 1
-					if ($null -ne $savedConfig) {
-						$addon | Add-Member -MemberType NoteProperty -Name 'SavedConfig' -Value $savedConfig -Force
-					}
-				}
-			}
 		}
 
 		# keep current settings from cluster
@@ -1849,15 +1800,6 @@ function PerformClusterUpgrade {
 				# Handle implementations if present
 				if ($null -ne $addon.Implementations -and $addon.Implementations.Count -gt 0) {
 					$addonConfig | Add-Member -MemberType NoteProperty -Name 'Implementation' -Value $addon.Implementations[0]
-				}
-				# Forward saved addon options; the infra node selector is not replayed so placement behaviour is unchanged
-				$savedConfigProperty = $addon.PSObject.Properties['SavedConfig']
-				if ($null -ne $savedConfigProperty -and $null -ne $savedConfigProperty.Value) {
-					foreach ($property in $savedConfigProperty.Value.PSObject.Properties) {
-						if ($property.Name -notin @('Name', 'Implementation', 'InfraNodeSelector')) {
-							$addonConfig | Add-Member -MemberType NoteProperty -Name $property.Name -Value $property.Value -Force
-						}
-					}
 				}
 				
 				$addonDisplay = $addon.Name

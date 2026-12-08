@@ -133,8 +133,11 @@ Credential-bearing proxy URLs and private keys in the CA bundle are rejected.
 TLS verification stays enabled. KServe combines the supplied CA with its normal
 public roots, replicating it to model namespaces as `global-ca-bundle`.
 The source ConfigMap `k2s-kserve-ca` is retained across disable/re-enable.
-Its public PEM content is also saved in addon configuration for cluster restore;
-the original local file is not required again. No corporate CA or proxy is bundled.
+Its public PEM content is also recorded in the addon configuration.
+No corporate CA or proxy is bundled.
+Like all other addons, `k2s system upgrade` re-enables the addon with default
+options; to restore `--model`, `--proxy` or `--ca-bundle`, disable and re-enable
+the addon with the desired flags.
 Replacing it requires supplying `--ca-bundle` on the next enable.
 To remove an obsolete CA, disable the addon, remove ConfigMap `k2s-kserve-ca`
 in namespace `kserve`, and re-enable without `--ca-bundle`.

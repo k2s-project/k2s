@@ -483,30 +483,6 @@ Describe "PerformClusterUpgrade" -Tag 'unit', 'ci', 'upgrade' {
 		}
 	}
 
-	It 'forwards saved addon options except the infra node selector to Enable-AddonFromConfig' {
-		InModuleScope $moduleName {
-			$memoryVM = @{ Startup = '4GB'; DynamicMemoryEnabled = $false }
-			$coresVM = [ref]'2'
-			$storageVM = [ref]'100GB'
-			$savedConfig = [pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve'; Model = 'qwen-cpu'; Proxy = 'http://proxy:8080'; CaBundlePem = 'pem'; InfraNodeSelector = 'pool=infra' }
-			$enabledAddonsList = [System.Collections.ArrayList]@(
-				[pscustomobject]@{ Name = 'ai-inference'; Implementations = @('kserve'); SavedConfig = $savedConfig }
-			)
-			$hooksBackupPath = [ref]'C:\Backup\Hooks'
-			$logFilePathBeforeUninstall = [ref]'C:\Backup\logfile.log'
-
-			Mock Invoke-ClusterUninstall
-			Mock Enable-AddonFromConfig
-
-			PerformClusterUpgrade -ShowProgress -DeleteFiles -ShowLogs -K2sPathToInstallFrom 'C:\K2sPath' -Config 'config.yaml' -Proxy 'http://proxy' -BackupDir 'C:\Backup' -AdditionalHooksDir 'C:\Hooks' -memoryVM $memoryVM -coresVM $coresVM -storageVM $storageVM -enabledAddonsList $enabledAddonsList -hooksBackupPath $hooksBackupPath -logFilePathBeforeUninstall $logFilePathBeforeUninstall
-
-			Should -Invoke Enable-AddonFromConfig -Times 1 -Scope It -ParameterFilter {
-				$Config.Name -eq 'ai-inference' -and $Config.Implementation -eq 'kserve' -and $Config.Model -eq 'qwen-cpu' -and
-				$Config.Proxy -eq 'http://proxy:8080' -and $Config.CaBundlePem -eq 'pem' -and $null -eq $Config.PSObject.Properties['InfraNodeSelector']
-			}
-		}
-	}
-
 	It 'logs warning but does not throw when Enable-AddonFromConfig fails for an addon' {
 		InModuleScope $moduleName {
 			$memoryVM = @{ Startup = '4GB'; DynamicMemoryEnabled = $false }
@@ -1063,40 +1039,6 @@ Describe "PrepareClusterUpgrade" -Tag 'unit', 'ci', 'upgrade' {
 
 			# Assert the return value
 			$result | Should -Be $true
-		}
-	}
-
-	It "attaches the saved addon options to the captured enabled addons" {
-		InModuleScope $moduleName {
-			function Get-AddonsConfig { }
-			Mock Get-EnabledAddons -MockWith {
-				return [System.Collections.ArrayList]@(
-					[pscustomobject]@{ Name = 'dashboard' },
-					[pscustomobject]@{ Name = 'ai-inference'; Implementations = [System.Collections.ArrayList]@('kserve') }
-				)
-			}
-			Mock Get-AddonsConfig -MockWith {
-				return @(
-					[pscustomobject]@{ Name = 'dashboard' },
-					[pscustomobject]@{ Name = 'ai-inference'; Implementation = 'kserve'; Model = 'qwen-cpu' }
-				)
-			}
-
-			$coresVM = [ref]0
-			$memoryVM = [ref]0
-			$storageVM = [ref]0
-			$enabledAddonsList = [ref]$null
-			$hooksBackupPath = [ref]""
-			$logFilePathBeforeUninstall = [ref]""
-			$imagesBackupPath = [ref]""
-			$pvBackupPath = [ref]""
-
-			$result = PrepareClusterUpgrade -SkipResources -SkipImages -Proxy "http://proxy" -BackupDir "C:\Backup" -AdditionalHooksDir "C:\Hooks" -coresVM $coresVM -memoryVM $memoryVM -storageVM $storageVM -enabledAddonsList $enabledAddonsList -hooksBackupPath $hooksBackupPath -logFilePathBeforeUninstall $logFilePathBeforeUninstall -imagesBackupPath $imagesBackupPath -pvBackupPath $pvBackupPath
-
-			$result | Should -Be $true
-			$kserve = $enabledAddonsList.Value | Where-Object { $_.Name -eq 'ai-inference' }
-			$kserve.SavedConfig.Model | Should -Be 'qwen-cpu'
-			($enabledAddonsList.Value | Where-Object { $_.Name -eq 'dashboard' }).SavedConfig.Name | Should -Be 'dashboard'
 		}
 	}
 
@@ -1869,41 +1811,6 @@ Describe 'Assert-UpgradeOperation with Force flag' -Tag 'unit', 'ci', 'upgrade' 
 				# Test
 				{ Assert-UpgradeOperation -Force } | Should -Throw "Upgrade only supported in the default variant*"
 			}
-		}
-	}
-}
-
-Describe 'Remove-WebhooksServedFromExcludedNamespaces' -Tag 'unit', 'ci', 'upgrade' {
-	BeforeAll {
-		Mock -ModuleName $moduleName Write-Log
-	}
-
-	It 'drops validating webhooks served from excluded addon namespaces and keeps others' {
-		InModuleScope $moduleName {
-			$json = @{
-				apiVersion = 'v1'
-				kind       = 'List'
-				items      = @(
-					@{ metadata = @{ name = 'inferenceservice.serving.kserve.io' }; webhooks = @(@{ name = 'a'; clientConfig = @{ service = @{ name = 'kserve-webhook-server-service'; namespace = 'kserve' } } }) },
-					@{ metadata = @{ name = 'custom' }; webhooks = @(@{ name = 'b'; clientConfig = @{ service = @{ name = 'svc'; namespace = 'apps' } }; rules = @(@{ apiGroups = @('apps') }) }) },
-					@{ metadata = @{ name = 'external' }; webhooks = @(@{ name = 'c'; clientConfig = @{ url = 'https://example.invalid' } }) }
-				)
-			} | ConvertTo-Json -Depth 10
-
-			$result = Remove-WebhooksServedFromExcludedNamespaces -ResourceListJson $json -ExcludedNamespaces @('kube-system', 'kserve') | ConvertFrom-Json
-
-			@($result.items.metadata.name) | Should -Be @('custom', 'external')
-			@($result.items[0].webhooks[0].rules[0].apiGroups) | Should -Be @('apps')
-		}
-	}
-
-	It 'returns nothing when every webhook configuration is served from an excluded namespace' {
-		InModuleScope $moduleName {
-			$json = @{
-				items = @(@{ metadata = @{ name = 'kserve' }; webhooks = @(@{ clientConfig = @{ service = @{ namespace = 'kserve' } } }) })
-			} | ConvertTo-Json -Depth 10
-
-			Remove-WebhooksServedFromExcludedNamespaces -ResourceListJson $json -ExcludedNamespaces @('kserve') | Should -BeNullOrEmpty
 		}
 	}
 }

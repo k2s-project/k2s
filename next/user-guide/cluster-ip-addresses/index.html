@@ -921,6 +921,17 @@ You're not viewing the latest release version.
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#renewal-of-the-kube-apiserver-client-certificate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Renewal of the kube-apiserver client certificate
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2949,6 +2960,17 @@ You're not viewing the latest release version.
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#renewal-of-the-kube-apiserver-client-certificate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Renewal of the kube-apiserver client certificate
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3046,26 +3068,73 @@ SPDX-License-Identifier: Apache-2.0
 </code></pre></div></td></tr></table></div>
 </div>
 <h2 id="how-it-works">How it works</h2>
-<p>The <code>clusterip-webhook</code> runs as a Deployment in the <code>k2s-webhook</code> namespace. It intercepts both <strong>Service</strong> and <strong>workload</strong> (Deployment, StatefulSet, DaemonSet) CREATE requests via two mutating admission webhooks.</p>
+<p>The <code>clusterip-webhook</code> runs as a Deployment in the <code>k2s-webhook</code> namespace. It intercepts both <strong>Service</strong> and <strong>workload</strong> (Deployment, StatefulSet, DaemonSet) CREATE requests via two mutating admission webhooks. Only the kube-apiserver can call the webhook: it must authenticate with a client certificate issued by a dedicated <abbr title="Certificate Authority">CA</abbr>. Services and workloads in the namespaces <code>kube-system</code> and <code>k2s-webhook</code> are never changed.</p>
+<p>The webhook determines the target <abbr title="Operating System">OS</abbr> of a Service only from objects that are persisted in the cluster. The admission of a workload merely tells the webhook which namespace to look at.</p>
 <h3 id="service-create">Service CREATE</h3>
 <ol>
-<li>Checks if the Service already has an explicit <code>clusterIP</code> (or is headless / ExternalName) — if so, it does nothing.</li>
-<li>Checks an <strong>in-memory cache</strong> populated by recent workload admissions (handles the simultaneous-apply case).</li>
-<li>Looks up Deployments, StatefulSets, and DaemonSets in the same namespace whose pod template labels match the Service selector. If the workload has <code>kubernetes.io/os: windows</code> in its <code>nodeSelector</code>, the Windows subnet is used.</li>
+<li>If the Service already has an explicit <code>clusterIP</code>, is headless, or is of type <code>ExternalName</code>, the webhook does not assign an <abbr title="Internet Protocol">IP</abbr>.</li>
+<li>Looks up Deployments, StatefulSets, and DaemonSets in the same namespace whose pod template labels match the Service selector. If such a workload has <code>kubernetes.io/os: windows</code> in its <code>nodeSelector</code>, the Windows subnet is used.</li>
 <li>If no matching workload is found, checks running Pods and their Node's <code>kubernetes.io/os</code> label as a fallback.</li>
 <li>Defaults to the Linux subnet if no <abbr title="Operating System">OS</abbr> can be determined.</li>
 <li>Lists existing Services to find which IPs are already in use.</li>
 <li>Picks the first free <abbr title="Internet Protocol">IP</abbr> in the target subnet range (<code>.50</code> – <code>.254</code>).</li>
-<li>Returns a <abbr title="JavaScript Object Notation">JSON</abbr> Patch that sets <code>spec.clusterIP</code> on the Service.</li>
+<li>Returns a <abbr title="JavaScript Object Notation">JSON</abbr> Patch that sets <code>spec.clusterIP</code> on the Service. If the <abbr title="Internet Protocol">IP</abbr> was defaulted to the Linux subnet in step 4, the patch also adds the signed annotation <code>clusterip.k2s.io/defaulted-ip</code>. It binds the namespace, name, ClusterIP, and selector of the Service, and only a Service with this annotation can later be moved to the Windows subnet.</li>
 </ol>
+<p>Only the webhook can issue a valid <code>clusterip.k2s.io/defaulted-ip</code> annotation, and a Service is only moved if its annotation verifies for the Service. If a Service is created with this annotation, the webhook removes it and returns a warning.</p>
+<p>Server-side dry-run requests, for example <code>kubectl apply --dry-run=server</code>, have no side effects: they neither reserve the <abbr title="Internet Protocol">IP</abbr> nor receive the annotation.</p>
 <h3 id="workload-create-deployment-statefulset-daemonset">Workload CREATE (Deployment / StatefulSet / DaemonSet)</h3>
-<p>When a workload with <code>kubernetes.io/os</code> in its <code>nodeSelector</code> is created, the webhook caches the <abbr title="Operating System">OS</abbr> information for the workload's pod template labels. If the workload targets <strong>Windows</strong>, it additionally:</p>
+<p>The webhook never changes a workload. Because a workload is persisted only after its admission, the admission merely schedules reconciliations of the workload's namespace after 1, 5, 15, and 45 seconds. Dry-run requests schedule nothing.</p>
+<p>A reconciliation reads the Services, workloads, Pods, and Nodes from the <abbr title="Application Programming Interface">API</abbr> server. It moves a Service to the Windows subnet only if all of the following conditions hold:</p>
+<ul>
+<li>The Service carries a valid <code>clusterip.k2s.io/defaulted-ip</code> annotation that the webhook issued when the Service was created, for its current namespace, name, ClusterIP, and selector.</li>
+<li>The Service was created at most 5 minutes ago.</li>
+<li>The Service is of type <code>ClusterIP</code> or <code>NodePort</code>, has a selector and a single ClusterIP from the Linux subnet, has no finalizers, and is not being deleted.</li>
+<li>Every Deployment, StatefulSet, and DaemonSet whose pod template labels match the selector has <code>kubernetes.io/os: windows</code> in its <code>nodeSelector</code>, and at least one of them was created within 5 minutes of the Service.</li>
+<li>Every Pod that matches the selector runs on a Windows node or, if it is not scheduled yet, has <code>kubernetes.io/os: windows</code> in its <code>nodeSelector</code>.</li>
+</ul>
+<p>To move the Service, the webhook first checks with a server-side dry-run request, which is never stored, that the kube-apiserver admits the new Service. If the kube-apiserver rejects it for a reason that the deletion of the old Service does not resolve, for example because the admission plugin <code>OwnerReferencesPermissionEnforcement</code> denies an owner reference with <code>blockOwnerDeletion</code>, or because a policy or another webhook denies it, or if it does not answer within 15 seconds, the webhook leaves the Service unchanged and logs a warning. A later reconciliation within the 5 minutes may still move it. Otherwise, the webhook deletes the Service, but only if the Service has not changed since the reconciliation read it. It then creates the Service again with all its fields, such as labels, annotations, owner references, ports, node ports, and traffic policies, except the ClusterIP. The admission of the new Service assigns an <abbr title="Internet Protocol">IP</abbr> from the Windows subnet. If the new Service cannot be created because of a temporary error, for example of an unavailable or overloaded kube-apiserver, or because a ResourceQuota of the namespace stays exhausted until the quota controller accounts for the delete, the webhook retries the create for up to 12 seconds. If the create still fails, or fails for another reason, the webhook restores the Service with its original ClusterIP and retries the restore likewise for the rest of a 20-second limit. Until the Service is recreated or restored, but at most for the 20-second limit, the webhook assigns its original ClusterIP to no other Service. A Service that is created with this ClusterIP explicitly, or that is admitted without the webhook, can still take it, and a restore then fails. If another client creates a Service with the same name meanwhile, the webhook leaves that Service unchanged. If the Service can be neither recreated nor restored, the webhook logs an error and the Service must be recreated manually. The recreated Service has a new UID.</p>
+<p>This handles the common <code>kubectl apply -k</code> case where Services and Deployments are submitted simultaneously — Kubernetes processes Services first, before the backing workload exists. When the webhook starts, it also reconciles every namespace with a Service that may still need to be moved, so that workloads created while the webhook was restarting are not missed. It does so only after the kube-apiserver has reached the webhook, so that the moved Services are admitted by it. Until then, it sends server-side dry-run requests for a Service <code>clusterip-webhook-readiness-probe</code> in the namespace <code>default</code>, which is never stored; the kube-apiserver counts each request that it cannot deliver to the webhook in its metric <code>apiserver_admission_webhook_fail_open_count</code>.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>A Service is only moved to the Windows subnet within 5 minutes of its creation (the default of the webhook argument <code>--reconcile-window</code>). If its Windows workload is created later, the Service keeps its Linux ClusterIP. In that case, create the workload before the Service, or delete and recreate the Service.</p>
+</div>
+<p>TLS certificates for the webhook are generated automatically by an init container on each Pod startup. The init container creates a self-signed certificate (valid for one year) and patches the webhook configuration. Certificate renewal happens automatically whenever the webhook Pod is recreated — for example, via <code>k2s system certificate renew</code>, deployment rollout, or pod deletion. <code>k2s system certificate renew</code> also renews the client certificate of the kube-apiserver when it expires within 30 days.</p>
+<h3 id="renewal-of-the-kube-apiserver-client-certificate">Renewal of the kube-apiserver client certificate</h3>
+<p>The kube-apiserver reads its client certificate for the webhook from a file on the control-plane node. A renewal replaces this file with one atomic rename; the kube-apiserver is not restarted. When the kube-apiserver notices the new certificate, at its next TLS handshake with the webhook or at its periodic check (every five minutes), it closes all its connections to the webhook. That can also close the connection of a call that is just in progress, and the kube-apiserver does not retry admission calls. Because the Services webhook uses <code>failurePolicy: Ignore</code>, such a Service is admitted without the webhook and may receive a ClusterIP outside the subnets of K2s. A verification sent right after the renewal can also pass over a connection that was still established with the previous certificate.</p>
+<p>Therefore, after every change of the client certificate while the kube-apiserver uses it (a renewal, the restore of a rollback, or the reissue of an invalid or expiring certificate during installation or update), the verification first settles the certificate rotation:</p>
 <ol>
-<li>Scans existing Services whose selector matches the workload's pod labels.</li>
-<li>If any such Service has a ClusterIP in the Linux subnet (assigned by default before the Windows workload existed), the webhook <strong>deletes and recreates</strong> it without a <code>clusterIP</code>, triggering a new Service admission that now picks the correct Windows <abbr title="Internet Protocol">IP</abbr> from the cache.</li>
+<li>It waits until 15 seconds after the change, longer than the webhook keeps an idle connection open, so that no idle connection with the previous certificate remains.</li>
+<li>It checks that the webhook refuses a TLS handshake without a client certificate and accepts the new client certificate.</li>
+<li>It sends a priming server-side dry-run Service request through the kube-apiserver.</li>
+<li>If this call fails the way the rotation lets it fail (a single fast fail-open or a closed connection), the rotation is considered absorbed and the final dry-run follows immediately. If it is admitted cleanly, a rotation is not claimed; the final dry-run is sent only after the periodic check of the kube-apiserver must have taken place (5.5 minutes after the change).</li>
+<li>The final dry-run must be admitted by the webhook with a ClusterIP from the Linux subnet, and the admission metrics of the kube-apiserver must show only successful calls. Only one rotation-like failure is tolerated; any other failure, a second failure, or a missing clean final dry-run fails the verification.</li>
 </ol>
-<p>This reconciliation handles the common <code>kubectl apply -k</code> case where Services and Deployments are submitted simultaneously — Kubernetes processes Services first, before the backing workload exists. Workloads without a <code>kubernetes.io/os</code> nodeSelector are ignored since Services default to the Linux subnet anyway.</p>
-<p>TLS certificates for the webhook are generated automatically by an init container on each Pod startup. The init container creates a self-signed certificate (valid for one year) and patches the webhook configuration. Certificate renewal happens automatically whenever the webhook Pod is recreated — for example, via <code>k2s system certificate renew</code>, deployment rollout, or pod deletion.</p>
+<p>All waits and retries are bounded. Dry-run requests persist no Service and reserve no <abbr title="Internet Protocol">IP</abbr>. A renewal therefore takes about six minutes longer than before, and a rollback about six minutes more.</p>
+<p>If the verification of the renewed certificate fails, the previous certificate is restored, the restore is settled the same way, and the restored state is verified. The renewal then fails with one of these results:</p>
+<table>
+<thead>
+<tr>
+<th>Exit code of the renewal script</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>5</td>
+<td>The previous client certificate was restored and verified.</td>
+</tr>
+<tr>
+<td>6</td>
+<td>The restore or its verification failed; the recovery is not confirmed.</td>
+</tr>
+</tbody>
+</table>
+<p>If the recovery is not confirmed (exit code 6), check the kube-apiserver and the webhook Pod in the namespace <code>k2s-webhook</code>, then run <code>k2s system certificate renew</code> without <code>--force</code> after at least 5.5 minutes. For a valid certificate it renews nothing, completes the pending settlement and verifies the authentication. The previous certificate is kept as <code>/etc/kubernetes/k2s-webhook-auth-backup/client.crt</code> on the control-plane node.</p>
+<p>The verification shows that the kube-apiserver called the webhook successfully over a connection established after the rotation had settled, and that the webhook accepts the new client certificate. It cannot show which certificate the kube-apiserver presented in that call, because the webhook does not log it. It also cannot detect a call that failed open because of another cause and looked like the rotation, but only one such failure is tolerated and the final dry-run must be clean. The settlement relies on the behavior of the Kubernetes client library in the kube-apiserver (periodic check of five minutes, closing of the connections, no retry of admission calls), on the error messages of failed webhook calls, and on the admission metrics <code>apiserver_admission_webhook_request_total</code> and <code>apiserver_admission_webhook_fail_open_count</code>; they were checked against Kubernetes v1.37.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>The settlement narrows, but does not close, the window in which a Service can be admitted without the webhook. While the Services webhook uses <code>failurePolicy: Ignore</code>, other Services created during a certificate rotation, or while the webhook is unavailable, can still receive a ClusterIP that the webhook did not assign. The verification reports such failed calls that it observes in the metrics as a warning.</p>
+</div>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
 <p>You can still set <code>clusterIP</code> manually if needed (e.g., for infrastructure services in the reserved <code>.0–.49</code> range). The webhook will skip any Service that already has <code>clusterIP</code> set.</p>

@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	kjson "github.com/k2s-project/k2s/internal/json"
@@ -227,48 +228,99 @@ func readLinuxWindowsWorkerState(configDir string) (*linuxWindowsWorkerState, er
 }
 
 func (p *linuxSystemProvider) Backup(cfg SystemBackupConfig) error {
-	return runLinuxSystemBackup(p.installDir, cfg)
+	return runLinuxSystemBackupWithProviderConfig(p.installDir, ProviderConfig{
+		InstallDir: p.installDir,
+		ConfigDir:  p.configDir,
+		StdWriter:  p.stdWriter,
+	}, cfg)
 }
 
-func (p *linuxSystemProvider) Restore(_ SystemRestoreConfig) error {
-	return NotSupportedError("system restore",
-		"cluster restore on Linux hosts is not yet implemented")
+func (p *linuxSystemProvider) Restore(cfg SystemRestoreConfig) error {
+	return runLinuxSystemRestoreWithProviderConfig(p.installDir, ProviderConfig{
+		InstallDir: p.installDir,
+		ConfigDir:  p.configDir,
+		StdWriter:  p.stdWriter,
+	}, cfg)
 }
 
-func (p *linuxSystemProvider) CertificateRenew(_ SystemCertRenewConfig) error {
+func (p *linuxSystemProvider) CertificateRenew(cfg SystemCertRenewConfig) error {
 	slog.Info("[System] Renewing Kubernetes certificates")
 	if err := exec.Command("kubeadm", "certs", "renew", "all").Run(); err != nil {
 		return err
 	}
+	return p.renewWebhookCertificates(cfg.Force)
+}
 
-	// Renew the clusterip-webhook certificate by restarting the deployment.
-	// The init container generates a fresh certificate on each Pod start.
+// renewWebhookCertificates renews the serving certificate of the clusterip-webhook by restarting its deployment (the
+// init container generates a fresh certificate on each Pod start), then the client certificate with which
+// kube-apiserver authenticates to the webhook. Both are skipped only when the deployment does not exist. kubectl uses
+// the admin kubeconfig of the local cluster, so the KUBECONFIG or current context of the caller cannot select another
+// cluster.
+func (p *linuxSystemProvider) renewWebhookCertificates(force bool) error {
 	slog.Info("[System] Renewing clusterip-webhook certificate")
-	checkCmd := exec.Command("kubectl", "get", "deployment", "clusterip-webhook",
-		"-n", "k2s-webhook", "--no-headers")
-	if out, err := checkCmd.CombinedOutput(); err != nil {
-		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok && exitErr.ExitCode() == 1 {
-			slog.Info("[System] clusterip-webhook deployment not found - skipping webhook cert renewal")
-			return nil
-		}
-		slog.Warn("[System] Failed to check clusterip-webhook deployment - skipping webhook cert renewal",
-			"error", err, "output", string(out))
+	deployed, err := clusterIPWebhookDeployed()
+	if err != nil {
+		return fmt.Errorf("[System] Kubernetes certificates were renewed, but the clusterip-webhook certificates were NOT renewed "+
+			"because it could not be determined whether the clusterip-webhook deployment exists; resolve the error and run "+
+			"'k2s system certificate renew' again: %w", err)
+	}
+	if !deployed {
+		slog.Info("[System] clusterip-webhook deployment not found - skipping webhook cert renewal")
 		return nil
 	}
 
-	restartCmd := exec.Command("kubectl", "rollout", "restart",
-		"deployment/clusterip-webhook", "-n", "k2s-webhook")
-	if out, err := restartCmd.CombinedOutput(); err != nil {
+	if out, err := linuxRunCombinedOutput("kubectl", "--kubeconfig", linuxAdminKubeconfig, "rollout", "restart",
+		"deployment/clusterip-webhook", "-n", "k2s-webhook"); err != nil {
 		return fmt.Errorf("failed to restart clusterip-webhook deployment: %w\n%s", err, out)
 	}
 
-	statusCmd := exec.Command("kubectl", "rollout", "status",
-		"deployment/clusterip-webhook", "-n", "k2s-webhook", "--timeout=120s")
-	if out, err := statusCmd.CombinedOutput(); err != nil {
+	if out, err := linuxRunCombinedOutput("kubectl", "--kubeconfig", linuxAdminKubeconfig, "rollout", "status",
+		"deployment/clusterip-webhook", "-n", "k2s-webhook", "--timeout=120s"); err != nil {
 		return fmt.Errorf("clusterip-webhook deployment did not become ready: %w\n%s", err, out)
 	}
 
 	slog.Info("[System] clusterip-webhook certificate renewed successfully")
+	return p.renewWebhookClientCertificate(force)
+}
+
+// clusterIPWebhookDeployed reports whether the clusterip-webhook deployment exists in the local cluster. kubectl exits
+// with 1 for every error, so a missing deployment is recognised only by the empty output of --ignore-not-found; a
+// failed query or unexpected output is an error and never means "not deployed".
+func clusterIPWebhookDeployed() (bool, error) {
+	out, err := linuxRunCombinedOutput("kubectl", "--kubeconfig", linuxAdminKubeconfig, "get", "deployment",
+		"clusterip-webhook", "-n", "k2s-webhook", "--ignore-not-found", "-o", "name")
+	if err != nil {
+		return false, fmt.Errorf("kubectl get failed: %w\n%s", err, out)
+	}
+	var lines []string
+	for line := range strings.Lines(string(out)) {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	if slices.Contains(lines, "deployment.apps/clusterip-webhook") {
+		return true, nil
+	}
+	if len(lines) == 0 {
+		return false, nil
+	}
+	return false, fmt.Errorf("unexpected output of kubectl get: %s", strings.Join(lines, " "))
+}
+
+// renewWebhookClientCertificate renews the client certificate with which kube-apiserver authenticates to the
+// ClusterIP webhook (mutual TLS) when it expires within 30 days, or always with force, and verifies it. On failure the
+// script restores the previous certificate; a new client CA is never created.
+func (p *linuxSystemProvider) renewWebhookClientCertificate(force bool) error {
+	slog.Info("[ClusterIP-Webhook] Renewing the kube-apiserver client certificate if required", "force", force)
+	script, err := webhookAuthScriptPath(p.installDir)
+	if err != nil {
+		return err
+	}
+	output, runErr := linuxRunCombinedOutput("bash", webhookAuthRenewArgs(script, force)...)
+	if err := webhookAuthOutcome("renew", output, runErr); err != nil {
+		return err
+	}
+	slog.Info("[ClusterIP-Webhook] kube-apiserver client certificate is valid and verified")
 	return nil
 }
 

@@ -7,6 +7,61 @@ BeforeAll {
     $moduleName = (Import-Module "$PSScriptRoot\addons.module.psm1" -PassThru -Force).Name
 }
 
+Describe 'Debian addon package cache' -Tag 'unit', 'ci', 'addon' {
+    BeforeEach {
+        Mock -ModuleName $moduleName Write-Log {}
+        Mock -ModuleName $moduleName Get-SSHKeyControlPlane { 'test-key' }
+        Mock -ModuleName $moduleName Get-ControlPlaneRemoteUser { 'user@guest' }
+        Mock -ModuleName $moduleName Invoke-CmdOnControlPlaneViaSSHKey {
+            [pscustomobject]@{ Success = $true; ExitCode = 0; Output = @() }
+        }
+    }
+
+    It 'does not modify the cache after an SSH probe failure' {
+        Mock -ModuleName $moduleName ssh.exe { $global:LASTEXITCODE = 255 }
+
+        { Install-DebianPackages -Addon storage -Implementation smb -Packages cifs-utils } |
+            Should -Throw "*Could not check Debian package cache*SSH exit code: 255*"
+        Should -Invoke -ModuleName $moduleName Invoke-CmdOnControlPlaneViaSSHKey -Times 0 -Exactly
+    }
+
+    It 'installs a cached package without downloading it' {
+        Mock -ModuleName $moduleName ssh.exe {
+            $global:LASTEXITCODE = 0
+            '.storage_smb/cifs-utils/cifs-utils_1_amd64.deb'
+        }
+
+        Install-DebianPackages -Addon storage -Implementation smb -Packages cifs-utils
+
+        Should -Invoke -ModuleName $moduleName Invoke-CmdOnControlPlaneViaSSHKey -Times 1 -Exactly
+        Should -Invoke -ModuleName $moduleName Invoke-CmdOnControlPlaneViaSSHKey -Times 1 -Exactly -ParameterFilter {
+            $CmdToExecute -eq 'sudo dpkg -i .storage_smb/cifs-utils/*.deb 2>&1'
+        }
+    }
+
+    It 'cleans partial downloads with sudo and skips installation when dependency acquisition fails' {
+        Mock -ModuleName $moduleName ssh.exe { $global:LASTEXITCODE = 0 }
+        Mock -ModuleName $moduleName Invoke-CmdOnControlPlaneViaSSHKey {
+            [pscustomobject]@{ Success = $true; ExitCode = 0; Output = @('Inst keyutils (1.0)', 'Inst keyutils (1.0)') }
+        } -ParameterFilter { $CmdToExecute -like '*--simulate*' }
+        Mock -ModuleName $moduleName Invoke-CmdOnControlPlaneViaSSHKey {
+            [pscustomobject]@{ Success = $false; ExitCode = 100; Output = @('Failed to fetch keyutils') }
+        } -ParameterFilter { $CmdToExecute -like '*apt-get download keyutils*' }
+
+        { Install-DebianPackages -Addon storage -Implementation smb -Packages cifs-utils } |
+            Should -Throw "*Download of dependencies for Debian package 'cifs-utils' failed*"
+        Should -Invoke -ModuleName $moduleName Invoke-CmdOnControlPlaneViaSSHKey -Times 1 -Exactly -ParameterFilter {
+            $CmdToExecute -eq 'cd .storage_smb/cifs-utils && sudo apt-get download keyutils'
+        }
+        Should -Invoke -ModuleName $moduleName Invoke-CmdOnControlPlaneViaSSHKey -Times 1 -Exactly -ParameterFilter {
+            $CmdToExecute -eq "sudo find .storage_smb/cifs-utils -maxdepth 1 -type f -name '*.deb' -delete"
+        }
+        Should -Invoke -ModuleName $moduleName Invoke-CmdOnControlPlaneViaSSHKey -Times 0 -Exactly -ParameterFilter {
+            $CmdToExecute -like 'sudo dpkg -i*'
+        }
+    }
+}
+
 Describe 'Storage implementation conflict validation' -Tag 'unit', 'ci', 'addon' {
     BeforeAll {
         Import-Module "$PSScriptRoot\storage\storage-validation.module.psm1" -Force

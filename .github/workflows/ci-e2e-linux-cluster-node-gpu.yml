@@ -11,7 +11,8 @@
 #   as ci-e2e-linux-cluster.yml). The runner joins as worker with 'k2s node add --ip-addr 10.10.0.1'.
 # - Checked: the node is Ready with the labels gpu=true, accelerator=nvidia and gpu-platform=bare-metal; the addon
 #   'gpu-node' deploys the bare-metal device plugin (DaemonSet nvidia-device-plugin-baremetal) and not the WSL one;
-#   nvidia.com/gpu allocatable equals the number of GPUs that nvidia-smi reports; pods get one and all GPUs;
+#   nvidia.com/gpu allocatable equals the number of GPUs that nvidia-smi reports; pods see their allocated GPUs
+#   and run a CUDA vectorAdd sample after both joins;
 #   'k2s stop/start --node'; time-slicing (2 replicas per GPU).
 # - 'k2s node remove' must restore the runner: Kubernetes packages, CRI-O drop-in, CDI spec and (if K2s installed
 #   it) the NVIDIA container toolkit are gone; the NVIDIA driver is untouched. The worker is then added again
@@ -24,6 +25,7 @@
 # - Labels come from the repository variable K2S_GPU_RUNNER_LABELS, a JSON array such as
 #   ["self-hosted","linux","x64","gpu"]. Without the variable this default is used, so a manual run waits for such a
 #   runner. The workflow is not part of the nightly (ci-e2e-nightly.yml) and runs on manual start only.
+# - K2S_GPU_CUDA_SAMPLE_IMAGE must name a vectorAdd image compatible with the runner's GPU and driver.
 # - GitHub-hosted GPU runners (larger runners) are Ubuntu-based and are not covered: K2s needs a Debian 13 host.
 
 name: CI - E2E Linux Cluster with NVIDIA GPU Node (offline and online)
@@ -41,6 +43,8 @@ on:
 
 permissions:
   contents: read
+env:
+  GPU_CUDA_SAMPLE_IMAGE: ${{ vars.K2S_GPU_CUDA_SAMPLE_IMAGE }}
 
 # One runner machine: runs must not overlap.
 concurrency:
@@ -139,10 +143,12 @@ jobs:
           persist-credentials: false
 
       - name: Preflight (refuses a runner that is not a clean GPU worker)
+        id: preflight
         timeout-minutes: 5
         run: |
           set -euo pipefail
           source .github/scripts/linux-cluster-gpu-env.sh
+          test -n "$GPU_CUDA_SAMPLE_IMAGE" || { echo '::error::Set K2S_GPU_CUDA_SAMPLE_IMAGE to a vectorAdd image compatible with the runner GPU and driver'; exit 1; }
           gpu_preflight
           gpu_record_baseline
 
@@ -328,47 +334,14 @@ jobs:
           EOF
           } | cp_vm exec
 
-      - name: Run GPU workloads (one GPU and all GPUs)
-        timeout-minutes: 40
+      - name: Verify GPU visibility and CUDA after the offline join
+        timeout-minutes: 50
         run: |
           set -euo pipefail
           source .github/scripts/linux-cluster-gpu-env.sh
           {
-            printf 'node=%q\ngpu_count=%q\n' "$GPU_NODE_NAME" "$GPU_COUNT"
-            cat <<'EOF'
-          kube() { sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl "$@"; }
-          # A pod gets <n> GPUs: the NVIDIA runtime injects one /dev/nvidiaN device node per GPU (plus nvidiactl).
-          run_gpu_pod() {
-            local name="$1" gpus="$2"
-            kube delete pod "$name" --ignore-not-found --wait=true
-            kube apply -f - <<MANIFEST
-          apiVersion: v1
-          kind: Pod
-          metadata:
-            name: $name
-          spec:
-            restartPolicy: Never
-            nodeSelector:
-              kubernetes.io/hostname: $node
-            containers:
-              - name: gpu
-                image: docker.io/library/debian:trixie-slim
-                command: ["sh", "-c", "ls /dev/nvidia[0-9]* | wc -l; test -e /dev/nvidiactl"]
-                resources:
-                  limits:
-                    nvidia.com/gpu: $gpus
-          MANIFEST
-            kube wait --for=jsonpath='{.status.phase}'=Succeeded "pod/$name" --timeout=900s \
-              || { kube describe pod "$name"; kube logs "$name" || true; return 1; }
-            local seen
-            seen="$(kube logs "$name" | head -n 1)"
-            test "$seen" = "$gpus" || { echo "::error::pod $name requested $gpus GPU(s) and sees $seen"; return 1; }
-            echo "Pod $name got $gpus GPU(s)"
-            kube delete pod "$name" --wait=true
-          }
-          run_gpu_pod gpu-one 1
-          if [ "$gpu_count" -gt 1 ]; then run_gpu_pod gpu-all "$gpu_count"; fi
-          EOF
+            printf 'cd ~/k2s\nbash .github/scripts/linux-cluster-gpu-workloads.sh %q %q %q offline\n' \
+              "$GPU_NODE_NAME" "$GPU_COUNT" "$GPU_CUDA_SAMPLE_IMAGE"
           } | cp_vm exec
 
       - name: Stop and start the GPU worker with k2s stop/start --node
@@ -480,6 +453,16 @@ jobs:
           EOF
           } | cp_vm exec
 
+      - name: Verify GPU visibility and CUDA after the online join
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          {
+            printf 'cd ~/k2s\nbash .github/scripts/linux-cluster-gpu-workloads.sh %q %q %q online\n' \
+              "$GPU_NODE_NAME" "$GPU_COUNT" "$GPU_CUDA_SAMPLE_IMAGE"
+          } | cp_vm exec
+
       - name: Remove the online-added GPU worker
         timeout-minutes: 30
         run: |
@@ -505,7 +488,7 @@ jobs:
           gpu_check_worker_cleaned
 
       - name: Remove the worker if the run failed before it did
-        if: ${{ always() }}
+        if: ${{ always() && steps.preflight.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 30
         run: |
@@ -554,7 +537,7 @@ jobs:
           sudo journalctl -u crio -u kubelet --no-pager -n 400 > "$out/runner-crio-kubelet.log" 2>&1 || true
 
       - name: Restore the runner (key, guest, bridge, firewall rules)
-        if: ${{ always() }}
+        if: ${{ always() && steps.preflight.outcome == 'success' }}
         timeout-minutes: 10
         run: |
           set -uo pipefail

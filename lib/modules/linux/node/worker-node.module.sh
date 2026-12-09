@@ -498,31 +498,38 @@ rm -rf /etc/kubernetes /etc/cni /etc/crio /var/lib/crio/* /etc/crictl.yaml /etc/
   /etc/apt/apt.conf.d/90k2s-proxy /etc/apt/apt.conf.d/10sandbox-for-k2s \
   /etc/apt/sources.list.d/kubernetes.list /etc/apt/sources.list.d/cri-o.list \
   /usr/share/keyrings/kubernetes-apt-keyring.gpg /usr/share/keyrings/cri-o-apt-keyring.gpg || failed 'Removing the K2s files'
-# GPU support (see node/gpu-worker.module.sh): only what K2s itself added to the node is removed. The kernel driver is
-# never touched, and a container toolkit or CDI spec that was there before the node was added stays.
+# GPU support (see node/gpu-worker.module.sh): only packages recorded as K2s-owned before installation are purged.
+# Older state without a per-package ownership record is left untouched rather than risking removal of pre-existing
+# packages. The kernel driver is never touched, and a CDI spec that was there before the node was added stays.
 if [ -d /var/lib/k2s-gpu ]; then
   if [ -f /var/lib/k2s-gpu/cdi-spec ]; then
     rm -f /etc/cdi/nvidia.yaml || failed 'Removing the NVIDIA CDI specification'
   fi
-  if [ -f /var/lib/k2s-gpu/toolkit ]; then
-    toolkit_packages=''
-    for package in nvidia-container-toolkit nvidia-container-runtime nvidia-container-toolkit-base libnvidia-container-tools libnvidia-container1; do
+  if [ -f /var/lib/k2s-gpu/toolkit-packages ]; then
+    toolkit_packages=()
+    while IFS= read -r package; do
+      case "$package" in
+        nvidia-container-toolkit|nvidia-container-runtime|nvidia-container-toolkit-base|libnvidia-container-tools|libnvidia-container1) ;;
+        *) continue ;;
+      esac
       if dpkg -s "$package" >/dev/null 2>&1; then
-        toolkit_packages="$toolkit_packages $package"
+        toolkit_packages+=("$package")
       fi
-    done
-    if [ -n "$toolkit_packages" ]; then
-      DEBIAN_FRONTEND=noninteractive dpkg -P $toolkit_packages || failed 'Purging the NVIDIA container toolkit'
+    done < /var/lib/k2s-gpu/toolkit-packages
+    if [ "${#toolkit_packages[@]}" -gt 0 ]; then
+      DEBIAN_FRONTEND=noninteractive dpkg -P "${toolkit_packages[@]}" || failed 'Purging the NVIDIA container toolkit'
     fi
   fi
   if [ -f /var/lib/k2s-gpu/apt-repository ]; then
     rm -f /etc/apt/sources.list.d/nvidia-container-toolkit.list /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg || failed 'Removing the NVIDIA apt repository'
   fi
-  rm -rf /var/lib/k2s-gpu || failed 'Removing the GPU state of K2s'
 fi
 sysctl --system >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y || failed 'apt-get --fix-broken install'
 systemctl daemon-reload
+if [ "$result" -eq 0 ] && [ -d /var/lib/k2s-gpu ]; then
+  rm -rf /var/lib/k2s-gpu || failed 'Removing the GPU state of K2s'
+fi
 exit "$result"
 SCRIPT
 }

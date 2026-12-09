@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 )
 
 const (
@@ -21,10 +22,13 @@ const (
 
 // gpuNodeEnableArgs maps the addon parameters to the arguments of Enable-GpuNode.sh. Parameter names are lower-cased by
 // parsePsParams (-TimeSlices, -Node).
-func (p *linuxAddonProvider) gpuNodeEnableArgs(params map[string]string) []string {
+func (p *linuxAddonProvider) gpuNodeEnableArgs(params map[string]string, preserveTimeSlicing bool) []string {
 	args := []string{"--install-dir", p.installDir}
 	if p.configDir != "" {
 		args = append(args, "--config-dir", p.configDir)
+	}
+	if preserveTimeSlicing {
+		args = append(args, "--preserve-time-slicing")
 	}
 	if timeSlices := params[gpuNodeTimeSlicesParam]; timeSlices != "" {
 		args = append(args, "--time-slices", timeSlices)
@@ -41,16 +45,20 @@ func (p *linuxAddonProvider) gpuNodeEnableArgs(params map[string]string) []strin
 // variants of the time-slicing ConfigMap and the DCGM exporter, which is not deployed. Enable-GpuNode.sh applies
 // exactly the manifests the addon needs.
 func (p *linuxAddonProvider) enableGpuNode(cfg AddonEnableConfig) error {
-	if p.isAddonEnabledInConfig(gpuNodeAddonName) {
+	alreadyEnabled := p.isAddonEnabledInConfig(gpuNodeAddonName)
+	if alreadyEnabled && strings.TrimSpace(cfg.Params[gpuNodeNodeParam]) == "" {
 		return errors.New("addon 'gpu-node' is already enabled, nothing to do")
 	}
 
-	if err := p.runAddonScript(enableGpuNodeScript, "addon gpu-node enable", p.gpuNodeEnableArgs(cfg.Params), cfg.ShowOutput); err != nil {
+	preserveTimeSlicing := alreadyEnabled && cfg.Params[gpuNodeTimeSlicesParam] == ""
+	if err := p.runAddonScript(enableGpuNodeScript, "addon gpu-node enable", p.gpuNodeEnableArgs(cfg.Params, preserveTimeSlicing), cfg.ShowOutput); err != nil {
 		return err
 	}
 
-	if err := p.addAddonToConfig(gpuNodeAddonName, ""); err != nil {
-		return fmt.Errorf("recording addon 'gpu-node' as enabled: %w", err)
+	if !alreadyEnabled {
+		if err := p.addAddonToConfig(gpuNodeAddonName, ""); err != nil {
+			return fmt.Errorf("recording addon 'gpu-node' as enabled: %w", err)
+		}
 	}
 	slog.Info("[Addon] Addon enabled", "name", gpuNodeAddonName)
 	return nil

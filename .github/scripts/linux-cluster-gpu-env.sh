@@ -9,15 +9,17 @@
 #   GPU_HOST_IP the runner on the bridge (10.10.0.1): the address that 'k2s node add' joins as worker
 # The runner routes and NATs for the guest, like in the arm64 workflow.
 
-CP_VM_DIR="${CP_VM_DIR:-$RUNNER_TEMP/vm-cp}"
+CP_VM_DIR="${CP_VM_DIR:-$RUNNER_TEMP/vm-cp-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}}"
 CP_IP=10.10.0.10
 GPU_HOST_IP=10.10.0.1
 GPU_BRIDGE=k2s-br0
 GPU_CP_TAP=k2s-tap-cp
+GPU_NETWORK_OWNERSHIP_FILE="$CP_VM_DIR/host-network-ownership"
 
 cp_vm() {
   VM_DIR="$CP_VM_DIR" VM_NAME=k2s-linux-cp VM_CPUS=2 VM_MEMORY_MB=4096 \
     VM_NET_MODE=bridge VM_NET_IP="$CP_IP" VM_TAP="$GPU_CP_TAP" VM_BRIDGE="$GPU_BRIDGE" \
+    VM_NETWORK_OWNERSHIP_FILE="$GPU_NETWORK_OWNERSHIP_FILE" \
     bash .github/scripts/linux-cluster-vm.sh "$@"
 }
 
@@ -63,12 +65,16 @@ gpu_preflight() {
   [ ! -e /etc/kubernetes/kubelet.conf ] || fail '/etc/kubernetes/kubelet.conf exists; the runner already is a cluster node.'
   [ ! -e /var/lib/k2s-gpu ] || fail '/var/lib/k2s-gpu exists: a previous K2s GPU setup was not removed.'
   ! ip link show "$GPU_BRIDGE" >/dev/null 2>&1 || fail "Network bridge $GPU_BRIDGE exists: a previous run did not clean up."
+  ! ip link show "$GPU_CP_TAP" >/dev/null 2>&1 || fail "Tap device $GPU_CP_TAP exists: a previous run did not clean up."
+  [ ! -s "$GPU_NETWORK_OWNERSHIP_FILE" ] || fail 'A host-network ownership record exists; a previous run did not clean up.'
 
   return "$failures"
 }
 
 # Records what the runner already had, so that the cleanup check can tell what K2s must remove again.
 gpu_record_baseline() {
+  mkdir -p "$CP_VM_DIR"
+  : > "$GPU_NETWORK_OWNERSHIP_FILE"
   local toolkit=absent
   dpkg-query -W -f='${Status}' nvidia-container-toolkit 2>/dev/null | grep -q 'install ok installed' && toolkit=present
   local nvidia_repo=absent cdi_spec=absent
@@ -114,14 +120,29 @@ gpu_check_worker_cleaned() {
   return "$failures"
 }
 
-# Removes what the run added to the runner outside of K2s: the guest, its tap device, the bridge and the firewall
-# rules. Idempotent; the run calls it in an always() step.
+# Removes only resources recorded as created or changed by this run. The workflow also gates this on successful
+# preflight, so a rejected runner is never modified by cleanup.
 gpu_host_network_cleanup() {
+  if [ ! -f "$GPU_NETWORK_OWNERSHIP_FILE" ]; then
+    echo 'No host-network ownership record; skipping network cleanup.'
+    return 0
+  fi
+
   cp_vm stop || true
   sleep 2
-  sudo ip link delete "$GPU_CP_TAP" 2>/dev/null || true
-  sudo iptables -t nat -D POSTROUTING -s 10.10.0.0/24 ! -d 10.10.0.0/24 -j MASQUERADE 2>/dev/null || true
-  sudo iptables -D FORWARD -i "$GPU_BRIDGE" -j ACCEPT 2>/dev/null || true
-  sudo iptables -D FORWARD -o "$GPU_BRIDGE" -j ACCEPT 2>/dev/null || true
-  sudo ip link delete "$GPU_BRIDGE" 2>/dev/null || true
+  while IFS= read -r resource; do
+    case "$resource" in
+      tap) sudo ip link delete "$GPU_CP_TAP" 2>/dev/null || true ;;
+      forward-out-rule) sudo iptables -D FORWARD -o "$GPU_BRIDGE" -j ACCEPT 2>/dev/null || true ;;
+      forward-in-rule) sudo iptables -D FORWARD -i "$GPU_BRIDGE" -j ACCEPT 2>/dev/null || true ;;
+      nat-rule) sudo iptables -t nat -D POSTROUTING -s 10.10.0.0/24 ! -d 10.10.0.0/24 -j MASQUERADE 2>/dev/null || true ;;
+      ip-forward:*)
+        if [ "$(sysctl -n net.ipv4.ip_forward)" = 1 ]; then
+          sudo sysctl -q -w "net.ipv4.ip_forward=${resource#ip-forward:}" || true
+        fi
+        ;;
+      bridge) sudo ip link delete "$GPU_BRIDGE" 2>/dev/null || true ;;
+    esac
+  done < <(tac "$GPU_NETWORK_OWNERSHIP_FILE")
+  rm -f "$GPU_NETWORK_OWNERSHIP_FILE"
 }

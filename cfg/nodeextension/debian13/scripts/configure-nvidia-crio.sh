@@ -64,16 +64,15 @@ done
 sudo mkdir -p "$CDI_DIR"
 sudo chmod 755 "$CDI_DIR"
 if command -v nvidia-ctk >/dev/null 2>&1; then
-    cdi_spec_existed=true
-    [ -f "$CDI_SPEC" ] || cdi_spec_existed=false
-    log "Generating the CDI specification $CDI_SPEC"
-    if sudo nvidia-ctk cdi generate --output="$CDI_SPEC" 2>&1; then
-        if [ "$cdi_spec_existed" = false ]; then
-            sudo mkdir -p "$STATE_DIR"
-            sudo touch "$STATE_DIR/cdi-spec"
-        fi
+    if { [ -e "$CDI_SPEC" ] || [ -L "$CDI_SPEC" ]; } && [ ! -f "$STATE_DIR/cdi-spec" ]; then
+        log "Keeping existing CDI specification $CDI_SPEC"
     else
-        log 'WARNING: generating the CDI specification failed; the device plugin writes its own specification.'
+        sudo mkdir -p "$STATE_DIR"
+        sudo touch "$STATE_DIR/cdi-spec"
+        log "Generating the CDI specification $CDI_SPEC"
+        if ! sudo nvidia-ctk cdi generate --output="$CDI_SPEC" 2>&1; then
+            log 'WARNING: generating the CDI specification failed; the device plugin writes its own specification.'
+        fi
     fi
 fi
 

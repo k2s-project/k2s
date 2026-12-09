@@ -9,22 +9,23 @@
 # kernel driver.
 #
 #   offline: from the .deb files of a node package built with --include-gpu (PackagesPath)
-#   online:  from the NVIDIA apt repository (no .deb files in PackagesPath), through the optional proxy
+#   online:  from the NVIDIA apt repository (an empty PackagesPath), through the optional proxy
 #
 # Usage: bash install-nvidia-gpu-packages.sh <PackagesPath> [<Proxy>]
 #
-# What this script adds to the node is recorded in /var/lib/k2s-gpu, so that removing the node only
-# removes what K2s installed and leaves a toolkit that was there before alone.
+# What this script adds to the node is recorded per package in /var/lib/k2s-gpu/toolkit-packages before
+# installation, so partial failures remain removable and pre-existing packages are left alone.
 
 set -euo pipefail
 
 PACKAGES_PATH="${1:-}"
 PROXY="${2:-}"
-STATE_DIR=/var/lib/k2s-gpu
-APT_PROXY_CONF=/etc/apt/apt.conf.d/95k2s-proxy
-NVIDIA_KEYRING=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
-NVIDIA_SOURCES=/etc/apt/sources.list.d/nvidia-container-toolkit.list
+STATE_DIR="${K2S_GPU_STATE_DIR:-/var/lib/k2s-gpu}"
+APT_PROXY_CONF="${K2S_GPU_APT_PROXY_CONF:-/etc/apt/apt.conf.d/95k2s-proxy}"
+NVIDIA_KEYRING="${K2S_GPU_NVIDIA_KEYRING:-/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg}"
+NVIDIA_SOURCES="${K2S_GPU_NVIDIA_SOURCES:-/etc/apt/sources.list.d/nvidia-container-toolkit.list}"
 ONLINE_PACKAGES=(libnvidia-container1 libnvidia-container-tools nvidia-container-runtime nvidia-container-toolkit)
+TOOLKIT_PACKAGES=(nvidia-container-toolkit nvidia-container-runtime nvidia-container-toolkit-base libnvidia-container-tools libnvidia-container1)
 
 log() { echo "[GpuInstall] $*"; }
 fail() { echo "[GpuInstall] ERROR: $*" >&2; exit 1; }
@@ -35,6 +36,52 @@ is_installed() {
 
 toolkit_ready() {
     is_installed nvidia-container-toolkit && command -v nvidia-container-runtime >/dev/null 2>&1
+}
+
+is_k2s_package_present() {
+    local status state
+    status=$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)
+    read -r _ _ state <<< "$status"
+    [ -n "$state" ] && [ "$state" != not-installed ]
+}
+
+record_k2s_owned_packages() {
+    local package ownership_file="$STATE_DIR/toolkit-packages"
+    touch "$ownership_file" || fail "Could not create the NVIDIA package ownership record '$ownership_file'"
+    for package in "${TOOLKIT_PACKAGES[@]}"; do
+        if ! is_k2s_package_present "$package" && ! grep -Fxq "$package" "$ownership_file"; then
+            printf '%s\n' "$package" >> "$ownership_file" \
+                || fail "Could not record K2s ownership of NVIDIA package '$package'"
+        fi
+    done
+}
+
+prune_uninstalled_k2s_packages() {
+    local package ownership_file="$STATE_DIR/toolkit-packages" remaining_file
+    if [ -f "$ownership_file" ]; then
+        remaining_file="${ownership_file}.prune.$$"
+        : > "$remaining_file" || { log "WARNING: Could not prune '$ownership_file'."; return 0; }
+        while IFS= read -r package; do
+            if is_k2s_package_present "$package"; then
+                printf '%s\n' "$package" >> "$remaining_file" || log "WARNING: Could not update '$remaining_file'."
+            fi
+        done < "$ownership_file"
+        if [ -s "$remaining_file" ]; then
+            mv -f "$remaining_file" "$ownership_file" || log "WARNING: Could not update '$ownership_file'."
+        else
+            rm -f "$remaining_file" "$ownership_file" || log "WARNING: Could not remove empty ownership record '$ownership_file'."
+        fi
+    fi
+}
+
+cleanup_gpu_install() {
+    local exit_status=$?
+    trap - EXIT
+    prune_uninstalled_k2s_packages || log 'WARNING: Could not prune the NVIDIA package ownership record.'
+    if declare -F remove_apt_proxy >/dev/null; then
+        remove_apt_proxy || log 'WARNING: Could not remove the temporary APT proxy configuration.'
+    fi
+    exit "$exit_status"
 }
 
 wait_for_dpkg_lock() {
@@ -49,6 +96,18 @@ wait_for_dpkg_lock() {
     done
 }
 
+shopt -s nullglob
+debs=()
+if [ -n "$PACKAGES_PATH" ]; then
+    [ -d "$PACKAGES_PATH" ] || fail "The supplied NVIDIA package path does not exist: '$PACKAGES_PATH'"
+    debs=("$PACKAGES_PATH"/*.deb)
+fi
+shopt -u nullglob
+
+if [ -n "$PACKAGES_PATH" ] && [ "${#debs[@]}" -eq 0 ]; then
+    fail "The supplied NVIDIA package path contains no .deb packages: '$PACKAGES_PATH'. Use a node package created with --include-gpu."
+fi
+
 if toolkit_ready; then
     log 'The NVIDIA container toolkit is already installed; nothing to do.'
     exit 0
@@ -56,16 +115,11 @@ fi
 
 wait_for_dpkg_lock
 
-shopt -s nullglob
-debs=()
-if [ -n "$PACKAGES_PATH" ] && [ -d "$PACKAGES_PATH" ]; then
-    debs=("$PACKAGES_PATH"/*.deb)
-fi
-shopt -u nullglob
-
 sudo mkdir -p "$STATE_DIR"
 
 if [ "${#debs[@]}" -gt 0 ]; then
+    trap cleanup_gpu_install EXIT
+    record_k2s_owned_packages
     log "Installing the NVIDIA container toolkit from ${#debs[@]} packages in '$PACKAGES_PATH' (offline)"
     # Multi-pass dpkg: the alphabetical order can place a package before its dependencies are configured.
     for pass in 1 2 3; do
@@ -105,6 +159,8 @@ else
     fi
 
     sudo apt-get update 2>&1 || log 'WARNING: apt-get update reported errors'
+    trap cleanup_gpu_install EXIT
+    record_k2s_owned_packages
     sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${ONLINE_PACKAGES[@]}" 2>&1 \
         || fail 'Installing the NVIDIA container toolkit packages failed.'
 fi

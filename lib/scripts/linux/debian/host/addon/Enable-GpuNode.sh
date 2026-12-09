@@ -36,9 +36,10 @@ readonly GPU_ADDON_DAEMONSETS=(nvidia-device-plugin nvidia-device-plugin-baremet
 time_slices=1
 node_selection=''
 config_dir='/var/lib/k2s'
+preserve_time_slicing=false
 
 usage() {
-  echo "Usage: $0 [--time-slices <1-16>] [--node <names>] [--install-dir <dir>] [--config-dir <dir>]" >&2
+  echo "Usage: $0 [--time-slices <1-16>] [--node <names>] [--preserve-time-slicing] [--install-dir <dir>] [--config-dir <dir>]" >&2
   exit 2
 }
 
@@ -46,6 +47,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --time-slices) time_slices="${2:-}"; shift 2 ;;
     --node) node_selection="${2:-}"; shift 2 ;;
+    --preserve-time-slicing) preserve_time_slicing=true; shift ;;
     --install-dir) K2S_INSTALL_DIR="${2:-}"; shift 2 ;;
     --config-dir) config_dir="${2:-}"; shift 2 ;;
     -h|--help) usage ;;
@@ -141,7 +143,9 @@ if [[ ${#gpu_nodes[@]} -eq 0 ]]; then
 fi
 k2s_log INFO "[GPU] Deploying the NVIDIA device plugin for: ${gpu_nodes[*]}"
 
-if (( time_slices > 1 )); then
+if [[ $preserve_time_slicing == true ]]; then
+  k2s_log INFO '[GPU] Preserving the existing GPU time-slicing configuration.'
+elif (( time_slices > 1 )); then
   k2s_log INFO "[GPU] Configuring GPU time-slicing (replicas per GPU: $time_slices)"
   sed "s/__TIME_SLICES__/$time_slices/" "$manifests_dir/time-slicing-config.yaml" | kubectl apply -f - 2>&1 | k2s_log_output \
     || { k2s_log ERROR 'Applying the time-slicing configuration failed.'; exit 1; }

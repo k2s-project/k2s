@@ -67,19 +67,21 @@ func enabledAddonNames(t *testing.T, configDir string) []string {
 
 func TestGpuNodeEnableArgs(t *testing.T) {
 	for name, tc := range map[string]struct {
-		configDir string
-		params    map[string]string
-		expected  []string
+		configDir           string
+		params              map[string]string
+		preserveTimeSlicing bool
+		expected            []string
 	}{
-		"no parameters":      {params: map[string]string{}, expected: []string{"--install-dir", "/opt/k2s"}},
-		"config directory":   {configDir: "/var/lib/k2s", params: map[string]string{}, expected: []string{"--install-dir", "/opt/k2s", "--config-dir", "/var/lib/k2s"}},
-		"time slices":        {params: map[string]string{"timeslices": "4"}, expected: []string{"--install-dir", "/opt/k2s", "--time-slices", "4"}},
-		"nodes":              {configDir: "/var/lib/k2s", params: map[string]string{"node": "gpu-1,gpu-2"}, expected: []string{"--install-dir", "/opt/k2s", "--config-dir", "/var/lib/k2s", "--node", "gpu-1,gpu-2"}},
-		"unrelated argument": {params: map[string]string{"showlogs": "true"}, expected: []string{"--install-dir", "/opt/k2s"}},
+		"no parameters":         {params: map[string]string{}, expected: []string{"--install-dir", "/opt/k2s"}},
+		"config directory":      {configDir: "/var/lib/k2s", params: map[string]string{}, expected: []string{"--install-dir", "/opt/k2s", "--config-dir", "/var/lib/k2s"}},
+		"time slices":           {params: map[string]string{"timeslices": "4"}, expected: []string{"--install-dir", "/opt/k2s", "--time-slices", "4"}},
+		"preserve time slicing": {params: map[string]string{"node": "gpu-2"}, preserveTimeSlicing: true, expected: []string{"--install-dir", "/opt/k2s", "--preserve-time-slicing", "--node", "gpu-2"}},
+		"nodes":                 {configDir: "/var/lib/k2s", params: map[string]string{"node": "gpu-1,gpu-2"}, expected: []string{"--install-dir", "/opt/k2s", "--config-dir", "/var/lib/k2s", "--node", "gpu-1,gpu-2"}},
+		"unrelated argument":    {params: map[string]string{"showlogs": "true"}, expected: []string{"--install-dir", "/opt/k2s"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &linuxAddonProvider{installDir: "/opt/k2s", configDir: tc.configDir}
-			if actual := p.gpuNodeEnableArgs(tc.params); !slices.Equal(actual, tc.expected) {
+			if actual := p.gpuNodeEnableArgs(tc.params, tc.preserveTimeSlicing); !slices.Equal(actual, tc.expected) {
 				t.Fatalf("expected %v, got %v", tc.expected, actual)
 			}
 		})
@@ -119,6 +121,51 @@ func TestEnableGpuNode_AlreadyEnabled(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "already enabled") {
 		t.Fatalf("expected an already-enabled error, got: %v", err)
+	}
+}
+
+func TestEnableGpuNode_AlreadyEnabledAllowsAdditionalNodeAndPreservesTimeSlicing(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	p, configDir := newGpuNodeTestProvider(t, map[string]string{
+		"Enable-GpuNode.sh": "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\n",
+	})
+	writeSetupConfig(t, configDir, "gpu-node", "metrics")
+
+	if err := p.Enable(AddonEnableConfig{Name: "gpu-node", Params: map[string]string{"node": "gpu-2"}}); err != nil {
+		t.Fatalf("additional node preparation failed: %v", err)
+	}
+
+	recorded, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Fields(string(recorded))
+	if !slices.Contains(args, "--node") || !slices.Contains(args, "gpu-2") || !slices.Contains(args, "--preserve-time-slicing") {
+		t.Fatalf("expected node preparation to preserve time-slicing configuration, got %v", args)
+	}
+	if names := enabledAddonNames(t, configDir); !slices.Equal(names, []string{"gpu-node", "metrics"}) {
+		t.Fatalf("an already-enabled addon must not be recorded again, got %v", names)
+	}
+}
+
+func TestEnableGpuNode_AlreadyEnabledExplicitTimeSlicesAreApplied(t *testing.T) {
+	argsFile := filepath.Join(t.TempDir(), "args")
+	p, configDir := newGpuNodeTestProvider(t, map[string]string{
+		"Enable-GpuNode.sh": "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '" + argsFile + "'\n",
+	})
+	writeSetupConfig(t, configDir, "gpu-node")
+
+	if err := p.Enable(AddonEnableConfig{Name: "gpu-node", Params: map[string]string{"node": "gpu-2", "timeslices": "4"}}); err != nil {
+		t.Fatalf("additional node preparation failed: %v", err)
+	}
+
+	recorded, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Fields(string(recorded))
+	if !slices.Contains(args, "--time-slices") || !slices.Contains(args, "4") || slices.Contains(args, "--preserve-time-slicing") {
+		t.Fatalf("expected explicit time-slicing configuration to be applied, got %v", args)
 	}
 }
 

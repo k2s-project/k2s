@@ -89,3 +89,6 @@ These addons can be used for testing and rapid prototyping purposes, as well in 
 ## [Training](docs/dev-guide/training.md)
 
 ## [Troubleshooting](docs/troubleshooting/diagnostics.md)
+
+## Code of Conduct
+Please refer to our [Code of Conduct](CODE_OF_CONDUCT.md), which follows the [CNCF Code of Conduct](https://github.com/cncf/foundation/blob/main/code-of-conduct.md).

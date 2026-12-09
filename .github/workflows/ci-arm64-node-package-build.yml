@@ -37,7 +37,7 @@ on:
         default: 1
 
 env:
-  GOVERSION: "1.27.4"
+  GOVERSION: "1.27.5"
 
 jobs:
   build-arm64-node-package:

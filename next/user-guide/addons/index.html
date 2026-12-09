@@ -872,6 +872,17 @@ You're not viewing the latest release version.
 </li>
         
           <li class="md-nav__item">
+  <a href="#ai-inference-kserve" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ai-inference kserve
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#dashboard" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3432,6 +3443,17 @@ You're not viewing the latest release version.
 </li>
         
           <li class="md-nav__item">
+  <a href="#ai-inference-kserve" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        ai-inference kserve
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#dashboard" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4038,6 +4060,10 @@ SPDX-License-Identifier: Apache-2.0
 <td>Ingress controllers (nginx, nginx-gw, traefik implementations)</td>
 </tr>
 <tr>
+<td><strong>ai-inference</strong></td>
+<td>AI model inference (KServe implementation; Windows hosts)</td>
+</tr>
+<tr>
 <td><strong>kubevirt</strong></td>
 <td><abbr title="Virtual Machine">VM</abbr> workload management on Kubernetes</td>
 </tr>
@@ -4141,6 +4167,54 @@ SPDX-License-Identifier: Apache-2.0
 <a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="go">k2s addons enable ingress nginx --omitCertMgr</span>
 </code></pre></div>
 <p>Only one ingress implementation can be active at a time. By default, cert-manager is installed with a self-signed <abbr title="Certificate Authority">CA</abbr>. See <a href="../certificate-management/">Certificate Management</a> for details on using external certificate authorities.</p>
+<h3 id="ai-inference-kserve">ai-inference kserve</h3>
+<p>Standard-mode KServe model serving for Windows-hosted K2s clusters, without
+Knative or Istio. No model is started by default.</p>
+<table>
+<thead>
+<tr>
+<th>Enable Flag</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--model</code></td>
+<td>string</td>
+<td><code>none</code></td>
+<td>Optional <code>qwen-cpu</code> or <code>qwen-gpu</code> example; explicitly downloads public weights</td>
+</tr>
+<tr>
+<td><code>--proxy</code></td>
+<td>string</td>
+<td><code>auto</code></td>
+<td>Model download proxy: K2s host proxy, an <abbr title="Hypertext Transfer Protocol">HTTP</abbr>(S) <abbr title="Uniform Resource Locator">URL</abbr>, or <code>none</code> for direct access</td>
+</tr>
+<tr>
+<td><code>--ca-bundle</code></td>
+<td>string</td>
+<td>empty</td>
+<td>Approved public PEM <abbr title="Certificate Authority">CA</abbr> bundle for model download HTTPS</td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="go">k2s addons enable ai-inference kserve</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="go">k2s addons status ai-inference kserve</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="go">k2s addons disable ai-inference kserve</span>
+</code></pre></div>
+<p>Requires Kubernetes 1.32+, a Linux node, and additional <abbr title="Central Processing Unit">CPU</abbr>/<abbr title="Random-Access Memory">RAM</abbr> capacity for
+model workloads. The GPU example also requires compatible NVIDIA drivers,
+container runtime integration and an advertised GPU resource.
+Webhook certificates are addon-owned and independent of cert-manager, ingress and
+security. Certificate checks and renewal use the addon's existing cluster-start
+hook; <code>k2s system certificate renew</code> does not rotate KServe's webhook certificate.
+Disable retains CRDs, namespaces and model storage, and refuses while custom model
+workloads still require the controller. Offline export includes images, not model
+weights; pre-stage weights on a PVC for disconnected inference.
+See the <a href="https://github.com/k2s-project/k2s/blob/main/addons/ai-inference/kserve/README.md">KServe addon README</a>
+for model access, proxy/<abbr title="Certificate Authority">CA</abbr> setup and prerequisites.</p>
 <h3 id="dashboard">dashboard</h3>
 <table>
 <thead>
@@ -4176,7 +4250,7 @@ SPDX-License-Identifier: Apache-2.0
 </tr>
 </tbody>
 </table>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="go">k2s addons enable dashboard --ingress nginx --enable-metrics</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="go">k2s addons enable dashboard --ingress nginx --enable-metrics</span>
 </code></pre></div>
 <h3 id="monitoring">monitoring</h3>
 <table>
@@ -4368,14 +4442,14 @@ SPDX-License-Identifier: Apache-2.0
 </tr>
 </tbody>
 </table>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="gp"># </span>Basic:<span class="w"> </span>cert-manager<span class="w"> </span>only
-<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="go">k2s addons enable security</span>
-<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>
-<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="gp"># </span>Enhanced:<span class="w"> </span>zero<span class="w"> </span>trust<span class="w"> </span>with<span class="w"> </span>full<span class="w"> </span>authentication<span class="w"> </span>stack
-<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="go">k2s addons enable security --type enhanced --ingress nginx</span>
-<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>
-<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="gp"># </span>Enhanced<span class="w"> </span>with<span class="w"> </span>external<span class="w"> </span>IdP<span class="w"> </span><span class="o">(</span>no<span class="w"> </span>Keycloak<span class="o">)</span>
-<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a><span class="go">k2s addons enable security --type enhanced --omitKeycloak</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="gp"># </span>Basic:<span class="w"> </span>cert-manager<span class="w"> </span>only
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="go">k2s addons enable security</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="gp"># </span>Enhanced:<span class="w"> </span>zero<span class="w"> </span>trust<span class="w"> </span>with<span class="w"> </span>full<span class="w"> </span>authentication<span class="w"> </span>stack
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="go">k2s addons enable security --type enhanced --ingress nginx</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="gp"># </span>Enhanced<span class="w"> </span>with<span class="w"> </span>external<span class="w"> </span>IdP<span class="w"> </span><span class="o">(</span>no<span class="w"> </span>Keycloak<span class="o">)</span>
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="go">k2s addons enable security --type enhanced --omitKeycloak</span>
 </code></pre></div>
 <p>See <a href="../../security/security-features/">Security Features</a> for details on the zero-trust architecture.</p>
 <div class="admonition tip">
@@ -4442,8 +4516,8 @@ see <a href="#omitting-images-during-import">Omitting Images During Import</a>.<
 </tbody>
 </table>
 <p>When you enable <code>rollout fluxcd</code>, <em>K2s</em> installs the host Flux <abbr title="Command-Line Interface">CLI</abbr> at <code>bin\\flux.exe</code>. In offline environments the <abbr title="Command-Line Interface">CLI</abbr> zip is bundled in the addon export and extracted on import.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="go">k2s addons enable rollout argocd --ingress nginx</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="go">k2s addons enable rollout fluxcd --ingress traefik</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="go">k2s addons enable rollout argocd --ingress nginx</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="go">k2s addons enable rollout fluxcd --ingress traefik</span>
 </code></pre></div>
 <h3 id="storage">storage</h3>
 <p>Two mutually exclusive storage implementations are available:</p>
@@ -4504,8 +4578,8 @@ see <a href="#omitting-images-during-import">Omitting Images During Import</a>.<
 <p class="admonition-title">Warning</p>
 <p><code>--force</code> and <code>--keep</code> are mutually exclusive.</p>
 </div>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="go">k2s addons enable storage smb --smbHostType linux</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a><span class="go">k2s addons disable storage smb --keep</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="go">k2s addons enable storage smb --smbHostType linux</span>
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="go">k2s addons disable storage smb --keep</span>
 </code></pre></div>
 <p><strong>ceph:</strong></p>
 <p>Provisions a Ceph cluster on a <strong>Debian 13</strong> K2s node and wires up CephFS via the upstream <code>ceph-csi-operator</code>.</p>
@@ -4535,11 +4609,11 @@ see <a href="#omitting-images-during-import">Omitting Images During Import</a>.<
 </tr>
 </tbody>
 </table>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="gp"># </span>Linux<span class="w"> </span>CephFS<span class="w"> </span>only
-<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a><span class="go">k2s addons enable storage ceph</span>
-<a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>
-<a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a><span class="gp"># </span>Linux<span class="w"> </span>CephFS<span class="w"> </span>+<span class="w"> </span>Windows<span class="w"> </span>Ceph<span class="w"> </span>SMB<span class="w"> </span>path
-<a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a><span class="go">k2s addons enable storage ceph -w</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="gp"># </span>Linux<span class="w"> </span>CephFS<span class="w"> </span>only
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="go">k2s addons enable storage ceph</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="gp"># </span>Linux<span class="w"> </span>CephFS<span class="w"> </span>+<span class="w"> </span>Windows<span class="w"> </span>Ceph<span class="w"> </span>SMB<span class="w"> </span>path
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="go">k2s addons enable storage ceph -w</span>
 </code></pre></div>
 <p>When <code>-w</code> is used, K2s configures Ceph <code>mgr/smb</code>, creates <abbr title="Server Message Block">SMB</abbr> CSI resources, and creates Secret <code>smbcreds</code> (in namespace <code>storage-smb-ceph</code> by default) with <code>username</code> and <code>password</code> for the <code>ceph-smb</code> StorageClass.</p>
 <table>
@@ -4566,8 +4640,8 @@ see <a href="#omitting-images-during-import">Omitting Images During Import</a>.<
 <p class="admonition-title">Warning</p>
 <p>Disabling Ceph deletes PVCs using the configured CephFS and Ceph <abbr title="Server Message Block">SMB</abbr> StorageClasses, then tears down the provisioned Ceph cluster. All data in the Ceph cluster is permanently lost. Using <code>-f</code> skips the confirmation prompt.</p>
 </div>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="go">k2s addons disable storage ceph</span>
-<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="go">k2s addons disable storage ceph -f</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="go">k2s addons disable storage ceph</span>
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="go">k2s addons disable storage ceph -f</span>
 </code></pre></div>
 <h3 id="dicom">dicom</h3>
 <table>
@@ -4624,7 +4698,7 @@ see <a href="#omitting-images-during-import">Omitting Images During Import</a>.<
 </tr>
 </tbody>
 </table>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="go">k2s addons enable dicom --ingress nginx --storage smb --storagedir /mnt/k8s-smb-share</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="go">k2s addons enable dicom --ingress nginx --storage smb --storagedir /mnt/k8s-smb-share</span>
 </code></pre></div>
 <h3 id="viewer">viewer</h3>
 <table>
@@ -4654,7 +4728,7 @@ see <a href="#omitting-images-during-import">Omitting Images During Import</a>.<
 </tr>
 </tbody>
 </table>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="go">k2s addons enable viewer --ingress traefik --nodeport 31000</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="go">k2s addons enable viewer --ingress traefik --nodeport 31000</span>
 </code></pre></div>
 <h3 id="kubevirt">kubevirt</h3>
 <p>No <abbr title="Command-Line Interface">CLI</abbr> flags. Enables <abbr title="Virtual Machine">VM</abbr> workload management on Kubernetes.</p>
@@ -4693,9 +4767,9 @@ see <a href="#omitting-images-during-import">Omitting Images During Import</a>.<
 </tr>
 </tbody>
 </table>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="go">k2s addons enable gpu-node</span>
-<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="go">k2s addons enable gpu-node --time-slices 4</span>
-<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="go">k2s addons enable gpu-node --node my-gpu-worker</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="go">k2s addons enable gpu-node</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="go">k2s addons enable gpu-node --time-slices 4</span>
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="go">k2s addons enable gpu-node --node my-gpu-worker</span>
 </code></pre></div>
 <p>Installs the NVIDIA Container Toolkit on the Linux <abbr title="Virtual Machine">VM</abbr> and deploys the NVIDIA Device Plugin DaemonSet. For Hyper-V setups, also configures GPU-PV passthrough and installs the WSL2 kernel. For WSL2 setups, the GPU libraries are already available via the shared dxcore stack.</p>
 <p>See <a href="../gpu-node/">GPU Node</a> for full usage details including how to write GPU pod specs, time-slicing, offline workflow, and known limitations.</p>
@@ -4725,28 +4799,28 @@ see <a href="#omitting-images-during-import">Omitting Images During Import</a>.<
 <p>Installs the Kubernetes <strong>metrics server</strong>, enabling <code>kubectl top nodes</code>, <code>kubectl top pods</code>, and Horizontal Pod Autoscaler (HPA) support.</p>
 <h2 id="managing-addons">Managing Addons</h2>
 <h3 id="listing-addons">Listing Addons</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="go">k2s addons ls</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="go">k2s addons ls</span>
 </code></pre></div>
 <h3 id="enabling-an-addon">Enabling an Addon</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="gp"># </span>Enable<span class="w"> </span>an<span class="w"> </span>addon<span class="w"> </span><span class="o">(</span>single<span class="w"> </span>implementation<span class="o">)</span>
-<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="go">k2s addons enable dashboard</span>
-<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>
-<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="gp"># </span>Enable<span class="w"> </span>an<span class="w"> </span>addon<span class="w"> </span>with<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>implementation
-<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="go">k2s addons enable ingress nginx</span>
-<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a>
-<a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a><span class="gp"># </span>Enable<span class="w"> </span>with<span class="w"> </span>flags
-<a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a><span class="go">k2s addons enable dashboard --ingress nginx</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="gp"># </span>Enable<span class="w"> </span>an<span class="w"> </span>addon<span class="w"> </span><span class="o">(</span>single<span class="w"> </span>implementation<span class="o">)</span>
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="go">k2s addons enable dashboard</span>
+<a id="__codelineno-12-3" name="__codelineno-12-3" href="#__codelineno-12-3"></a>
+<a id="__codelineno-12-4" name="__codelineno-12-4" href="#__codelineno-12-4"></a><span class="gp"># </span>Enable<span class="w"> </span>an<span class="w"> </span>addon<span class="w"> </span>with<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>implementation
+<a id="__codelineno-12-5" name="__codelineno-12-5" href="#__codelineno-12-5"></a><span class="go">k2s addons enable ingress nginx</span>
+<a id="__codelineno-12-6" name="__codelineno-12-6" href="#__codelineno-12-6"></a>
+<a id="__codelineno-12-7" name="__codelineno-12-7" href="#__codelineno-12-7"></a><span class="gp"># </span>Enable<span class="w"> </span>with<span class="w"> </span>flags
+<a id="__codelineno-12-8" name="__codelineno-12-8" href="#__codelineno-12-8"></a><span class="go">k2s addons enable dashboard --ingress nginx</span>
 </code></pre></div>
 <h3 id="disabling-an-addon">Disabling an Addon</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="go">k2s addons disable dashboard</span>
-<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a><span class="go">k2s addons disable ingress nginx</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="go">k2s addons disable dashboard</span>
+<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="go">k2s addons disable ingress nginx</span>
 </code></pre></div>
 <h3 id="checking-addon-status">Checking Addon Status</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="go">k2s addons status dashboard</span>
-<a id="__codelineno-13-2" name="__codelineno-13-2" href="#__codelineno-13-2"></a><span class="go">k2s addons status ingress nginx</span>
-<a id="__codelineno-13-3" name="__codelineno-13-3" href="#__codelineno-13-3"></a>
-<a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a><span class="gp"># </span>JSON<span class="w"> </span>output
-<a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a><span class="go">k2s addons status registry -o json</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="go">k2s addons status dashboard</span>
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="go">k2s addons status ingress nginx</span>
+<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>
+<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="gp"># </span>JSON<span class="w"> </span>output
+<a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a><span class="go">k2s addons status registry -o json</span>
 </code></pre></div>
 <h2 id="offline-usage-oci-export-import">Offline Usage: OCI Export &amp; Import</h2>
 <p>One of the most powerful addon features is the ability to <strong>export addons as OCI-compliant artifacts</strong> and <strong>import them on air-gapped systems</strong>. This enables fully offline addon deployment without any network access.</p>
@@ -4761,29 +4835,29 @@ see <a href="#omitting-images-during-import">Omitting Images During Import</a>.<
 </ul>
 <p>The resulting <code>.oci.tar</code> file follows the <a href="https://github.com/opencontainers/image-spec/blob/main/image-layout.md" target="_blank" rel="noopener">OCI Image Layout Specification</a>, making it compatible with standard container tooling.</p>
 <h3 id="exporting-addons">Exporting Addons</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="gp"># </span>Export<span class="w"> </span>all<span class="w"> </span>addons
-<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="go">k2s addons export -d C:\export</span>
-<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>
-<a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="gp"># </span>Export<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>addon
-<a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a><span class="go">k2s addons export registry -d C:\export</span>
-<a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a>
-<a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a><span class="gp"># </span>Export<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>implementation
-<a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a><span class="go">k2s addons export "ingress nginx" -d C:\export</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="gp"># </span>Export<span class="w"> </span>all<span class="w"> </span>addons
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="go">k2s addons export -d C:\export</span>
+<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>
+<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="gp"># </span>Export<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>addon
+<a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a><span class="go">k2s addons export registry -d C:\export</span>
+<a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a>
+<a id="__codelineno-15-7" name="__codelineno-15-7" href="#__codelineno-15-7"></a><span class="gp"># </span>Export<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>implementation
+<a id="__codelineno-15-8" name="__codelineno-15-8" href="#__codelineno-15-8"></a><span class="go">k2s addons export "ingress nginx" -d C:\export</span>
 </code></pre></div>
 <p>The export produces a file like <code>addons.oci.tar</code> containing all requested addon artifacts.</p>
 <h3 id="importing-addons">Importing Addons</h3>
 <p>On the target system (which may be offline), import the previously exported archive:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="gp"># </span>Import<span class="w"> </span>all<span class="w"> </span>addons<span class="w"> </span>from<span class="w"> </span>archive
-<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="go">k2s addons import -f C:\transfer\addons.oci.tar</span>
-<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>
-<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="gp"># </span>Import<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>addon
-<a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a><span class="go">k2s addons import registry -f C:\transfer\addons.oci.tar</span>
-<a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a>
-<a id="__codelineno-15-7" name="__codelineno-15-7" href="#__codelineno-15-7"></a><span class="gp"># </span>Import<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>implementation
-<a id="__codelineno-15-8" name="__codelineno-15-8" href="#__codelineno-15-8"></a><span class="go">k2s addons import ingress nginx -f C:\transfer\addons.oci.tar</span>
-<a id="__codelineno-15-9" name="__codelineno-15-9" href="#__codelineno-15-9"></a>
-<a id="__codelineno-15-10" name="__codelineno-15-10" href="#__codelineno-15-10"></a><span class="gp"># </span>Import<span class="w"> </span>several<span class="w"> </span>addons/implementations<span class="w"> </span>at<span class="w"> </span>once
-<a id="__codelineno-15-11" name="__codelineno-15-11" href="#__codelineno-15-11"></a><span class="go">k2s addons import ingress nginx registry -f C:\transfer\addons.oci.tar</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="gp"># </span>Import<span class="w"> </span>all<span class="w"> </span>addons<span class="w"> </span>from<span class="w"> </span>archive
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="go">k2s addons import -f C:\transfer\addons.oci.tar</span>
+<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a>
+<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="gp"># </span>Import<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>addon
+<a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a><span class="go">k2s addons import registry -f C:\transfer\addons.oci.tar</span>
+<a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a>
+<a id="__codelineno-16-7" name="__codelineno-16-7" href="#__codelineno-16-7"></a><span class="gp"># </span>Import<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>implementation
+<a id="__codelineno-16-8" name="__codelineno-16-8" href="#__codelineno-16-8"></a><span class="go">k2s addons import ingress nginx -f C:\transfer\addons.oci.tar</span>
+<a id="__codelineno-16-9" name="__codelineno-16-9" href="#__codelineno-16-9"></a>
+<a id="__codelineno-16-10" name="__codelineno-16-10" href="#__codelineno-16-10"></a><span class="gp"># </span>Import<span class="w"> </span>several<span class="w"> </span>addons/implementations<span class="w"> </span>at<span class="w"> </span>once
+<a id="__codelineno-16-11" name="__codelineno-16-11" href="#__codelineno-16-11"></a><span class="go">k2s addons import ingress nginx registry -f C:\transfer\addons.oci.tar</span>
 </code></pre></div>
 <p>After import, the addon images are loaded into the cluster's container runtime and the addon can be enabled normally.</p>
 <div class="admonition note">
@@ -4799,17 +4873,17 @@ loaded into the container runtime. <code>k2s addons import --omit</code> skips t
 disk footprint of an offline installation.</p>
 <h4 id="basic-usage">Basic usage</h4>
 <p>Pass the name of the <code>enable</code> flag whose functionality you do not intend to use:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="go">k2s addons import security -f C:\transfer\addons.oci.tar --omit omitKeycloak</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="go">k2s addons import security -f C:\transfer\addons.oci.tar --omit omitKeycloak</span>
 </code></pre></div>
 <p>The images belonging to Keycloak are not imported; everything else is imported as usual.</p>
 <h4 id="multiple-omit-options">Multiple omit options</h4>
 <p><code>--omit</code> is repeatable:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="go">k2s addons import security -f C:\transfer\addons.oci.tar --omit omitKeycloak --omit omitOAuth2Proxy</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="go">k2s addons import security -f C:\transfer\addons.oci.tar --omit omitKeycloak --omit omitOAuth2Proxy</span>
 </code></pre></div>
 <h4 id="multiple-addons-and-scoping">Multiple addons and scoping</h4>
 <p>An import can select several addons and implementations. Omit processing only applies to the
 implementations that were selected for <strong>this</strong> import:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="go">k2s addons import ingress nginx security -f C:\transfer\addons.oci.tar --omit omitCertMgr</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="go">k2s addons import ingress nginx security -f C:\transfer\addons.oci.tar --omit omitCertMgr</span>
 </code></pre></div>
 <p>An omit option can be scoped so that it only applies to one addon or one implementation:</p>
 <table>
@@ -4839,7 +4913,7 @@ skipped.</p>
 <h4 id="shared-images">Shared images</h4>
 <p>Addons can share images. An image is only skipped when <strong>no selected implementation still requires it</strong>.</p>
 <p>For example, <code>ingress nginx</code> can omit cert-manager, but the <code>security</code> addon always requires it:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="go">k2s addons import ingress nginx security -f C:\transfer\addons.oci.tar --omit omitCertMgr</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="go">k2s addons import ingress nginx security -f C:\transfer\addons.oci.tar --omit omitCertMgr</span>
 </code></pre></div>
 <p>Result: the cert-manager images <strong>are imported</strong>, because <code>security</code> — which is part of the same
 import — still needs them. Importing <code>ingress nginx</code> alone with the same option does skip them.</p>
@@ -4850,11 +4924,11 @@ already present locally.</p>
 <h4 id="re-import">Re-import</h4>
 <p>Because the artifact is untouched, importing it again later without <code>--omit</code> adds the previously
 skipped images:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="gp"># </span>initially<span class="w"> </span>imported<span class="w"> </span>without<span class="w"> </span>the<span class="w"> </span>Keycloak<span class="w"> </span>images
-<a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="go">k2s addons import security -f C:\transfer\addons.oci.tar --omit omitKeycloak</span>
-<a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a>
-<a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a><span class="gp"># </span>later<span class="w"> </span>on:<span class="w"> </span>add<span class="w"> </span>the<span class="w"> </span>missing<span class="w"> </span>images<span class="w"> </span>from<span class="w"> </span>the<span class="w"> </span>very<span class="w"> </span>same<span class="w"> </span>artifact
-<a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a><span class="go">k2s addons import security -f C:\transfer\addons.oci.tar</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="gp"># </span>initially<span class="w"> </span>imported<span class="w"> </span>without<span class="w"> </span>the<span class="w"> </span>Keycloak<span class="w"> </span>images
+<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="go">k2s addons import security -f C:\transfer\addons.oci.tar --omit omitKeycloak</span>
+<a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>
+<a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a><span class="gp"># </span>later<span class="w"> </span>on:<span class="w"> </span>add<span class="w"> </span>the<span class="w"> </span>missing<span class="w"> </span>images<span class="w"> </span>from<span class="w"> </span>the<span class="w"> </span>very<span class="w"> </span>same<span class="w"> </span>artifact
+<a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a><span class="go">k2s addons import security -f C:\transfer\addons.oci.tar</span>
 </code></pre></div>
 <p>No re-export is required.</p>
 <h4 id="air-gapped-environments">Air-gapped environments</h4>
@@ -4864,7 +4938,7 @@ artifact available for a re-import, or enable the addon with the matching omit f
 <div class="admonition warning">
 <p class="admonition-title">Enable-time limitation</p>
 <p>The <code>--omit</code> choice made during import is <strong>not</strong> persisted as addon enable state. Running</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="go">k2s addons import security -f C:\transfer\addons.oci.tar --omit omitKeycloak</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="go">k2s addons import security -f C:\transfer\addons.oci.tar --omit omitKeycloak</span>
 </code></pre></div>
 <p>does <strong>not</strong> make a later <code>k2s addons enable security</code> behave like <code>k2s addons enable security --omitKeycloak</code>.
 Enable the addon with the matching flag, or re-import the artifact without <code>--omit</code> beforehand.</p>
@@ -4872,31 +4946,31 @@ Enable the addon with the matching flag, or re-import the artifact without <code
 <h3 id="typical-offline-workflow">Typical Offline Workflow</h3>
 <ol>
 <li><strong>On an online machine</strong> with K2s installed, export the addons you need:
-   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="go">k2s addons export ingress nginx registry monitoring -d C:\export</span>
+   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="go">k2s addons export ingress nginx registry monitoring -d C:\export</span>
 </code></pre></div></li>
 <li><strong>Transfer</strong> the <code>.oci.tar</code> file to the air-gapped environment (USB drive, secure file transfer, etc.)</li>
 <li><strong>On the offline machine</strong>, import and enable:
-   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="go">k2s addons import -f D:\transfer\addons.oci.tar</span>
-<a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="go">k2s addons enable ingress nginx</span>
-<a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a><span class="go">k2s addons enable registry</span>
-<a id="__codelineno-23-4" name="__codelineno-23-4" href="#__codelineno-23-4"></a><span class="go">k2s addons enable monitoring</span>
+   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="go">k2s addons import -f D:\transfer\addons.oci.tar</span>
+<a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="go">k2s addons enable ingress nginx</span>
+<a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a><span class="go">k2s addons enable registry</span>
+<a id="__codelineno-24-4" name="__codelineno-24-4" href="#__codelineno-24-4"></a><span class="go">k2s addons enable monitoring</span>
 </code></pre></div></li>
 </ol>
 <h2 id="backup-restore">Backup &amp; Restore</h2>
 <p>Addons support data backup and restore for disaster recovery or migration scenarios.</p>
 <h3 id="backing-up-addon-data">Backing Up Addon Data</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="gp"># </span>Backup<span class="w"> </span>to<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>file
-<a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="go">k2s addons backup registry -f C:\backups\registry-backup.zip</span>
-<a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a>
-<a id="__codelineno-24-4" name="__codelineno-24-4" href="#__codelineno-24-4"></a><span class="gp"># </span>Backup<span class="w"> </span>to<span class="w"> </span>default<span class="w"> </span>location<span class="w"> </span><span class="o">(</span>C:<span class="se">\T</span>emp<span class="se">\k</span>2s<span class="se">\A</span>ddons<span class="o">)</span>
-<a id="__codelineno-24-5" name="__codelineno-24-5" href="#__codelineno-24-5"></a><span class="go">k2s addons backup registry</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="gp"># </span>Backup<span class="w"> </span>to<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>file
+<a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a><span class="go">k2s addons backup registry -f C:\backups\registry-backup.zip</span>
+<a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a>
+<a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a><span class="gp"># </span>Backup<span class="w"> </span>to<span class="w"> </span>default<span class="w"> </span>location<span class="w"> </span><span class="o">(</span>C:<span class="se">\T</span>emp<span class="se">\k</span>2s<span class="se">\A</span>ddons<span class="o">)</span>
+<a id="__codelineno-25-5" name="__codelineno-25-5" href="#__codelineno-25-5"></a><span class="go">k2s addons backup registry</span>
 </code></pre></div>
 <h3 id="restoring-addon-data">Restoring Addon Data</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="gp"># </span>Restore<span class="w"> </span>from<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>file
-<a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a><span class="go">k2s addons restore registry -f C:\backups\registry-backup.zip</span>
-<a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a>
-<a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a><span class="gp"># </span>Restore<span class="w"> </span>newest<span class="w"> </span>backup<span class="w"> </span>from<span class="w"> </span>default<span class="w"> </span>location
-<a id="__codelineno-25-5" name="__codelineno-25-5" href="#__codelineno-25-5"></a><span class="go">k2s addons restore registry</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="gp"># </span>Restore<span class="w"> </span>from<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>file
+<a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a><span class="go">k2s addons restore registry -f C:\backups\registry-backup.zip</span>
+<a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a>
+<a id="__codelineno-26-4" name="__codelineno-26-4" href="#__codelineno-26-4"></a><span class="gp"># </span>Restore<span class="w"> </span>newest<span class="w"> </span>backup<span class="w"> </span>from<span class="w"> </span>default<span class="w"> </span>location
+<a id="__codelineno-26-5" name="__codelineno-26-5" href="#__codelineno-26-5"></a><span class="go">k2s addons restore registry</span>
 </code></pre></div>
 <h2 id="gitops-with-the-rollout-addon">GitOps with the Rollout Addon</h2>
 <p>The <strong>rollout</strong> addon provides GitOps-based continuous deployment using either <strong>ArgoCD</strong> or <strong>Flux <abbr title="Continuous Delivery/Deployment (even though delivery and deployment might be different activities)">CD</abbr></strong>. This is especially powerful when combined with addon OCI export/import for offline environments.</p>
@@ -4908,7 +4982,7 @@ Enable the addon with the matching flag, or re-import the artifact without <code
 <li><strong>Reproducible environments</strong> — same Git repo produces identical deployments</li>
 </ul>
 <h3 id="argocd-implementation">ArgoCD Implementation</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="go">k2s addons enable rollout argocd</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="go">k2s addons enable rollout argocd</span>
 </code></pre></div>
 <p>ArgoCD provides a web dashboard at <code>https://k2s.cluster.local/rollout</code> (when ingress is configured) for visual deployment management. It supports:</p>
 <ul>
@@ -4918,10 +4992,10 @@ Enable the addon with the matching flag, or re-import the artifact without <code
 <li>Multi-application management</li>
 </ul>
 <p>Optional ingress integration:
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="go">k2s addons enable rollout argocd --ingress nginx</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="go">k2s addons enable rollout argocd --ingress nginx</span>
 </code></pre></div></p>
 <h3 id="flux-cd-implementation">Flux <abbr title="Continuous Delivery/Deployment (even though delivery and deployment might be different activities)">CD</abbr> Implementation</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="go">k2s addons enable rollout fluxcd</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a><span class="go">k2s addons enable rollout fluxcd</span>
 </code></pre></div>
 <p>Flux <abbr title="Continuous Delivery/Deployment (even though delivery and deployment might be different activities)">CD</abbr> provides a <abbr title="Command-Line Interface">CLI</abbr>/<abbr title="Yet Another Markup Language">YAML</abbr>-only GitOps experience with:</p>
 <ul>
@@ -4930,17 +5004,17 @@ Enable the addon with the matching flag, or re-import the artifact without <code
 <li>Optional webhook ingress for push-based notifications</li>
 </ul>
 <p>Optional ingress integration:
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a><span class="go">k2s addons enable rollout fluxcd --ingress traefik</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a><span class="go">k2s addons enable rollout fluxcd --ingress traefik</span>
 </code></pre></div></p>
 <h3 id="offline-gitops-workflow">Offline GitOps Workflow</h3>
 <p>Combining OCI export/import with the rollout addon enables GitOps in air-gapped environments:</p>
 <ol>
 <li><strong>Export</strong> the rollout addon (and any other addons your applications depend on):
-   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a><span class="go">k2s addons export rollout ingress nginx registry -d C:\export</span>
+   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="go">k2s addons export rollout ingress nginx registry -d C:\export</span>
 </code></pre></div></li>
 <li><strong>Transfer</strong> and <strong>import</strong> on the offline cluster:
-   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="go">k2s addons import -f D:\transfer\addons.oci.tar</span>
-<a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a><span class="go">k2s addons enable rollout argocd --ingress nginx</span>
+   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a><span class="go">k2s addons import -f D:\transfer\addons.oci.tar</span>
+<a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a><span class="go">k2s addons enable rollout argocd --ingress nginx</span>
 </code></pre></div></li>
 <li><strong>Configure ArgoCD/Flux</strong> to point to a local Git server (also deployed in the cluster or available on the local network) containing your application manifests.</li>
 </ol>

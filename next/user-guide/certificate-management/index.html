@@ -3299,6 +3299,12 @@ SPDX-License-Identifier: Apache-2.0
 <h2 id="overview">Overview</h2>
 <p>When you enable an <strong>ingress addon</strong> (<code>nginx</code>, <code>traefik</code>, or <code>nginx-gw</code>) or the <strong>security addon</strong> (<code>--type basic</code>), cert-manager is automatically installed alongside a default self-signed <abbr title="Certificate Authority">CA</abbr> chain. This provides immediate TLS support without any external infrastructure.</p>
 <p>For production deployments, you should replace the default self-signed <abbr title="Certificate Authority">CA</abbr> with certificates issued by your organization's trusted Certificate Authority. The <code>--omitCertMgr</code> flag on ingress addons enables exactly this workflow.</p>
+<p>Internal webhook certificates are separate from ingress TLS. The KServe addon
+owns its webhook <abbr title="Certificate Authority">CA</abbr>, TLS Secret and mutating/validating webhook <abbr title="Certificate Authority">CA</abbr> bundles,
+without requiring cert-manager or an ingress addon. Its existing cluster-start
+hook checks and renews certificates as needed; <code>k2s system certificate renew</code>
+does not rotate KServe's certificate.
+See the <a href="../addons/#ai-inference-kserve">AI inference KServe addon</a> for configuration and lifecycle details.</p>
 <pre class="mermaid"><code>flowchart LR
     A[Install K2s] --&gt; B{Certificate Strategy}
     B --&gt;|Quick Start| C[Enable ingress addon]

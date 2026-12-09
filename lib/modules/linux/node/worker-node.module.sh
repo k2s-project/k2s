@@ -241,17 +241,27 @@ k2s_node_mask_proxy() {
 
 # Installs buildah first (the CRI-O image import needs it), then the Kubernetes packages. The scripts are
 # the node-extension scripts of cfg/nodeextension/debian13: they only install packages the node does not have.
+# The registry token goes to the worker through stdin into a file that only the worker user can read, so
+# it never appears on a command line on either machine. The file is removed even if the copy or the
+# install fails, since a failed copy can leave part of the token behind.
 # A containerd cluster additionally gets the containerd runtime; it takes over the registry credential of
 # the Kubernetes packages, so it comes last.
 k2s_node_install_packages() {
-  local registry_token="$1" proxy="${2:-}" no_proxy="${3:-}"
+  local registry_token="$1" proxy="${2:-}" no_proxy="${3:-}" token_file="$K2S_NODE_REMOTE_DIR/registry-token" status=0
   k2s_log INFO "Installing buildah packages on $K2S_NODE_IP."
   k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-buildah-packages.sh $K2S_NODE_REMOTE_DIR/packages/debian13/buildah" 2>&1 | k2s_log_output \
     || { k2s_log ERROR "Installing the buildah packages failed on $K2S_NODE_IP."; return 1; }
   k2s_log INFO "Installing Kubernetes packages on $K2S_NODE_IP."
-  k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-k8s-packages.sh $K2S_NODE_REMOTE_DIR/packages/debian13/kubernetes $(printf '%q' "$proxy") '$registry_token' false $(printf '%q' "$no_proxy") false" 2>&1 \
-    | k2s_node_mask_proxy "$proxy" | k2s_log_output \
-    || { k2s_log ERROR "Installing the Kubernetes packages failed on $K2S_NODE_IP."; return 1; }
+  if printf '%s' "$registry_token" | k2s_node_ssh "umask 077 && cat > $token_file"; then
+    k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-k8s-packages.sh $K2S_NODE_REMOTE_DIR/packages/debian13/kubernetes $(printf '%q' "$proxy") $token_file false $(printf '%q' "$no_proxy") false" </dev/null 2>&1 \
+      | k2s_node_mask_proxy "$proxy" | k2s_log_output \
+      || { k2s_log ERROR "Installing the Kubernetes packages failed on $K2S_NODE_IP."; status=1; }
+  else
+    k2s_log ERROR "Could not copy the registry token to $K2S_NODE_IP."
+    status=1
+  fi
+  k2s_node_ssh "rm -f $token_file" </dev/null || k2s_log WARN "Could not remove the registry token file $token_file on $K2S_NODE_IP."
+  (( status == 0 )) || return "$status"
   if [[ "$(k2s_runtime_name)" == containerd ]]; then
     k2s_log INFO "Installing the containerd runtime on $K2S_NODE_IP."
     k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-containerd-artifacts.sh $K2S_NODE_REMOTE_DIR/packages/debian13/containerd" 2>&1 | k2s_log_output \

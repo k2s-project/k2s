@@ -305,14 +305,47 @@ k2s_proxy_config_no_proxy "$1/missing"`
 			))
 		})
 
-		It("installs the packages with the no-proxy list", func() {
-			_, err := runNodeModuleFunction(sshStub(), `k2s_node_configure debian 10.10.0.20 key && k2s_node_install_packages token http://proxy:3128 'localhost,.svc'`)
+		It("installs the packages with the no-proxy list and the registry token in a file, not in the command line", func() {
+			stubs := map[string]string{"ssh": `printf '%s\n' "${@: -1}" >> "` + record + `/commands"; cat >> "` + record + `/stdin"`}
+
+			_, err := runNodeModuleFunction(stubs, `k2s_node_configure debian 10.10.0.20 key && k2s_node_install_packages c2VjcmV0 http://proxy:3128 'localhost,.svc'`)
 
 			Expect(err).ToNot(HaveOccurred())
-			args, err := os.ReadFile(filepath.Join(record, "args"))
+			commands, err := os.ReadFile(filepath.Join(record, "commands"))
 			Expect(err).ToNot(HaveOccurred())
-			Expect(string(args)).To(ContainSubstring("http://proxy:3128 'token' false localhost\\,.svc false"))
+			Expect(string(commands)).ToNot(ContainSubstring("c2VjcmV0"))
+			Expect(strings.Split(strings.TrimSpace(string(commands)), "\n")).To(HaveExactElements(
+				"sudo bash /tmp/k2s-node/scripts/install-buildah-packages.sh /tmp/k2s-node/packages/debian13/buildah",
+				"umask 077 && cat > /tmp/k2s-node/registry-token",
+				"sudo bash /tmp/k2s-node/scripts/install-k8s-packages.sh /tmp/k2s-node/packages/debian13/kubernetes http://proxy:3128 /tmp/k2s-node/registry-token false localhost\\,.svc false",
+				"rm -f /tmp/k2s-node/registry-token",
+			))
+			Expect(os.ReadFile(filepath.Join(record, "stdin"))).To(BeEquivalentTo("c2VjcmV0"))
 		})
+
+		DescribeTable("removes the registry token file and fails",
+			func(failingCommand string, wantCommands ...any) {
+				stubs := map[string]string{"ssh": `printf '%s\n' "${@: -1}" >> "` + record + `/commands"; cat >/dev/null; [[ ${@: -1} != ` + failingCommand + ` ]] || exit 7`}
+
+				_, err := runNodeModuleFunction(stubs, `k2s_node_configure debian 10.10.0.20 key && k2s_node_install_packages c2VjcmV0 '' ''`)
+
+				Expect(exitCode(err)).To(Equal(1), "got %v", err)
+				commands, err := os.ReadFile(filepath.Join(record, "commands"))
+				Expect(err).ToNot(HaveOccurred())
+				Expect(strings.Split(strings.TrimSpace(string(commands)), "\n")).To(HaveExactElements(wantCommands...))
+			},
+			Entry("when copying the token fails", "umask*",
+				ContainSubstring("install-buildah-packages.sh"),
+				"umask 077 && cat > /tmp/k2s-node/registry-token",
+				"rm -f /tmp/k2s-node/registry-token",
+			),
+			Entry("when the package install fails", "*install-k8s-packages.sh*",
+				ContainSubstring("install-buildah-packages.sh"),
+				"umask 077 && cat > /tmp/k2s-node/registry-token",
+				ContainSubstring("install-k8s-packages.sh"),
+				"rm -f /tmp/k2s-node/registry-token",
+			),
+		)
 
 		It("stops kubelet, then the pods, then CRI-O", func() {
 			_, err := runNodeModuleFunction(sshStub(), `source "$K2S_INSTALL_DIR/lib/modules/linux/node/crio.sh"

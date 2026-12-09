@@ -20,7 +20,7 @@ on:
 #      - '!k2s/test/**'
 
 env:
-  GOVERSION: "1.27.4"
+  GOVERSION: "1.27.5"
 
 jobs:
   build-k2s-cli:

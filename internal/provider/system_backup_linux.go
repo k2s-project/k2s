@@ -235,6 +235,7 @@ func loadBackupConfig(installDir string) *backupConfig {
 	cfg := &backupConfig{
 		ExcludedNamespaces: []string{
 			"kube-flannel", "kube-node-lease", "kube-public", "kube-system",
+			"k2s-webhook",
 		},
 		ExcludedNamespacedResources: []string{
 			"endpoints", "endpointslices", "events",

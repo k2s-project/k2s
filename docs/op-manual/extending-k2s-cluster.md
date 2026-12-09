@@ -427,7 +427,11 @@ If you use offline installation, include `--node-package <PathToNodePackageZip>`
 
 ## Self-Joining Linux Worker Nodes
 
-Instead of running `k2s node add` over SSH from the K2s host, a Linux worker node can join the cluster directly with a `kubeadm` join token using the `join-k2s-node.sh` script bundled inside a K2s node package (`k2s system package --node-package`).
+Instead of running `k2s node add` over SSH from the K2s host, a Linux worker node can join the cluster directly with a `kubeadm` join token. K2s supports both a turnkey offline node-package flow (Debian 12/13) and a minimal `kubeadm join` contract for custom Linux distributions.
+
+### Option 1: Using a Self-Contained K2s Node Package (Debian 12 / Debian 13)
+
+K2s node packages created with `k2s system package --node-package` bundle the offline `.deb` packages, container images, `scripts/` helpers, and `join-k2s-node.sh`.
 
 1. On the K2s control plane, generate a join token and CA certificate hash:
 
@@ -445,11 +449,45 @@ sudo ./join-k2s-node.sh \
   --host-ip <K2sHostIP>
 ```
 
-The script installs the offline packages and container images, configures persistent routes via `k2s-routes.service`, joins the cluster with `k2s.io/managed=true` and `k2s.io/node-type=HOST`, and applies optional annotations (`--ssh-user`, `--proxy`). On a Windows K2s host, the `nodereconciler` service detects the new Node automatically and configures host routing and VFP rules without running any `k2s` command.
+For pre-baked golden images (e.g., automated factory or appliance provisioning), you can split preparation and joining into two phases:
+
+```console
+# Phase 1 — offline image build (no cluster connectivity or token required):
+sudo ./join-k2s-node.sh --prepare-only
+
+# Phase 2 — first boot at deployment site:
+sudo ./join-k2s-node.sh --join-only \
+  --api-server <ControlPlaneIP>:6443 \
+  --token <Token> \
+  --discovery-token-ca-cert-hash sha256:<Hash> \
+  --host-ip <K2sHostIP>
+```
+
+`join-k2s-node.sh` disables swap, installs the offline packages and container images, configures CRI-O (`pause_image`, bridge priority, image retention, mirrors), sets up persistent routes via `k2s-routes.service` (fetching cluster CIDRs and mirror registries from `kube-public/k2s-cluster-info`), joins the cluster with `k2s.io/managed=true` and `k2s.io/node-type=HOST`, and applies optional annotations (`--ssh-user`, `--proxy`).
+
+### Option 2: Custom Linux Distribution (Pure `kubeadm join`)
+
+Nodes provisioned outside K2s's Debian node packages can join with standard `kubeadm join --config` by meeting three requirements:
+
+1. Satisfy standard Kubernetes & CNI prerequisites (matching Kubernetes version, CRI runtime, swap off, `overlay`/`br_netfilter`, `ip_forward=1`, shared root mount, required images).
+2. Maintain persistent routes on the node to the control-plane CIDR (default `172.19.1.0/24`) and cluster pod CIDR (default `172.20.0.0/16`) via the K2s host IP (values are published in `kube-public/k2s-cluster-info`).
+3. Include K2s labels in `JoinConfiguration.nodeRegistration.kubeletExtraArgs`:
+
+```yaml
+nodeRegistration:
+  kubeletExtraArgs:
+    - name: node-labels
+      value: "k2s.io/managed=true,k2s.io/node-type=HOST,kubernetes.io/role=worker"
+```
+
+### Automatic Host Pickup & Removal
+
+On a Windows K2s host, IPv4 forwarding is enabled proactively on physical interfaces and the `nodereconciler` service watches `Node` objects labeled `k2s.io/managed=true`, automatically programming Windows host routes, VFP rules (including active `cbr0` endpoints), and refreshing the `cluster.json` cache without running any `k2s` command.
+
+SSH credentials (`k2s.io/ssh-user`) are optional: pod networking, `k2s status`, `k2s start`/`stop`, and cluster-side removal work without SSH. Host-initiated remote operations (`k2s image --node`, `k2s system dump`/`upgrade`, SSH-based addon storage placement) require `k2s.io/ssh-user` and an authorized K2s SSH key.
 
 To remove a self-joined node later (or an orphaned node whose Kubernetes `Node` object was already deleted), run:
 
 ```console
 k2s node remove --name <NodeName> [--ip-addr <IpAddress> --username <UserName>]
 ```
-

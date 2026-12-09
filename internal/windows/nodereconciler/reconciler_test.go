@@ -78,7 +78,7 @@ var _ = Describe("Reconciler", func() {
 		configDir = filepath.Join(tempDir, "cfg")
 		Expect(os.MkdirAll(configDir, 0755)).To(Succeed())
 
-		initialVfp := `{"routes":[{"name":"PA_ROUTE_k2s_1","subnet":"172.19.1.0/24","gateway":"172.20.1.2","priority":"200"}]}`
+		initialVfp := `{"routes":[{"name":"PA_ROUTE_k2s_1","subnet":"172.19.1.0/24","gateway":"172.20.1.2","priority":"200"}],"vfpapi":[],"hnsproxyconfig":{"inboundproxyport":"4143","outboundproxyport":"4140"}}`
 		Expect(os.WriteFile(vfpRulesPath, []byte(initialVfp), 0644)).To(Succeed())
 
 		fakeNet = newFakeHostNetworking()
@@ -122,6 +122,12 @@ var _ = Describe("Reconciler", func() {
 			Priority: "201",
 		}))
 
+		// Verify hnsproxyconfig and other top-level keys in vfprules.json are preserved
+		var rawDoc map[string]json.RawMessage
+		Expect(json.Unmarshal(raw, &rawDoc)).To(Succeed())
+		Expect(rawDoc).To(HaveKey("hnsproxyconfig"))
+		Expect(string(rawDoc["hnsproxyconfig"])).To(ContainSubstring(`"inboundproxyport": "4143"`))
+
 		// Reconciling the same node again does not duplicate the VFP route
 		Expect(reconciler.ReconcileNode(node)).To(Succeed())
 		raw, err = os.ReadFile(vfpRulesPath)
@@ -154,6 +160,43 @@ var _ = Describe("Reconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(json.Unmarshal(raw, &vfp)).To(Succeed())
 		Expect(vfp.Routes).To(HaveLen(1))
+	})
+
+	It("skips unmanaged nodes and preserves legacy unmigrated entries in cluster.json cache", func() {
+		legacyCache := `{"nodes":[{"Name":"legacy-worker","IpAddress":"192.168.10.40","Username":"remote","NodeType":"HOST","Role":"worker","OS":"linux","PodCIDR":"172.20.5.0/24"}]}`
+		Expect(os.WriteFile(filepath.Join(configDir, clusterconfig.ConfigFileName), []byte(legacyCache), 0644)).To(Succeed())
+
+		unmanagedNode := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "kubemaster"},
+			Spec:       corev1.NodeSpec{PodCIDR: "172.20.0.0/24"},
+			Status: corev1.NodeStatus{
+				Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "172.19.1.100"}},
+			},
+		}
+		Expect(reconciler.ReconcileNode(unmanagedNode)).To(Succeed())
+		Expect(fakeNet.addedRoutes).To(BeEmpty())
+
+		managedNode := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "self-joined-2",
+				Labels: map[string]string{clusterconfig.LabelManaged: clusterconfig.LabelManagedValue},
+			},
+			Spec: corev1.NodeSpec{PodCIDR: "172.20.6.0/24"},
+			Status: corev1.NodeStatus{
+				Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "192.168.10.45"}},
+			},
+		}
+		Expect(reconciler.ReconcileNode(managedNode)).To(Succeed())
+
+		cached, err := clusterconfig.Read(configDir)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cached.Nodes).To(HaveLen(2))
+
+		Expect(reconciler.DeleteNode(managedNode)).To(Succeed())
+		cachedAfterDelete, err := clusterconfig.Read(configDir)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cachedAfterDelete.Nodes).To(HaveLen(1))
+		Expect(cachedAfterDelete.Nodes[0].Name).To(Equal("legacy-worker"))
 	})
 
 	It("skips reconciliation safely when PodCIDR or InternalIP is not yet assigned", func() {

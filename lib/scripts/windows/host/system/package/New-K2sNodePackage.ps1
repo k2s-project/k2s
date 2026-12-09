@@ -436,8 +436,19 @@ try {
     $joinScriptSource = Join-Path $PSScriptRoot 'scripts\join-k2s-node.sh'
     if (Test-Path -LiteralPath $joinScriptSource -PathType Leaf) {
         $stagedJoinScript = Join-Path $stagingDir 'join-k2s-node.sh'
-        Copy-Item -Path $joinScriptSource -Destination $stagedJoinScript -Force
+        $joinContent = ([System.IO.File]::ReadAllText($joinScriptSource)).Replace("`r`n", "`n")
+        [System.IO.File]::WriteAllText($stagedJoinScript, $joinContent, [System.Text.UTF8Encoding]::new($false))
         $zipContents += $stagedJoinScript
+    }
+    $nodeExtScriptsSource = Join-Path (Get-KubePath) "cfg\nodeextension\$distributionKey\scripts"
+    if (Test-Path -LiteralPath $nodeExtScriptsSource -PathType Container) {
+        $stagedScriptsDir = Join-Path $stagingDir 'scripts'
+        New-Item -Path $stagedScriptsDir -ItemType Directory -Force | Out-Null
+        foreach ($scriptFile in Get-ChildItem -Path $nodeExtScriptsSource -File) {
+            $scriptText = ([System.IO.File]::ReadAllText($scriptFile.FullName)).Replace("`r`n", "`n")
+            [System.IO.File]::WriteAllText((Join-Path $stagedScriptsDir $scriptFile.Name), $scriptText, [System.Text.UTF8Encoding]::new($false))
+        }
+        $zipContents += $stagedScriptsDir
     }
     $gpuIncludedMsg = ''
     if ($IncludeGpu) {

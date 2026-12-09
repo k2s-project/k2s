@@ -193,10 +193,19 @@ function Sync-LegacyClusterConfigToApi {
     foreach ($entry in @($json.nodes)) {
         if (-not $entry.Name) { continue }
         $k8sName = ([string]$entry.Name).ToLower()
-        $existing = Invoke-K2sClusterConfigKubectl -Params @('get', 'node', $k8sName, '-o', 'json')
-        if ([string]::IsNullOrWhiteSpace($existing)) {
+        $existingRaw = Invoke-K2sClusterConfigKubectl -Params @('get', 'node', $k8sName, '-o', 'json')
+        if ([string]::IsNullOrWhiteSpace($existingRaw)) {
             Write-Log "[ClusterConfig] Migration: node '$k8sName' from cluster.json not found in Kubernetes API; skipping."
             continue
+        }
+        try {
+            $existingObj = $existingRaw | ConvertFrom-Json
+            if ($existingObj.metadata -and $existingObj.metadata.labels -and $existingObj.metadata.labels.$($script:K2sLabelManaged) -eq 'true') {
+                continue
+            }
+        }
+        catch {
+            # Proceed with applying metadata if JSON parsing fails.
         }
         $vmName = if ($entry.PSObject.Properties['VmName']) { [string]$entry.VmName } else { '' }
         Set-K8sNodeMetadata -Name $k8sName -NodeType ([string]$entry.NodeType) -Username ([string]$entry.Username) -VmName $vmName -Proxy ([string]$entry.Proxy)
@@ -207,14 +216,22 @@ function Sync-LegacyClusterConfigToApi {
 function Publish-K2sClusterInfoConfigMap {
     param (
         [string] $HostIp = '',
+        [string] $KubeSwitchIP = '',
+        [string] $ApiServerEndpoint = '',
         [string] $ControlPlaneCIDR = '',
         [string] $ClusterPodCIDR = '',
+        [string] $ServicesCIDR = '',
+        [string] $FlannelBackend = 'host-gw',
         [string] $MirrorRegistriesJson = '[]'
     )
     $dataArgs = @()
     if (-not [string]::IsNullOrWhiteSpace($HostIp)) { $dataArgs += "--from-literal=hostIP=$HostIp" }
+    if (-not [string]::IsNullOrWhiteSpace($KubeSwitchIP)) { $dataArgs += "--from-literal=kubeSwitchIP=$KubeSwitchIP" }
+    if (-not [string]::IsNullOrWhiteSpace($ApiServerEndpoint)) { $dataArgs += "--from-literal=apiServerEndpoint=$ApiServerEndpoint" }
     if (-not [string]::IsNullOrWhiteSpace($ControlPlaneCIDR)) { $dataArgs += "--from-literal=controlPlaneCIDR=$ControlPlaneCIDR" }
     if (-not [string]::IsNullOrWhiteSpace($ClusterPodCIDR)) { $dataArgs += "--from-literal=clusterPodCIDR=$ClusterPodCIDR" }
+    if (-not [string]::IsNullOrWhiteSpace($ServicesCIDR)) { $dataArgs += "--from-literal=servicesCIDR=$ServicesCIDR" }
+    if (-not [string]::IsNullOrWhiteSpace($FlannelBackend)) { $dataArgs += "--from-literal=flannelBackend=$FlannelBackend" }
     if (-not [string]::IsNullOrWhiteSpace($MirrorRegistriesJson)) { $dataArgs += "--from-literal=mirrorRegistries=$MirrorRegistriesJson" }
     if ($dataArgs.Count -eq 0) { return }
 

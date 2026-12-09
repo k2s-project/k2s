@@ -177,6 +177,90 @@ k2s_node_set_metadata() {
   fi
 }
 
+# Publishes non-secret cluster networking metadata in kube-public/k2s-cluster-info for self-joining nodes.
+k2s_node_publish_cluster_info() {
+  local cfg_file="$K2S_INSTALL_DIR/cfg/config.json"
+  [[ -f $cfg_file ]] || return 0
+  command -v kubectl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
+
+  local cp_cidr pod_cidr svc_cidr mirrors_json flannel_backend
+  cp_cidr="$(jq -r '.smallsetup.masterNetworkCIDR // empty' "$cfg_file")"
+  pod_cidr="$(jq -r '.smallsetup.podNetworkCIDR // empty' "$cfg_file")"
+  svc_cidr="$(jq -r '.smallsetup.servicesCIDR // empty' "$cfg_file")"
+  mirrors_json="$(jq -c '.smallsetup.mirrorRegistries // []' "$cfg_file")"
+  flannel_backend="$(k2s_node_flannel_backend 2>/dev/null || echo 'vxlan')"
+
+  local args=(create configmap k2s-cluster-info -n kube-public --dry-run=client -o yaml)
+  [[ -n $cp_cidr ]] && args+=(--from-literal="controlPlaneCIDR=$cp_cidr")
+  [[ -n $pod_cidr ]] && args+=(--from-literal="clusterPodCIDR=$pod_cidr")
+  [[ -n $svc_cidr ]] && args+=(--from-literal="servicesCIDR=$svc_cidr")
+  [[ -n $flannel_backend ]] && args+=(--from-literal="flannelBackend=$flannel_backend")
+  [[ -n $mirrors_json ]] && args+=(--from-literal="mirrorRegistries=$mirrors_json")
+
+  KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl "${args[@]}" 2>/dev/null \
+    | KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl apply -f - >/dev/null 2>&1 || return 0
+
+  KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl apply -f - >/dev/null 2>&1 <<'EOF' || true
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: k2s:bootstrap-cluster-info
+  namespace: kube-public
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["k2s-cluster-info"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: k2s:bootstrap-cluster-info
+  namespace: kube-public
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: k2s:bootstrap-cluster-info
+subjects:
+- kind: User
+  name: system:anonymous
+  apiGroup: rbac.authorization.k8s.io
+- kind: Group
+  name: system:unauthenticated
+  apiGroup: rbac.authorization.k8s.io
+- kind: Group
+  name: system:bootstrappers:kubeadm:default-node-token
+  apiGroup: rbac.authorization.k8s.io
+EOF
+  k2s_log INFO "[ClusterConfig] Published kube-public/k2s-cluster-info ConfigMap for self-joining nodes."
+}
+
+# Migrates legacy cluster.json entries into Kubernetes Node labels/annotations when not already labeled.
+k2s_node_migrate_legacy_config() {
+  local cluster_config="$1"
+  [[ -f $cluster_config ]] || return 0
+  command -v kubectl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
+
+  local entry name node_type user proxy existing_managed
+  while IFS= read -r entry; do
+    [[ -n $entry ]] || continue
+    name="$(jq -r '(.Name // "") | ascii_downcase' <<<"$entry")"
+    [[ -n $name ]] || continue
+    existing_managed="$(KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl get node "$name" -o jsonpath='{.metadata.labels.k2s\.io/managed}' 2>/dev/null || echo '__MISSING__')"
+    if [[ $existing_managed == '__MISSING__' ]]; then
+      continue
+    fi
+    if [[ $existing_managed == 'true' ]]; then
+      continue
+    fi
+    node_type="$(jq -r '.NodeType // "HOST"' <<<"$entry")"
+    user="$(jq -r '.Username // ""' <<<"$entry")"
+    proxy="$(jq -r '.Proxy // ""' <<<"$entry")"
+    k2s_node_set_metadata "$name" "$node_type" "$user" "$proxy"
+    k2s_log INFO "[ClusterConfig] Migrated legacy cluster.json metadata for node '$name' to Kubernetes Node labels/annotations."
+  done < <(jq -c '(.nodes // [])[]' "$cluster_config" 2>/dev/null || true)
+}
+
 k2s_node_config_remove() {
   local cluster_config="$1" node_name="$2" temp_file
   temp_file=$(mktemp "$cluster_config.XXXXXX") || return 1

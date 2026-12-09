@@ -10,6 +10,75 @@ $httpProxyModule = "$PSScriptRoot\..\downloader\artifacts\httpproxy\httpproxy.mo
 Import-Module $infraModule, $clusterModule, $httpProxyModule
 
 
+function Enable-HostPhysicalIPv4Forwarding {
+    <#
+    .SYNOPSIS
+        Proactively enables IPv4 forwarding on active physical Windows host NICs.
+    .DESCRIPTION
+        Allows self-joining bare-metal Linux nodes on the LAN to reach the control-plane
+        API server (behind KubeSwitch) during 'kubeadm join' without running any k2s command
+        on the Windows host beforehand.
+    #>
+    try {
+        $loopbackAdapter = Get-L2BridgeName
+        $physicalSubnets = @(Get-PhysicalNetworkSubnets -ExcludeNetworkInterfaceName $loopbackAdapter)
+        foreach ($subnet in $physicalSubnets) {
+            if (-not [string]::IsNullOrWhiteSpace($subnet.InterfaceName)) {
+                netsh int ipv4 set int "$($subnet.InterfaceName)" forwarding=enabled 2>$null | Out-Null
+                Write-Log "[NodeReconciler] Enabled IPv4 forwarding on physical interface '$($subnet.InterfaceName)'"
+            }
+        }
+    } catch {
+        Write-Log "[NodeReconciler] Proactive IPv4 forwarding warning: $($_.Exception.Message)"
+    }
+}
+
+function Invoke-PostClusterSelfJoinSetup {
+    param (
+        [switch] $MigrateLegacyConfig
+    )
+    try {
+        Enable-HostPhysicalIPv4Forwarding
+
+        $mirrors = @(Get-MirrorRegistries)
+        $mirrorJson = if ($mirrors.Count -gt 0) { ConvertTo-Json -InputObject $mirrors -Compress } else { '[]' }
+
+        $kubeSwitchIp = Get-ConfiguredKubeSwitchIP
+        $hostIp = $kubeSwitchIp
+        try {
+            $loopbackAdapter = Get-L2BridgeName
+            $physicalSubnets = @(Get-PhysicalNetworkSubnets -ExcludeNetworkInterfaceName $loopbackAdapter)
+            if ($physicalSubnets.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($physicalSubnets[0].IPAddress)) {
+                $hostIp = [string]$physicalSubnets[0].IPAddress
+            }
+        } catch {
+            # Fall back to KubeSwitch IP if no physical subnet is detected.
+        }
+
+        $masterIp = Get-ConfiguredIPControlPlane
+        $apiEndpoint = if (-not [string]::IsNullOrWhiteSpace($masterIp)) { "${masterIp}:6443" } else { '' }
+        $setupConfigRoot = Get-RootConfigk2s
+        $servicesCIDR = if ($setupConfigRoot -and $setupConfigRoot.psobject.properties['servicesCIDR']) { [string]$setupConfigRoot.psobject.properties['servicesCIDR'].value } else { '' }
+
+        Publish-K2sClusterInfoConfigMap `
+            -HostIp $hostIp `
+            -KubeSwitchIP $kubeSwitchIp `
+            -ApiServerEndpoint $apiEndpoint `
+            -ControlPlaneCIDR (Get-ConfiguredControlPlaneCIDR) `
+            -ClusterPodCIDR (Get-ConfiguredClusterCIDR) `
+            -ServicesCIDR $servicesCIDR `
+            -FlannelBackend 'host-gw' `
+            -MirrorRegistriesJson $mirrorJson
+
+        if ($MigrateLegacyConfig) {
+            Sync-LegacyClusterConfigToApi
+        }
+        Start-NodeReconcilerService
+    } catch {
+        Write-Log "[NodeReconciler] Self-join host setup warning: $($_.Exception.Message)"
+    }
+}
+
 function Add-WindowsWorkerNodeOnWindowsHost {
     Param(
         [parameter(Mandatory = $false, HelpMessage = 'HTTP proxy if available')]
@@ -56,15 +125,7 @@ function Add-WindowsWorkerNodeOnWindowsHost {
 
     Initialize-KubernetesCluster -AdditionalHooksDir $AdditionalHooksDir -PodSubnetworkNumber $PodSubnetworkNumber -JoinCommand $JoinCommand
 
-    try {
-        $mirrorJson = (Get-MirrorRegistries | ConvertTo-Json -Compress)
-        if ([string]::IsNullOrWhiteSpace($mirrorJson)) { $mirrorJson = '[]' }
-        $hostIp = Get-ConfiguredKubeSwitchIP
-        Publish-K2sClusterInfoConfigMap -HostIp $hostIp -ControlPlaneCIDR (Get-ConfiguredControlPlaneCIDR) -ClusterPodCIDR (Get-ConfiguredClusterCIDR) -MirrorRegistriesJson $mirrorJson
-        Start-NodeReconcilerService
-    } catch {
-        Write-Log "[NodeReconciler] Post-install setup warning: $($_.Exception.Message)"
-    }
+    Invoke-PostClusterSelfJoinSetup
 }
 
 function Start-WindowsWorkerNodeOnWindowsHost {
@@ -94,16 +155,7 @@ function Start-WindowsWorkerNodeOnWindowsHost {
 
     Update-NodeLabelsAndTaints -WorkerMachineName $env:computername
 
-    try {
-        $mirrorJson = (Get-MirrorRegistries | ConvertTo-Json -Compress)
-        if ([string]::IsNullOrWhiteSpace($mirrorJson)) { $mirrorJson = '[]' }
-        $hostIp = Get-ConfiguredKubeSwitchIP
-        Publish-K2sClusterInfoConfigMap -HostIp $hostIp -ControlPlaneCIDR (Get-ConfiguredControlPlaneCIDR) -ClusterPodCIDR (Get-ConfiguredClusterCIDR) -MirrorRegistriesJson $mirrorJson
-        Sync-LegacyClusterConfigToApi
-        Start-NodeReconcilerService
-    } catch {
-        Write-Log "[NodeReconciler] Post-start setup warning: $($_.Exception.Message)"
-    }
+    Invoke-PostClusterSelfJoinSetup -MigrateLegacyConfig
 }
 
 function Stop-WindowsWorkerNodeOnWindowsHost {
@@ -196,7 +248,7 @@ function Start-WindowsWorkerNode {
 
     Write-Log 'Ensuring service log directories exists'
     $logRoot = Get-ConfiguredLogDirectory
-    foreach ($sub in @('containerd', 'dnsproxy', 'dockerd', 'flanneld', 'httpproxy', 'kubelet', 'containers', 'pods', 'bridge', 'vfprules')) {
+    foreach ($sub in @('containerd', 'dnsproxy', 'dockerd', 'flanneld', 'httpproxy', 'kubelet', 'nodereconciler', 'containers', 'pods', 'bridge', 'vfprules')) {
         EnsureDirectoryPathExists -DirPath (Join-Path -Path $logRoot -ChildPath $sub)
     }
 
@@ -412,6 +464,7 @@ function Stop-WindowsWorkerNode {
 
     Write-Log 'Stopping Kubernetes services on the Windows node' -Console
 
+    Stop-ServiceAndSetToManualStart 'nodereconciler'
     Stop-ServiceAndSetToManualStart 'kubeproxy'
     Stop-ServiceAndSetToManualStart 'kubelet'
     Stop-ServiceAndSetToManualStart 'flanneld'

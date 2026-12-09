@@ -557,6 +557,13 @@ function Start-K8sNetworkingServices {
                 throw "[$logUseCase] Failed to restart CoreDNS: $($dnsRestart.Output)"
             }
             Write-Log "[$logUseCase] Linux-side system DaemonSet restart completed"
+            try {
+                if (Get-Command -Name 'Start-NodeReconcilerService' -ErrorAction SilentlyContinue) {
+                    Start-NodeReconcilerService
+                }
+            } catch {
+                Write-Log "[$logUseCase] WARNING: Could not start nodereconciler service after reboot recovery: $($_.Exception.Message)"
+            }
         } else {
             throw "[$logUseCase] API server not ready after 20 attempts; startup network recovery incomplete"
         }

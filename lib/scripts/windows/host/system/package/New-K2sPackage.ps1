@@ -109,6 +109,7 @@ $kubePath = Get-KubePath
 $exclusionList = @('.git', '.vscode', '.gitignore') | ForEach-Object { Join-Path $kubePath $_ }
 $exclusionList += "$kubePath\cmd\vfprules\vfprules.exe"
 $exclusionList += "$kubePath\cmd\httpproxy\httpproxy.exe"
+$exclusionList += "$kubePath\cmd\nodereconciler\nodereconciler.exe"
 $exclusionList += "$kubePath\cmd\devgon\devgon.exe"
 $exclusionList += "$kubePath\cmd\bridge\bridge.exe"
 $exclusionList += "$kubePath\bin\debian-12-genericcloud-amd64.qcow2"  # Large guest cloud image not needed in package

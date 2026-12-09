@@ -377,6 +377,9 @@ function Add-LinuxWorkerNode {
         $k8sFormattedNodeName = $NodeName.ToLower()
         Join-LinuxNode -NodeName $k8sFormattedNodeName.ToLower() -NodeUserName $UserName -NodeIpAddress $IpAddress -PreStepHook $doBeforeJoining
 
+        # Now that the Node object exists in the Kubernetes API, persist k2s.io labels and annotations.
+        Set-K8sNodeMetadata -Name $k8sFormattedNodeName -NodeType $NodeType -Username $UserName -VmName $VmName -Proxy $Proxy
+
         # For bare-metal (HOST) nodes, create persistent routes so they survive reboots
         if ($NodeType -eq 'HOST') {
             Add-PersistentLinuxWorkerNodeRoutes -UserName $UserName -IpAddress $IpAddress -WindowsHostIpAddress $WindowsHostIpAddress

@@ -563,7 +563,7 @@ function Restore-ClusterIPWebhook {
 	[string[]] Service names.
 #>
 function Get-K2sManagedServiceName {
-	return @('containerd', 'flanneld', 'kubelet', 'kubeproxy', 'dnsproxy', 'httpproxy', 'windows_exporter', 'docker')
+	return @('containerd', 'flanneld', 'kubelet', 'kubeproxy', 'dnsproxy', 'httpproxy', 'nodereconciler', 'windows_exporter', 'docker')
 }
 
 <#

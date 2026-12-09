@@ -50,18 +50,6 @@ func main() {
 		*vfpRulesExe = filepath.Join(filepath.Dir(*vfpRulesPath), "vfprules.exe")
 	}
 
-	restCfg, err := clientcmd.BuildConfigFromFlags("", *kubeconfigPath)
-	if err != nil {
-		slog.Error("[NodeReconciler] Failed to build kubeconfig", "path", *kubeconfigPath, "err", err)
-		os.Exit(1)
-	}
-
-	clientset, err := kubernetes.NewForConfig(restCfg)
-	if err != nil {
-		slog.Error("[NodeReconciler] Failed to create Kubernetes clientset", "err", err)
-		os.Exit(1)
-	}
-
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -76,8 +64,32 @@ func main() {
 	})
 
 	slog.Info("[NodeReconciler] Starting K2s node network reconciler", "kubeconfig", *kubeconfigPath, "vfprules", *vfpRulesPath)
-	if err := rec.Run(ctx, clientset); err != nil {
-		slog.Error("[NodeReconciler] Stopped with error", "err", err)
-		os.Exit(1)
+	for {
+		clientset, err := buildClientset(*kubeconfigPath)
+		if err != nil {
+			slog.Warn("[NodeReconciler] Waiting for Kubernetes client/kubeconfig", "path", *kubeconfigPath, "err", err)
+		} else {
+			err = rec.Run(ctx, clientset)
+			if ctx.Err() != nil {
+				slog.Info("[NodeReconciler] Shutting down cleanly")
+				return
+			}
+			slog.Warn("[NodeReconciler] Informer loop exited; retrying", "err", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			slog.Info("[NodeReconciler] Shutting down cleanly")
+			return
+		case <-time.After(5 * time.Second):
+		}
 	}
+}
+
+func buildClientset(kubeconfigPath string) (*kubernetes.Clientset, error) {
+	restCfg, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)
+	if err != nil {
+		return nil, err
+	}
+	return kubernetes.NewForConfig(restCfg)
 }

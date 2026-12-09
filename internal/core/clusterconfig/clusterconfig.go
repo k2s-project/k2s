@@ -110,9 +110,9 @@ func WriteCache(configDir string, cluster *Cluster) error {
 	return nil
 }
 
-// mergeIntoCache upserts API-sourced nodes into cluster.json without erasing cached entries
+// MergeIntoCache upserts API-sourced nodes into cluster.json without erasing cached entries
 // for legacy unmigrated nodes or nodes deleted manually before 'k2s node remove'.
-func mergeIntoCache(configDir string, apiNodes []Node) error {
+func MergeIntoCache(configDir string, apiNodes []Node) error {
 	if configDir == "" || len(apiNodes) == 0 {
 		return nil
 	}
@@ -135,6 +135,31 @@ func mergeIntoCache(configDir string, apiNodes []Node) error {
 	return WriteCache(configDir, &Cluster{Nodes: merged})
 }
 
+// RemoveFromCache removes a single node entry by name from the local cluster.json cache
+// while keeping all other cached nodes intact.
+func RemoveFromCache(configDir, nodeName string) error {
+	if configDir == "" || nodeName == "" {
+		return nil
+	}
+	existing, err := Read(configDir)
+	if err != nil || existing == nil {
+		return err
+	}
+	filtered := make([]Node, 0, len(existing.Nodes))
+	removed := false
+	for _, n := range existing.Nodes {
+		if n.Name == nodeName {
+			removed = true
+			continue
+		}
+		filtered = append(filtered, n)
+	}
+	if !removed {
+		return nil
+	}
+	return WriteCache(configDir, &Cluster{Nodes: filtered})
+}
+
 // ReadFromClientOrCache queries the Kubernetes API for nodes labeled k2s.io/managed=true,
 // merges results into the local cluster.json cache on success, and falls back to cluster.json
 // if the API is unreachable or has no labeled nodes yet (e.g., before legacy migration).
@@ -152,7 +177,7 @@ func ReadFromClientOrCache(ctx context.Context, client kubernetes.Interface, con
 				sort.Slice(nodes, func(i, j int) bool {
 					return nodes[i].Name < nodes[j].Name
 				})
-				if cacheErr := mergeIntoCache(configDir, nodes); cacheErr != nil {
+				if cacheErr := MergeIntoCache(configDir, nodes); cacheErr != nil {
 					slog.Warn("[ClusterConfig] Failed to refresh cluster.json cache from Kubernetes API", "err", cacheErr)
 				}
 				return &Cluster{Nodes: nodes}, nil

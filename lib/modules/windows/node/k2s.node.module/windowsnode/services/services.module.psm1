@@ -251,7 +251,21 @@ function Install-NodeReconcilerService {
 
     $appParams = "--kubeconfig=`"$kubeConfigPath`" --vfprules=`"$vfpRulesPath`" --vfprules-exe=`"$vfpRulesExe`" --vfp-gateway=`"$cbr0Gateway`" --config-dir=`"$configDir`" --loopback-adapter=`"$loopbackName`""
     & $nssmPath set nodereconciler AppParameters $appParams | Out-Null
+    & $nssmPath set nodereconciler AppDirectory $kubePath | Out-Null
+
+    $logDir = Join-Path -Path (Get-ConfiguredLogDirectory) -ChildPath 'nodereconciler'
+    if (-not (Test-Path $logDir)) { mkdir -Force $logDir | Out-Null }
+    & $nssmPath set nodereconciler AppStdout "$logDir\nodereconciler_stdout.log" | Out-Null
+    & $nssmPath set nodereconciler AppStderr "$logDir\nodereconciler_stderr.log" | Out-Null
+    & $nssmPath set nodereconciler AppStdoutCreationDisposition 4 | Out-Null
+    & $nssmPath set nodereconciler AppStderrCreationDisposition 4 | Out-Null
+    & $nssmPath set nodereconciler AppRotateFiles 1 | Out-Null
+    & $nssmPath set nodereconciler AppRotateOnline 1 | Out-Null
+    & $nssmPath set nodereconciler AppRotateSeconds 0 | Out-Null
+    & $nssmPath set nodereconciler AppRotateBytes 500000 | Out-Null
     & $nssmPath set nodereconciler Start SERVICE_DEMAND_START | Out-Null
+    & $nssmPath set nodereconciler AppExit Default Restart | Out-Null
+    & $nssmPath set nodereconciler AppRestartDelay 10000 | Out-Null
     Write-Log '[NodeReconciler] Installed/updated nodereconciler NSSM service.'
 }
 

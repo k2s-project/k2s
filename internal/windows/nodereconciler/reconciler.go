@@ -43,8 +43,9 @@ type VfpRoute struct {
 }
 
 type VfpRoutesFile struct {
-	Routes []VfpRoute `json:"routes"`
-	VfpApi []string   `json:"vfpapi,omitempty"`
+	Routes []VfpRoute                 `json:"routes"`
+	VfpApi []string                   `json:"vfpapi,omitempty"`
+	Extra  map[string]json.RawMessage `json:"-"`
 }
 
 type Config struct {
@@ -85,6 +86,10 @@ func New(cfg Config, hostNet HostNetworking) *Reconciler {
 // VFP route, and cluster.json cache entry are up to date for a managed node.
 func (r *Reconciler) ReconcileNode(k8sNode *corev1.Node) error {
 	if k8sNode == nil {
+		return nil
+	}
+	if k8sNode.Labels[clusterconfig.LabelManaged] != clusterconfig.LabelManagedValue {
+		slog.Debug("[NodeReconciler] Skipping unmanaged node", "node", k8sNode.Name)
 		return nil
 	}
 	mapped := clusterconfig.NodeFromK8s(*k8sNode)
@@ -160,7 +165,11 @@ func (r *Reconciler) DeleteNode(k8sNode *corev1.Node) error {
 	}
 
 	delete(r.nodes, k8sNode.Name)
-	r.syncCacheLocked()
+	if r.cfg.ConfigDir != "" {
+		if err := clusterconfig.RemoveFromCache(r.cfg.ConfigDir, k8sNode.Name); err != nil {
+			slog.Warn("[NodeReconciler] Failed to remove deleted node from cluster.json cache", "node", k8sNode.Name, "err", err)
+		}
+	}
 	return nil
 }
 
@@ -295,7 +304,7 @@ func (r *Reconciler) syncCacheLocked() {
 	sort.Slice(nodes, func(i, j int) bool {
 		return nodes[i].Name < nodes[j].Name
 	})
-	if err := clusterconfig.WriteCache(r.cfg.ConfigDir, &clusterconfig.Cluster{Nodes: nodes}); err != nil {
+	if err := clusterconfig.MergeIntoCache(r.cfg.ConfigDir, nodes); err != nil {
 		slog.Warn("[NodeReconciler] Failed to refresh cluster.json cache", "err", err)
 	}
 }
@@ -305,15 +314,42 @@ func readVfpRoutesFile(path string) (*VfpRoutesFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	var vfp VfpRoutesFile
-	if err := json.Unmarshal(raw, &vfp); err != nil {
+	var allFields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &allFields); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
-	return &vfp, nil
+
+	vfp := &VfpRoutesFile{
+		Extra: make(map[string]json.RawMessage),
+	}
+	for k, v := range allFields {
+		switch k {
+		case "routes":
+			if err := json.Unmarshal(v, &vfp.Routes); err != nil {
+				return nil, fmt.Errorf("parse routes in %s: %w", path, err)
+			}
+		case "vfpapi":
+			if err := json.Unmarshal(v, &vfp.VfpApi); err != nil {
+				return nil, fmt.Errorf("parse vfpapi in %s: %w", path, err)
+			}
+		default:
+			vfp.Extra[k] = v
+		}
+	}
+	return vfp, nil
 }
 
 func writeVfpRoutesFileAtomic(path string, vfp *VfpRoutesFile) error {
-	data, err := json.MarshalIndent(vfp, "", "  ")
+	out := make(map[string]any, len(vfp.Extra)+2)
+	for k, v := range vfp.Extra {
+		out[k] = v
+	}
+	out["routes"] = vfp.Routes
+	if vfp.VfpApi != nil {
+		out["vfpapi"] = vfp.VfpApi
+	}
+
+	data, err := json.MarshalIndent(out, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal vfprules: %w", err)
 	}

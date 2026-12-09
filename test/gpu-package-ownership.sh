@@ -54,6 +54,7 @@ sudo() {
     touch) shift; command touch "$@"; return ;;
     rm) shift; command rm "$@"; return ;;
     tee) shift; command tee "$@"; return ;;
+    install) shift; command install "$@"; return ;;
     gpg)
       shift
       while [[ $# -gt 0 ]]; do
@@ -153,7 +154,19 @@ if ! bash -c 'source "$GPU_INSTALLER"' _ '' 'http://proxy.invalid:8080'; then fa
 grep -q '^apt-get install ' "$mock_log" || fail 'online apt install was not exercised'
 [[ "$(cat "$ownership_file")" == nvidia-container-toolkit ]] || fail 'online install retained absent package ownership'
 [[ ! -e "$test_dir/apt-proxy.conf" ]] || fail 'online install left the temporary proxy configuration'
+[[ -e "$test_dir/state/apt-repository" && -e "$test_dir/state/apt-keyring" ]] || fail 'online install did not record ownership of the repository files it created'
 pass 'records package ownership before the intentional online installation path'
+
+# Pre-existing repository files are user-owned: they stay untouched and are not recorded.
+printf 'libnvidia-container1\n' > "$status_file"
+/bin/rm -f "$ownership_file" "$test_dir/state/toolkit" "$test_dir/state/apt-repository" "$test_dir/state/apt-keyring"
+printf 'user keyring\n' > "$test_dir/nvidia-keyring.gpg"
+printf 'user sources\n' > "$test_dir/nvidia-sources.list"
+if ! bash -c 'source "$GPU_INSTALLER"' _ '' ''; then fail 'online install with existing repository files did not complete'; fi
+[[ "$(cat "$test_dir/nvidia-sources.list")" == 'user sources' && "$(cat "$test_dir/nvidia-keyring.gpg")" == 'user keyring' ]] \
+  || fail 'pre-existing repository files were overwritten'
+[[ ! -e "$test_dir/state/apt-repository" && ! -e "$test_dir/state/apt-keyring" ]] || fail 'pre-existing repository files were recorded as K2s-owned'
+pass 'leaves pre-existing NVIDIA repository files untouched'
 
 # A failed partial dpkg install must retain only ownership for packages it actually installed.
 printf 'libnvidia-container1\tinstall ok installed\n' > "$status_file"

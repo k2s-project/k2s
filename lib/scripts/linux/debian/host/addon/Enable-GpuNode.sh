@@ -157,6 +157,14 @@ fi
 kubectl apply -f "$manifests_dir/nvidia-device-plugin.yaml" 2>&1 | k2s_log_output \
   || { k2s_log ERROR 'Applying the NVIDIA device plugin failed.'; exit 1; }
 
+# The ConfigMap is mounted with subPath, so running plugin pods only pick up a changed configuration after a restart.
+if [[ $preserve_time_slicing != true ]]; then
+  for daemonset in "${GPU_ADDON_DAEMONSETS[@]}"; do
+    kubectl -n "$GPU_ADDON_NAMESPACE" rollout restart "daemonset/$daemonset" 2>&1 | k2s_log_output \
+      || { k2s_log ERROR "Restarting the NVIDIA device plugin DaemonSet $daemonset failed."; exit 1; }
+  done
+fi
+
 for daemonset in "${GPU_ADDON_DAEMONSETS[@]}"; do
   kubectl -n "$GPU_ADDON_NAMESPACE" rollout status "daemonset/$daemonset" --timeout=180s 2>&1 | k2s_log_output \
     || { k2s_log ERROR "The NVIDIA device plugin DaemonSet $daemonset did not become ready. Check: kubectl -n $GPU_ADDON_NAMESPACE logs daemonset/$daemonset"; exit 1; }

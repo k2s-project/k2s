@@ -521,7 +521,10 @@ if [ -d /var/lib/k2s-gpu ]; then
     fi
   fi
   if [ -f /var/lib/k2s-gpu/apt-repository ]; then
-    rm -f /etc/apt/sources.list.d/nvidia-container-toolkit.list /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg || failed 'Removing the NVIDIA apt repository'
+    rm -f /etc/apt/sources.list.d/nvidia-container-toolkit.list || failed 'Removing the NVIDIA apt repository'
+  fi
+  if [ -f /var/lib/k2s-gpu/apt-keyring ]; then
+    rm -f /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg || failed 'Removing the NVIDIA apt keyring'
   fi
 fi
 sysctl --system >/dev/null

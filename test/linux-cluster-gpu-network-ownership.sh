@@ -24,6 +24,7 @@ cleanup_calls=()
 cp_vm() { cleanup_calls+=("cp_vm $*"); }
 sleep() { :; }
 sudo() { cleanup_calls+=("$*"); }
+sysctl() { echo 1; }
 
 gpu_host_network_cleanup
 [[ ${#cleanup_calls[@]} -eq 0 ]] || {

@@ -25,6 +25,9 @@
 # - Labels come from the repository variable K2S_GPU_RUNNER_LABELS, a JSON array such as
 #   ["self-hosted","linux","x64","gpu"]. Without the variable this default is used, so a manual run waits for such a
 #   runner. The workflow is not part of the nightly (ci-e2e-nightly.yml) and runs on manual start only.
+# - The runner must be disposable: joining it runs the node hardening (masks the automatic APT timers, purges selected
+#   packages, prunes documentation), which neither node removal nor teardown reverts. Reimage it after each run and
+#   set the repository variable K2S_GPU_RUNNER_DISPOSABLE to true; the preflight refuses to run otherwise.
 # - K2S_GPU_CUDA_SAMPLE_IMAGE must name a vectorAdd image compatible with the runner's GPU and driver.
 # - GitHub-hosted GPU runners (larger runners) are Ubuntu-based and are not covered: K2s needs a Debian 13 host.
 
@@ -145,9 +148,13 @@ jobs:
       - name: Preflight (refuses a runner that is not a clean GPU worker)
         id: preflight
         timeout-minutes: 5
+        env:
+          K2S_GPU_RUNNER_DISPOSABLE: ${{ vars.K2S_GPU_RUNNER_DISPOSABLE }}
         run: |
           set -euo pipefail
           source .github/scripts/linux-cluster-gpu-env.sh
+          # Joining the runner runs the node hardening (masked APT timers, purged packages), which a node removal does not undo.
+          [ "${K2S_GPU_RUNNER_DISPOSABLE:-}" = true ] || { echo '::error::The node hardening permanently alters the runner. Set the repository variable K2S_GPU_RUNNER_DISPOSABLE to true to confirm that the runner is disposable and reimaged after each run'; exit 1; }
           test -n "$GPU_CUDA_SAMPLE_IMAGE" || { echo '::error::Set K2S_GPU_CUDA_SAMPLE_IMAGE to a vectorAdd image compatible with the runner GPU and driver'; exit 1; }
           gpu_preflight
           gpu_record_baseline

@@ -437,6 +437,11 @@ waits for runners with those default labels. The workflow is **not** part of the
 available; start it manually (`workflow_dispatch`). It already accepts the `workflow_call` inputs of the nightly, so
 adding a job to `ci-e2e-nightly.yml` is all that is needed once a runner exists.
 
+The runner must be disposable: joining it runs the node hardening, which masks the automatic APT timers, purges
+selected packages and prunes documentation, and neither node removal nor the workflow teardown reverts this. Reimage
+the runner after each run and set the repository variable `K2S_GPU_RUNNER_DISPOSABLE` to `true`; the preflight
+refuses to run otherwise.
+
 Set the repository variable `K2S_GPU_CUDA_SAMPLE_IMAGE` to a pullable amd64 NVIDIA vectorAdd sample image whose
 CUDA version, compiled GPU architectures and minimum driver are compatible with the runner's GPU and driver. Its
 default command must execute the sample, exit successfully and print `Test PASSED`. For example,

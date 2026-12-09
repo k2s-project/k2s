@@ -137,24 +137,33 @@ else
         apt_proxy_configured=true
     fi
     # The temporary apt proxy must not stay on a long-lived node.
+    stage_dir=''
     remove_apt_proxy() {
+        [ -z "$stage_dir" ] || rm -rf "$stage_dir"
         if [ "$apt_proxy_configured" = true ]; then
             sudo rm -f "$APT_PROXY_CONF"
         fi
     }
     trap remove_apt_proxy EXIT
 
-    repo_existed=true
-    [ -f "$NVIDIA_SOURCES" ] || repo_existed=false
+    stage_dir=$(mktemp -d) || fail 'Could not create a staging directory for the NVIDIA repository files.'
 
     curl --retry 3 --retry-all-errors -fsSL "${curl_proxy[@]}" https://nvidia.github.io/libnvidia-container/gpgkey \
-        | sudo gpg --dearmor --batch --yes -o "$NVIDIA_KEYRING" \
+        | sudo gpg --dearmor --batch --yes -o "$stage_dir/keyring.gpg" \
         || fail 'Could not fetch the NVIDIA repository key. Check the internet access of the node or use a node package built with --include-gpu.'
     curl --retry 3 --retry-all-errors -fsSL "${curl_proxy[@]}" https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
-        | sed "s#deb https://#deb [signed-by=$NVIDIA_KEYRING] https://#g" \
-        | sudo tee "$NVIDIA_SOURCES" >/dev/null \
+        | sed "s#deb https://#deb [signed-by=$NVIDIA_KEYRING] https://#g" > "$stage_dir/sources.list" \
         || fail 'Could not fetch the NVIDIA repository list. Check the internet access of the node or use a node package built with --include-gpu.'
-    if [ "$repo_existed" = false ]; then
+    [ -s "$stage_dir/keyring.gpg" ] && [ -s "$stage_dir/sources.list" ] \
+        || fail 'The downloaded NVIDIA repository files are empty. Check the internet access of the node or use a node package built with --include-gpu.'
+
+    # Pre-existing files belong to the user: they are left untouched and not recorded as K2s-owned.
+    if [ ! -e "$NVIDIA_KEYRING" ]; then
+        sudo install -m 0644 "$stage_dir/keyring.gpg" "$NVIDIA_KEYRING" || fail "Could not install '$NVIDIA_KEYRING'"
+        sudo touch "$STATE_DIR/apt-keyring"
+    fi
+    if [ ! -e "$NVIDIA_SOURCES" ]; then
+        sudo install -m 0644 "$stage_dir/sources.list" "$NVIDIA_SOURCES" || fail "Could not install '$NVIDIA_SOURCES'"
         sudo touch "$STATE_DIR/apt-repository"
     fi
 

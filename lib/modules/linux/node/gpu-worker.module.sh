@@ -34,7 +34,7 @@ k2s_node_gpu_count() {
 # Warns when the node has NVIDIA hardware but no working driver, the most common reason for a missing GPU.
 k2s_node_gpu_warn_if_driver_missing() {
   local hardware
-  hardware=$(k2s_node_ssh 'lspci -nn 2>/dev/null | grep -ciE "nvidia.*(vga|3d|display)" || true' 2>/dev/null </dev/null || true)
+  hardware=$(k2s_node_ssh 'lspci -nn 2>/dev/null | grep -ciE "(vga|3d|display).*nvidia" || true' 2>/dev/null </dev/null || true)
   if [[ ${hardware//[[:space:]]/} =~ ^[1-9][0-9]*$ ]]; then
     k2s_log WARN "[GPU] $K2S_NODE_IP has NVIDIA hardware, but 'nvidia-smi' reports no GPU. Install and load the NVIDIA driver on the node (K2s does not install it); the node is added without GPU support."
   fi

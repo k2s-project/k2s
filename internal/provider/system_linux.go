@@ -58,18 +58,6 @@ func newLinuxSystemProvider(cfg ProviderConfig) *linuxSystemProvider {
 	}
 }
 
-func (p *linuxSystemProvider) Dump(cfg SystemDumpConfig) error {
-	slog.Info("[System] Dumping cluster info")
-	args := []string{"cluster-info", "dump"}
-	if cfg.OutputDir != "" {
-		args = append(args, "--output-directory="+cfg.OutputDir)
-	}
-	cmd := exec.Command("kubectl", args...)
-	cmd.Stdout = nil
-	cmd.Stderr = nil
-	return cmd.Run()
-}
-
 func (p *linuxSystemProvider) Upgrade(_ SystemUpgradeConfig) error {
 	return NotSupportedError("system upgrade",
 		"cluster upgrade on Linux hosts is not yet implemented; use package-based reinstall instead")

@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,9 @@ var _ = AfterSuite(func(ctx context.Context) {
 
 var _ = Describe("system dump", func() {
 	It("creates and verifies the system dump zip file with expected contents", func(ctx context.Context) {
+		if runtime.GOOS == "linux" {
+			Skip("Windows host dump layout; the Linux host dump is verified in dump_linux_test.go")
+		}
 		output := suite.K2sCli().MustExec(ctx, "system", "dump", "--skip-open")
 		Expect(output).NotTo(BeEmpty(), "system dump output should not be empty")
 

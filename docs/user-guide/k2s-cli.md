@@ -671,9 +671,11 @@ k2s system dump [flags]
 
 | Flag | Short | Description |
 |------|-------|-------------|
-| `--skip-open` | `-S` | Do not open the dump folder afterwards |
+| `--skip-open` | `-S` | Do not open the dump folder afterwards (Linux hosts never open it) |
 | `--node` | | Additional node name to collect diagnostics for (e.g. `worker-1`) |
-| `--nodes` | | Comma-separated additional node names to collect diagnostics for |
+| `--nodes` | | Comma-separated additional node names to collect diagnostics for (takes precedence over `--node`) |
+
+On Linux hosts, run the command with `sudo`. The path of the created zip is printed when the dump is complete. See [Dumping K2s Debug Information](../troubleshooting/diagnostics.md#dumping-k2s-debug-information).
 
 ### system check
 

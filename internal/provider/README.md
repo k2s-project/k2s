@@ -43,7 +43,8 @@ provider/
 ├── node_linux.go           # Linux: node add/remove/start/stop via Bash (worker/bare-metal/*.sh)
 ├── node_package_*linux.go  # Linux: node package creation (incl. images)
 ├── system_windows.go       # Windows: delegates to PowerShell scripts
-├── system_linux.go         # Linux: reset via Bash lifecycle; dump, certificates in Go
+├── system_linux.go         # Linux: reset via Bash lifecycle; certificates in Go
+├── system_dump_linux*.go   # Linux: Go-native system dump (collectors, redaction, zip)
 ├── system_backup_linux.go  # Linux: system backup
 ├── system_check_*.go       # Read-only health checks (k2s system check)
 ├── addon_windows.go        # Windows: delegates to PowerShell scripts

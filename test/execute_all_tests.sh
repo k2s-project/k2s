@@ -147,11 +147,12 @@ if [[ -n "$exclude_tags" ]]; then
   done
 fi
 
-# Start with the portable core suite and Linux system restore suite. Both
-# suites are labelled sanity and skip Windows workloads when LinuxOnly is set.
+# Start with the portable core suite and the Linux system restore and dump suites. They
+# are labelled sanity and skip Windows-only specs on a Linux host.
 suites=(
   ./test/e2e/cluster/core
   ./test/e2e/cli/cmd/system/setuprequired/systemrunning/restore
+  ./test/e2e/cli/cmd/system/setuprequired/systemrunning/dump
 )
 
 ginkgo_args=(--label-filter "$label_filter" --output-dir "$test_result_path" --json-report "linux-acceptance-report.json")

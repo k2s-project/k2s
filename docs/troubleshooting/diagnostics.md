@@ -53,6 +53,45 @@ k2s system dump
 
 The dump collects logs, configuration, and cluster state into a zip file at `C:\var\log\k2s-dump-<hostname>-<datetime>.zip`.
 
+Use `--node <name>` or `--nodes <name1>,<name2>` to also collect diagnostics from additional nodes. If both are set, `--nodes` takes precedence. An empty `--nodes` value (`--nodes=""`) is ignored, and `--nodes` without a value is rejected.
+
+### Linux Hosts
+
+On a Linux host, run the dump with root privileges. Without root, the command fails and no dump is created:
+
+```console
+sudo k2s system dump
+```
+
+The zip is written to the K2s log folder (by default `/var/log/k2s-dump-<hostname>-<datetime>.zip`) with permissions `0600`, and its path is printed when the dump is complete. The dump never starts, stops or changes a node, VM or cluster resource. The zip contains one folder named like the zip file:
+
+| Path | Content |
+|------|---------|
+| `cluster/` | `pods-wide.txt`, `nodes-wide.txt` and `events.txt` of all namespaces; `describe-<node>.txt` for the control plane, the Windows worker and every requested node; `<namespace>-<pod>/describe.txt`, `logs.txt` and `logs-previous.txt` for every pod in every namespace (at most 10 MiB per container log); `cluster-info-dump/` with the output of `kubectl cluster-info dump --all-namespaces` |
+| `node/` | `<node>-node.txt`, `-resources.txt`, `-processes.txt` and `-systemd-units.txt` of the control plane and of the collected Linux workers, `<node>-services.txt` with status and journal of `crio`, `kubelet` and `k2s-routes` of the collected Linux workers, and `<node>-node.txt`, `-processes.txt` and `-services.txt` of the Windows worker |
+| `host/` | Network addresses and routes, processes, resources, packages, `virsh` information, and status, unit file and the last 5000 journal lines of `crio`, `kubelet`, `k2s-httpproxy`, `k2s-dnsproxy`, `k2s-proxy-network` and libvirt (`systemd-<service>.txt`, only for installed services) |
+| `networking/` | `iptables`/`nftables` rules, sockets, neighbors, and DNS configuration |
+| `logs/` | `k2s.log`, the `k2s/` log folder (at most 200 files), the kubelet log, the QEMU log of the Windows worker VM, `<windows-node>/` with the K2s and service logs of the Windows worker, and `<linux-node>/kubelet.log` of the collected Linux workers. Each log keeps its last 20 MiB; the QEMU log keeps 1 MiB and each Windows worker log 4 MiB |
+| `config/` | `setup.json` and other K2s configuration files, with secrets redacted |
+| `errors.txt` | Every diagnostic step that failed, or `No collection failures.`, followed by the diagnostics that were truncated or omitted because of size limits |
+
+While `kubectl cluster-info dump` runs, its output on disk is limited as well: each file is limited to 64 MiB with `prlimit` (util-linux), and kubectl is stopped when all its files together exceed 512 MiB. In that case the namespaces that kubectl had not written yet are missing. If `prlimit` is not installed, only the total is limited, and `errors.txt` says so.
+
+Each file of `cluster-info-dump/` in the zip is limited to 16 MiB: JSON files keep their beginning, logs keep their end, and a marker shows where data was cut. All `cluster-info-dump/` files together are limited to 256 MiB; when the limit is reached, pod logs are omitted first. Stopped collection and truncated, omitted or cut files are listed in `errors.txt` and reported in a console warning.
+
+Nodes are selected as follows:
+
+- The control plane is always collected.
+- The Windows worker VM of a mixed-OS setup is collected automatically over the existing K2s SSH connection when the VM is running. A stopped VM is not started; it is reported instead.
+- Linux workers are collected only when they are requested with `--node`/`--nodes` and were added with `k2s node add`, so that `cluster.json` holds their SSH user. They are reached with the K2s SSH key, and the host key must already be in the `~/.ssh/known_hosts` file of the account running the dump. `k2s node add` runs as root and stores the host key in `/root/.ssh/known_hosts`. The dump reads the file of the root account even if `HOME` points elsewhere (for example with `sudo -E`). Unknown or changed host keys are refused and never added automatically. Reading the journal and the kubelet log requires passwordless `sudo` for the SSH user on the worker.
+- Requested nodes that are not part of the cluster, Linux nodes that are not registered in `cluster.json`, and Windows nodes other than the K2s-managed Windows worker VM are not collected over SSH. Only `kubectl describe node` is collected for nodes that are part of the cluster.
+
+Each node that is skipped or has failing diagnostic steps is reported with one console warning that names the node and the reason, and the failure is recorded in `errors.txt`. The remaining nodes are still collected, and the dump is created as long as any diagnostics were collected. If nothing could be collected, the command fails and no zip is created.
+
+Private keys, kubeconfigs, certificates, `proxy.conf`, and secret folders are not collected. Passwords, tokens, secrets, API keys, and credentials in the collected files are redacted, including JSON fields and environment variables whose names indicate a secret (for example `{"name":"DB_PASSWORD","value":"..."}`), regardless of the order of `name` and `value`. JSON files are redacted field by field; other text, and JSON that cannot be parsed, is redacted by patterns. Review the dump before sharing it.
+
+Linux hosts never open a file browser. Without `--skip-open`, the command prints the folder that contains the dump instead; with `--skip-open`, it only reports that opening was skipped.
+
 ## Network Diagnostics Dump
 
 A dedicated network diagnostics dump is also available. It collects network-specific information (adapter states, routes, HNS networks, firewall rules) separately from the general system dump. The network dump script is located at `lib\scripts\windows\host\system\dump\network_dump.ps1`.

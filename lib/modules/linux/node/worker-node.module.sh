@@ -201,12 +201,19 @@ k2s_node_no_proxy() {
 
 # Copies the packages, the images, and the node-extension scripts to the worker staging directory.
 # Directories are streamed through tar, which keeps permissions and avoids one scp per file.
+#
+# With skip_gpu=true the GPU packages and images of a node package (--include-gpu) are left out; they are not needed on
+# a node without NVIDIA GPU. Needs node/gpu-worker.module.sh for that.
 k2s_node_copy_artifacts() {
-  local package_dir="$1" scripts_dir="$2"
+  local package_dir="$1" scripts_dir="$2" skip_gpu="${3:-false}"
+  local -a tar_excludes=()
+  if [[ $skip_gpu == true ]]; then
+    mapfile -t tar_excludes < <(k2s_node_gpu_package_excludes)
+  fi
   k2s_log INFO "Copying the node-extension scripts${package_dir:+ and the node package} to $K2S_NODE_IP."
   k2s_node_ssh "rm -rf $K2S_NODE_REMOTE_DIR && mkdir -p $K2S_NODE_REMOTE_DIR/packages/debian13/kubernetes $K2S_NODE_REMOTE_DIR/packages/debian13/buildah $K2S_NODE_REMOTE_DIR/images $K2S_NODE_REMOTE_DIR/scripts" || return 1
   if [[ -n $package_dir ]]; then
-    tar -C "$package_dir" -cf - packages images | k2s_node_ssh "tar -C $K2S_NODE_REMOTE_DIR -xf -" || return 1
+    tar -C "$package_dir" "${tar_excludes[@]}" -cf - packages images | k2s_node_ssh "tar -C $K2S_NODE_REMOTE_DIR -xf -" || return 1
   fi
   tar -C "$scripts_dir" -cf - . | k2s_node_ssh "tar -C $K2S_NODE_REMOTE_DIR/scripts -xf -" || return 1
 }
@@ -481,6 +488,28 @@ rm -rf /etc/kubernetes /etc/cni /etc/crio /var/lib/crio/* /etc/crictl.yaml /etc/
   /etc/apt/apt.conf.d/90k2s-proxy /etc/apt/apt.conf.d/10sandbox-for-k2s \
   /etc/apt/sources.list.d/kubernetes.list /etc/apt/sources.list.d/cri-o.list \
   /usr/share/keyrings/kubernetes-apt-keyring.gpg /usr/share/keyrings/cri-o-apt-keyring.gpg || failed 'Removing the K2s files'
+# GPU support (see node/gpu-worker.module.sh): only what K2s itself added to the node is removed. The kernel driver is
+# never touched, and a container toolkit or CDI spec that was there before the node was added stays.
+if [ -d /var/lib/k2s-gpu ]; then
+  if [ -f /var/lib/k2s-gpu/cdi-spec ]; then
+    rm -f /etc/cdi/nvidia.yaml || failed 'Removing the NVIDIA CDI specification'
+  fi
+  if [ -f /var/lib/k2s-gpu/toolkit ]; then
+    toolkit_packages=''
+    for package in nvidia-container-toolkit nvidia-container-runtime nvidia-container-toolkit-base libnvidia-container-tools libnvidia-container1; do
+      if dpkg -s "$package" >/dev/null 2>&1; then
+        toolkit_packages="$toolkit_packages $package"
+      fi
+    done
+    if [ -n "$toolkit_packages" ]; then
+      DEBIAN_FRONTEND=noninteractive dpkg -P $toolkit_packages || failed 'Purging the NVIDIA container toolkit'
+    fi
+  fi
+  if [ -f /var/lib/k2s-gpu/apt-repository ]; then
+    rm -f /etc/apt/sources.list.d/nvidia-container-toolkit.list /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg || failed 'Removing the NVIDIA apt repository'
+  fi
+  rm -rf /var/lib/k2s-gpu || failed 'Removing the GPU state of K2s'
+fi
 sysctl --system >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y || failed 'apt-get --fix-broken install'
 systemctl daemon-reload

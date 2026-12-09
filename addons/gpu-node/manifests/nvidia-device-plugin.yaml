@@ -151,3 +151,118 @@ spec:
         # - The gpu-node addon Enable.ps1 (for KubeMaster)
         # - k2s node add (automatically when NVIDIA GPU is detected on external Linux workers)
         "gpu": "true"
+      # This DaemonSet is specific to WSL2/GPU-PV (dxcore, /dev/dxg, /usr/lib/wsl/*). External Linux
+      # workers with a native NVIDIA driver are labeled gpu-platform=bare-metal by 'k2s node add' and
+      # are served by the nvidia-device-plugin-baremetal DaemonSet below. Nodes without the
+      # gpu-platform label (e.g. KubeMaster) keep matching this DaemonSet.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+            - matchExpressions:
+              - key: gpu-platform
+                operator: NotIn
+                values:
+                - bare-metal
+---
+# RuntimeClass of the NVIDIA container runtime. The bare-metal device plugin runs with it so that
+# libnvidia-ml (NVML) and nvidia-smi are injected into its container. The matching 'nvidia' runtime
+# handler is added to the CRI-O configuration of the node by 'k2s node add' (monitor_path included).
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: nvidia
+handler: nvidia
+---
+# Device plugin for nodes with a native NVIDIA driver (external Linux workers with discrete GPUs).
+# In contrast to the WSL2/GPU-PV DaemonSet above it is NVML based: no /usr/lib/wsl mounts, no
+# /dev/dxg patching of the CDI spec and no WSL specific probe. Every GPU of the node is advertised.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  labels:
+    k8s-app: nvidia-device-plugin-baremetal
+  name: nvidia-device-plugin-baremetal
+  namespace: gpu-node
+spec:
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      k8s-app: nvidia-device-plugin-baremetal
+  template:
+    metadata:
+      labels:
+        k8s-app: nvidia-device-plugin-baremetal
+    spec:
+      runtimeClassName: nvidia
+      tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+      priorityClassName: "system-node-critical"
+      containers:
+      - image: nvcr.io/nvidia/k8s-device-plugin:v0.20.2
+        imagePullPolicy: IfNotPresent
+        name: nvidia-device-plugin-ctr
+        args:
+          - --config-file=/etc/nvidia/config.yaml
+        env:
+          # Fail visibly when NVML cannot be loaded. With 'false' the plugin falls back to a non-NVML
+          # mode and then rejects the CDI strategy with a misleading flag validation error.
+          - name: FAIL_ON_INIT_ERROR
+            value: "true"
+          # Makes the NVIDIA container runtime inject the driver libraries (NVML) and nvidia-smi.
+          - name: NVIDIA_VISIBLE_DEVICES
+            value: "all"
+          - name: NVIDIA_DRIVER_CAPABILITIES
+            value: "utility"
+          # CDI: the device plugin annotates pods with CDI device IDs (CRI-O has enable_cdi = true).
+          - name: DEVICE_LIST_STRATEGY
+            value: "cdi-annotations"
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 128Mi
+        # Least privilege: the devices are injected by the NVIDIA runtime. If a driver/runtime
+        # combination requires direct device access, set 'privileged: true' here instead.
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: ["ALL"]
+        volumeMounts:
+        - name: device-plugin
+          mountPath: /var/lib/kubelet/device-plugins
+        - name: cdi-run
+          mountPath: /var/run/cdi
+        # The plugin writes its CDI spec by locating the driver libraries (libcuda, libnvidia-ml)
+        # below /driver-root (its default --container-driver-root).
+        - name: driver-root
+          mountPath: /driver-root
+          readOnly: true
+          mountPropagation: HostToContainer
+        - name: time-slicing-config
+          mountPath: /etc/nvidia/config.yaml
+          subPath: config.yaml
+      volumes:
+      - name: device-plugin
+        hostPath:
+          path: /var/lib/kubelet/device-plugins
+      - name: cdi-run
+        hostPath:
+          path: /var/run/cdi
+          type: DirectoryOrCreate
+      - name: driver-root
+        hostPath:
+          path: /
+      - name: time-slicing-config
+        configMap:
+          name: time-slicing-config
+      nodeSelector:
+        "kubernetes.io/os": linux
+        "gpu": "true"
+        # Applied by 'k2s node add' when the worker has a native NVIDIA driver (no /dev/dxg).
+        "gpu-platform": "bare-metal"

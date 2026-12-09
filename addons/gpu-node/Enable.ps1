@@ -147,6 +147,12 @@ if ($targetNodes.Count -gt 0) {
 
         $kubectlCmd = (Invoke-Kubectl -Params 'rollout', 'status', 'daemonset', 'nvidia-device-plugin', '-n', 'gpu-node', '--timeout', '180s')
         Write-Log $kubectlCmd.Output
+        if ($kubectlCmd.Success) {
+            # The second DaemonSet serves nodes labeled gpu-platform=bare-metal (native NVIDIA driver); it has no pods
+            # on a cluster without such nodes, which rolls out immediately.
+            $kubectlCmd = (Invoke-Kubectl -Params 'rollout', 'status', 'daemonset', 'nvidia-device-plugin-baremetal', '-n', 'gpu-node', '--timeout', '180s')
+            Write-Log $kubectlCmd.Output
+        }
         if (!$kubectlCmd.Success) {
             $errMsg = 'Nvidia device plugin could not be started!'
             if ($EncodeStructuredOutput -eq $true) {

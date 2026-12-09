@@ -8,13 +8,16 @@
 #   concurrency group keeps only one pending run, so parallel repetitions would be cancelled.
 # - A failed repetition does not stop the following ones (fail-fast: false).
 # - Core suite only (addon=none) on all variants.
+# - One more Windows run installs with containerd as the runtime of the Linux nodes ('Windows containerd
+#   (run 1)'). It starts after the Windows repetitions, because the Windows runs share one concurrency
+#   group that keeps only one pending run.
 # - A Linux runner without /dev/kvm fails the repetition (NO_KVM) instead of re-dispatching it; see the
 #   'nightly' input of the called workflows.
 #
 # The morning e-mail of the K2s CI (k2s-support, ci/email) reads this workflow's jobs through the GitHub API
 # and reports the results per workflow. It parses the job names 'Windows (run N) / ...', 'Linux (run N) / ...'
 # and 'Linux arm64 node (run N) / ...'. Keep these names in sync with ci/email/send-failed-workflow-email.ps1
-# in k2s-support.
+# in k2s-support. 'Windows containerd (run 1) / ...' has to be added there before the e-mail reports it.
 #
 # Scheduled workflows only run from the default branch. GitHub cron has no time zone: 22:00 UTC is
 # 23:00 CET in winter and 00:00 CEST in summer.
@@ -45,10 +48,11 @@ on:
         options:
           - all
           - windows
+          - windows-containerd
           - linux
           - arm64
       windows_timeout_minutes:
-        description: 'Timeout of one Windows repetition. Three sequential repetitions must fit between the start and the morning e-mail.'
+        description: 'Timeout of one Windows run. The repetitions and the containerd run are sequential and must fit between the start and the morning e-mail.'
         type: number
         required: true
         default: 180
@@ -75,6 +79,20 @@ jobs:
     with:
       addon: none
       run: ${{ matrix.run }}
+      timeout_minutes: ${{ inputs.windows_timeout_minutes || 180 }}
+
+  windows-containerd:
+    name: Windows containerd (run 1)
+    # After the Windows repetitions, also when one of them failed or when they were not selected.
+    needs: windows
+    if: ${{ !cancelled() && (inputs.workflows == '' || inputs.workflows == 'all' || inputs.workflows == 'windows-containerd') }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-e2e-windows-cluster.yml
+    with:
+      addon: none
+      linux_runtime: containerd
+      run: 1
       timeout_minutes: ${{ inputs.windows_timeout_minutes || 180 }}
 
   linux:

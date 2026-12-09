@@ -46,6 +46,15 @@ on:
           - storage/smb
           - viewer
           - windows-exporter
+      linux_runtime:
+        description: 'Container runtime of the host. "default" installs without --linux-runtime and tests the runtime that K2s selects by itself.'
+        type: choice
+        required: true
+        default: 'default'
+        options:
+          - default
+          - crio
+          - containerd
       kvm_attempt:
         description: 'Internal: attempt number when this run was re-dispatched to find a runner with KVM. Leave at 1.'
         type: number
@@ -59,6 +68,11 @@ on:
         type: string
         required: false
         default: 'none'
+      linux_runtime:
+        description: 'Container runtime of the host: default (no --linux-runtime), crio or containerd.'
+        type: string
+        required: false
+        default: 'default'
       kvm_attempt:
         description: 'Internal: attempt number. Leave at 1.'
         type: number
@@ -97,6 +111,10 @@ jobs:
       K2S_CONFIG_HTTP_PROXY: ${{ vars.K2S_HTTP_PROXY }}
       K2S_CONFIG_NO_PROXY: ${{ vars.K2S_NO_PROXY }}
       K2S_ADDON_SELECTION: ${{ inputs.addon }}
+      # 'default' installs without --linux-runtime
+      K2S_LINUX_RUNTIME: ${{ inputs.linux_runtime || 'default' }}
+      # keeps the artifacts of two runtimes apart when one nightly run tests both
+      K2S_ARTIFACT_SUFFIX: ${{ inputs.linux_runtime && inputs.linux_runtime != 'default' && format('-{0}', inputs.linux_runtime) || '' }}
       KVM_MAX_ATTEMPTS: 5
       # Invoked through bash: the script is committed without the executable bit.
       VM: bash .github/scripts/linux-cluster-vm.sh
@@ -149,7 +167,7 @@ jobs:
           next=$((KVM_ATTEMPT + 1))
           echo "::notice::No usable /dev/kvm on this runner. Re-dispatching attempt ${next} of ${KVM_MAX_ATTEMPTS} on a new runner."
           gh workflow run ci-e2e-linux-cluster.yml --ref "$GITHUB_REF_NAME" \
-            -f addon="$K2S_ADDON_SELECTION" -f kvm_attempt="$next"
+            -f addon="$K2S_ADDON_SELECTION" -f linux_runtime="$K2S_LINUX_RUNTIME" -f kvm_attempt="$next"
           echo "Re-dispatched attempt ${next}. This run ends without installing K2s; see the new run." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Checkout
@@ -235,6 +253,7 @@ jobs:
           {
             printf 'cd ~/k2s\n'
             printf 'sudo ./k2s install --linux-only --output'
+            if [ "$K2S_LINUX_RUNTIME" != default ]; then printf ' --linux-runtime %q' "$K2S_LINUX_RUNTIME"; fi
             if [ -n "${K2S_CONFIG_HTTP_PROXY:-}" ]; then printf ' --proxy %q' "$K2S_CONFIG_HTTP_PROXY"; fi
             if [ -n "${K2S_CONFIG_NO_PROXY:-}" ]; then printf ' --no-proxy %q' "$K2S_CONFIG_NO_PROXY"; fi
             printf '\n'
@@ -245,7 +264,9 @@ jobs:
         timeout-minutes: 25
         run: |
           set -euo pipefail
-          $VM exec <<'EOF'
+          {
+            printf 'K2S_LINUX_RUNTIME=%q\n' "$K2S_LINUX_RUNTIME"
+            cat <<'EOF'
           set -euo pipefail
           cd ~/k2s
           sudo ./k2s status --output wide
@@ -257,8 +278,22 @@ jobs:
             echo "Expected exactly one Linux node (linux-only install), got $node_count nodes, $linux_count linux."
             exit 1
           fi
+          # The run must test the runtime it was asked for, not another one by accident.
+          if [ "$K2S_LINUX_RUNTIME" != default ]; then
+            case "$K2S_LINUX_RUNTIME" in
+              crio) expected_prefix='cri-o://' ;;
+              containerd) expected_prefix='containerd://' ;;
+              *) echo "Unknown Linux container runtime '$K2S_LINUX_RUNTIME'."; exit 1 ;;
+            esac
+            node_runtime=$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.containerRuntimeVersion}')
+            case "$node_runtime" in
+              "$expected_prefix"*) ;;
+              *) echo "Expected the node to run '$K2S_LINUX_RUNTIME', but it reports '$node_runtime'."; exit 1 ;;
+            esac
+          fi
           kubectl wait --for=condition=Ready pods --all -n kube-system --timeout=300s
           EOF
+          } | $VM exec
 
       - name: Run sanity acceptance tests (CI service parity)
         id: tests
@@ -318,7 +353,7 @@ jobs:
         uses: actions/upload-artifact@v4
         timeout-minutes: 5
         with:
-          name: linux-cluster-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.run || 1 }}-test-results
+          name: linux-cluster-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.run || 1 }}${{ env.K2S_ARTIFACT_SUFFIX }}-test-results
           path: ${{ runner.temp }}/k2s-results-export/
           if-no-files-found: warn
           retention-days: 7

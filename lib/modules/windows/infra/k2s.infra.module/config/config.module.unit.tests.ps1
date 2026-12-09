@@ -1,8 +1,11 @@
 # SPDX-FileCopyrightText: © 2026 The K2s Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Load the module to be tested
-Import-Module "$PSScriptRoot\config.module.psm1"
+# Load the module to be tested. Imported in BeforeAll, since a module imported during discovery can be
+# unloaded by other test files before these tests run.
+BeforeAll {
+    Import-Module "$PSScriptRoot\config.module.psm1" -Force
+}
 
 Describe 'Get-ConfigLinuxContainerRuntime' -Tag 'unit', 'ci' {
     It 'returns crio for a setup that predates the runtime selection' {

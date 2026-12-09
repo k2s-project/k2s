@@ -1,0 +1,3517 @@
+<!--
+SPDX-FileCopyrightText: © 2026 The K2s Authors
+SPDX-License-Identifier: Apache-2.0
+-->
+
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://k2s-project.github.io/k2s/v2.1.x/dev-guide/contributing/automated-testing/">
+      
+      
+        <link rel="prev" href="../building-locally/">
+      
+      
+        <link rel="next" href="../tags-labels/">
+      
+      
+      <link rel="icon" href="../../../assets/logo.png">
+      <meta name="generator" content="mkdocs-1.6.0, mkdocs-material-9.5.31">
+    
+    
+      
+        <title>Automated Testing - K2s - Kubernetes distribution for Windows & Linux workloads</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../../assets/stylesheets/main.3cba04c6.min.css">
+      
+        
+        <link rel="stylesheet" href="../../../assets/stylesheets/palette.06af60db.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        
+        <link rel="stylesheet" href="../../../assets/external/fonts.googleapis.com/css.49ea35f2.css">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#automated-testing" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+          <aside class="md-banner md-banner--warning">
+            <div class="md-banner__inner md-grid md-typeset">
+              
+You're not viewing the latest release version.
+<a href="../../../..">
+    <strong>Click here to go to latest release.</strong>
+</a>
+
+            </div>
+            <script>var el=document.querySelector("[data-md-component=outdated]"),outdated=__md_get("__outdated",sessionStorage);!0===outdated&&el&&(el.hidden=!1)</script>
+          </aside>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../../.." title="K2s - Kubernetes distribution for Windows &amp; Linux workloads" class="md-header__button md-logo" aria-label="K2s - Kubernetes distribution for Windows & Linux workloads" data-md-component="logo">
+      
+  <img src="../../../assets/logo.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3V6m0 5h18v2H3v-2m0 5h18v2H3v-2Z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            K2s - Kubernetes distribution for Windows & Linux workloads
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Automated Testing
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3 3.19.09m3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95 2.06.05m-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31Z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="custom" data-md-color-accent="custom"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5c-.84 0-1.65.15-2.39.42L12 2M3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29L3.34 7m.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14L3.36 17M20.65 7l-1.77 3.79a7.023 7.023 0 0 0-2.38-4.15l4.15.36m-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29L20.64 17M12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44L12 22Z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var media,input,key,value,palette=__md_get("__palette");if(palette&&palette.color){"(prefers-color-scheme)"===palette.color.media&&(media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']"),palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent"));for([key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      <label class="md-header__button md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.516 6.516 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5Z"/></svg>
+      </label>
+      <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.516 6.516 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5Z"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11h12Z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+          <a href="javascript:void(0)" class="md-search__icon md-icon" title="Share" aria-label="Share" data-clipboard data-clipboard-text="" data-md-component="search-share" tabindex="-1">
+            
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7 0-.24-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81a3 3 0 0 0 3-3 3 3 0 0 0-3-3 3 3 0 0 0-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9a3 3 0 0 0-3 3 3 3 0 0 0 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.15c-.05.21-.08.43-.08.66 0 1.61 1.31 2.91 2.92 2.91 1.61 0 2.92-1.3 2.92-2.91A2.92 2.92 0 0 0 18 16.08Z"/></svg>
+          </a>
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12 19 6.41Z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/k2s-project/k2s/" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.6.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2024 Fonticons, Inc.--><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+    
+      
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="../../.." class="md-tabs__link">
+        
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../quickstart/" class="md-tabs__link">
+          
+  
+    
+  
+  Getting Started
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../user-guide/hosting-variants/" class="md-tabs__link">
+          
+  
+    
+  
+  User Guide
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../op-manual/os-support/" class="md-tabs__link">
+          
+  
+    
+  
+  Operator Manual
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+    
+  
+  
+    
+    
+      
+  
+  
+    
+  
+  
+    
+    
+      <li class="md-tabs__item md-tabs__item--active">
+        <a href="../" class="md-tabs__link">
+          
+  
+    
+  
+  Developer Guide
+
+        </a>
+      </li>
+    
+  
+
+    
+  
+
+      
+        
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../security/security-features/" class="md-tabs__link">
+          
+  
+    
+  
+  Security
+
+        </a>
+      </li>
+    
+  
+
+      
+        
+  
+  
+  
+    
+    
+      <li class="md-tabs__item">
+        <a href="../../../troubleshooting/diagnostics/" class="md-tabs__link">
+          
+  
+    
+  
+  Troubleshooting
+
+        </a>
+      </li>
+    
+  
+
+      
+    </ul>
+  </div>
+</nav>
+    
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+<nav class="md-nav md-nav--primary md-nav--lifted" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../../.." title="K2s - Kubernetes distribution for Windows &amp; Linux workloads" class="md-nav__button md-logo" aria-label="K2s - Kubernetes distribution for Windows & Linux workloads" data-md-component="logo">
+      
+  <img src="../../../assets/logo.png" alt="logo">
+
+    </a>
+    K2s - Kubernetes distribution for Windows & Linux workloads
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/k2s-project/k2s/" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 496 512"><!--! Font Awesome Free 6.6.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2024 Fonticons, Inc.--><path d="M165.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6zm-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3zm44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9zM244.8 8C106.1 8 0 113.3 0 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C428.2 457.8 496 362.9 496 252 496 113.3 383.5 8 244.8 8zM97.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1zm-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7zm32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1zm-11.4-14.7c-1.6 1-1.6 3.6 0 5.9 1.6 2.3 4.3 3.3 5.6 2.3 1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2z"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../.." class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Home
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../../../quickstart/" class="md-nav__link ">
+              
+  
+  <span class="md-ellipsis">
+    Getting Started
+  </span>
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_2" id="__nav_2_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            Getting Started
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../quickstart/linux-host/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Quick Start (Linux Host)
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="0">
+            
+  
+  <span class="md-ellipsis">
+    User Guide
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            User Guide
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../user-guide/hosting-variants/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Hosting Variants
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../user-guide/k2s-cli/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    k2s CLI
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../user-guide/cli-shortcuts/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    CLI Shortcuts
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../user-guide/addons/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Addons
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../user-guide/gpu-node/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    GPU Node
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../user-guide/cluster-ip-addresses/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Assignment of Cluster IP Addresses for Services
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../user-guide/certificate-management/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Certificate Management
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../user-guide/proxy-configuration/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Proxy Configuration
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../user-guide/adding-container-registry/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Adding a Container Registry
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../user-guide/building-container-image/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Building a Container Image
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  <span class="md-ellipsis">
+    Operator Manual
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            Operator Manual
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/os-support/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Supported OS Versions
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/getting-k2s/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Getting K2s
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/creating-offline-package/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Creating Offline Package
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/delta-packages/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Delta Packages
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/installing-k2s/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Installing K2s
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/configuration-reference/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Configuration Reference
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/customizing-kubelet/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Customizing Kubelet Configuration
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/starting-k2s/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Starting K2s
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/checking-k2s-status/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Checking K2s Status
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/adding-k2s-users/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Adding K2s Users
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/stopping-k2s/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Stopping K2s
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/upgrading-k2s/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Upgrading K2s
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/compacting-vhdx-storage/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Compacting VHDX Storage
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/hook-system/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Hook System
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/backing-up-restoring-system/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Backing Up and Restoring the System
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/backing-up-restoring-addons/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Backing Up and Restoring Addons
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4_17" >
+        
+          
+          <label class="md-nav__link" for="__nav_4_17" id="__nav_4_17_label" tabindex="0">
+            
+  
+  <span class="md-ellipsis">
+    Ceph Storage
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_4_17_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4_17">
+            <span class="md-nav__icon md-icon"></span>
+            Ceph Storage
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/ceph-storage/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Overview
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/ceph-storage-linux/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Linux Workloads
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/ceph-storage-cross-os/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Cross-OS Shared Workloads
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/gitops-addon-delivery/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    GitOps Addon Delivery
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/external-dns/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    External DNS
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/native-linux-host-dns/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Native Linux Host DNS
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/extending-k2s-cluster/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Extending K2s cluster
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/secure-host-access/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Secure Host Access
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/networking-architecture/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Networking Architecture
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/running-apps-as-hostprocess/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Running Native Windows Apps (HostProcess & Compartments)
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/integrating-native-processes/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Integrating Native Host Processes
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/uninstalling-k2s/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Uninstalling K2s
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/log-folder/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Configuring the Log Folder
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/signcatalog-k2s/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Sign K2s package
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../op-manual/code-signing/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Code Signing
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+      
+        
+        
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="">
+            
+  
+  <span class="md-ellipsis">
+    Developer Guide
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            Developer Guide
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    
+    
+      
+        
+          
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+        
+      
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5_1" checked>
+        
+          
+          
+          <div class="md-nav__link md-nav__container">
+            <a href="../" class="md-nav__link ">
+              
+  
+  <span class="md-ellipsis">
+    Contributing
+  </span>
+  
+
+            </a>
+            
+              
+              <label class="md-nav__link " for="__nav_5_1" id="__nav_5_1_label" tabindex="0">
+                <span class="md-nav__icon md-icon"></span>
+              </label>
+            
+          </div>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_5_1_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5_1">
+            <span class="md-nav__icon md-icon"></span>
+            Contributing
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../licensing/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Licensing
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../powershell-dev/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    PowerShell Development
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../building-locally/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Building Locally
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  <span class="md-ellipsis">
+    Automated Testing
+  </span>
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  <span class="md-ellipsis">
+    Automated Testing
+  </span>
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#automate-everything" class="md-nav__link">
+    <span class="md-ellipsis">
+      Automate Everything
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Automate Everything">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#provisioning-hostname-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      Provisioning Hostname Checks
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#linux-worker-rename-acceptance-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      Linux Worker Rename Acceptance Tests
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#windows-workload-readiness-diagnostics" class="md-nav__link">
+    <span class="md-ellipsis">
+      Windows Workload Readiness Diagnostics
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#cross-node-communication-diagnostics" class="md-nav__link">
+    <span class="md-ellipsis">
+      Cross-Node Communication Diagnostics
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prerequisites" class="md-nav__link">
+    <span class="md-ellipsis">
+      Prerequisites
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#windows-cluster-github-actions-workflow" class="md-nav__link">
+    <span class="md-ellipsis">
+      Windows Cluster GitHub Actions Workflow
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Windows Cluster GitHub Actions Workflow">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#runner-contract-with-the-kubevirt-dispatcher" class="md-nav__link">
+    <span class="md-ellipsis">
+      Runner Contract with the KubeVirt Dispatcher
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#corporate-proxy-configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      Corporate Proxy Configuration
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dispatch-results-and-runner-disposal" class="md-nav__link">
+    <span class="md-ellipsis">
+      Dispatch, Results and Runner Disposal
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#nightly-runs-of-the-e2e-workflows" class="md-nav__link">
+    <span class="md-ellipsis">
+      Nightly Runs of the E2E Workflows
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#main-script-execute_all_testsps1" class="md-nav__link">
+    <span class="md-ellipsis">
+      Main Script: execute_all_tests.ps1
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#automated-testing-with-pester" class="md-nav__link">
+    <span class="md-ellipsis">
+      Automated Testing with Pester
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Automated Testing with Pester">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#install-pester" class="md-nav__link">
+    <span class="md-ellipsis">
+      Install Pester
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#update-pester" class="md-nav__link">
+    <span class="md-ellipsis">
+      Update Pester
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#run-pester" class="md-nav__link">
+    <span class="md-ellipsis">
+      Run Pester
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Run Pester">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#code-coverage" class="md-nav__link">
+    <span class="md-ellipsis">
+      Code Coverage
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#log-output-redirection" class="md-nav__link">
+    <span class="md-ellipsis">
+      Log Output Redirection
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Log Output Redirection">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#dont" class="md-nav__link">
+    <span class="md-ellipsis">
+      Don't
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#do" class="md-nav__link">
+    <span class="md-ellipsis">
+      Do
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#suppress-code-analysis" class="md-nav__link">
+    <span class="md-ellipsis">
+      Suppress Code Analysis
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#automated-testing-with-ginkgogomega" class="md-nav__link">
+    <span class="md-ellipsis">
+      Automated Testing with Ginkgo/Gomega
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Automated Testing with Ginkgo/Gomega">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#log-output-redirection_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      Log Output Redirection
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#k2s-acceptance-testing" class="md-nav__link">
+    <span class="md-ellipsis">
+      K2s Acceptance Testing
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="K2s Acceptance Testing">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#tech-stack" class="md-nav__link">
+    <span class="md-ellipsis">
+      Tech Stack
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#implementing-testsspecs" class="md-nav__link">
+    <span class="md-ellipsis">
+      Implementing Tests/Specs
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#executing-testsspecs" class="md-nav__link">
+    <span class="md-ellipsis">
+      Executing Tests/Specs
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../tags-labels/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Tags/Labels
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../updating-documentation/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Updating Documentation
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../submitting-changes/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Submitting Changes
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../hosting-variants-features-matrix/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Hosting Variants Features Matrix
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../dns-host-topologies/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    DNS Host Topologies
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../architecture/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Architecture & Tools
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../linux-development/linux-development/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Linux Development
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../training/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Training
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  <span class="md-ellipsis">
+    Security
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            Security
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../security/security-features/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Security Features
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../security/policy-enforcement/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Policy Enforcement
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+      
+        
+      
+        
+      
+        
+      
+    
+    
+      
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  <span class="md-ellipsis">
+    Troubleshooting
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            Troubleshooting
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../troubleshooting/diagnostics/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Diagnostics
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../troubleshooting/known-issues/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    Known Issues
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../../troubleshooting/hsts-certificate-issues/" class="md-nav__link">
+        
+  
+  <span class="md-ellipsis">
+    HSTS & Certificate Issues
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#automate-everything" class="md-nav__link">
+    <span class="md-ellipsis">
+      Automate Everything
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Automate Everything">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#provisioning-hostname-checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      Provisioning Hostname Checks
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#linux-worker-rename-acceptance-tests" class="md-nav__link">
+    <span class="md-ellipsis">
+      Linux Worker Rename Acceptance Tests
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#windows-workload-readiness-diagnostics" class="md-nav__link">
+    <span class="md-ellipsis">
+      Windows Workload Readiness Diagnostics
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#cross-node-communication-diagnostics" class="md-nav__link">
+    <span class="md-ellipsis">
+      Cross-Node Communication Diagnostics
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#prerequisites" class="md-nav__link">
+    <span class="md-ellipsis">
+      Prerequisites
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#windows-cluster-github-actions-workflow" class="md-nav__link">
+    <span class="md-ellipsis">
+      Windows Cluster GitHub Actions Workflow
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Windows Cluster GitHub Actions Workflow">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#runner-contract-with-the-kubevirt-dispatcher" class="md-nav__link">
+    <span class="md-ellipsis">
+      Runner Contract with the KubeVirt Dispatcher
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#corporate-proxy-configuration" class="md-nav__link">
+    <span class="md-ellipsis">
+      Corporate Proxy Configuration
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#dispatch-results-and-runner-disposal" class="md-nav__link">
+    <span class="md-ellipsis">
+      Dispatch, Results and Runner Disposal
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#nightly-runs-of-the-e2e-workflows" class="md-nav__link">
+    <span class="md-ellipsis">
+      Nightly Runs of the E2E Workflows
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#main-script-execute_all_testsps1" class="md-nav__link">
+    <span class="md-ellipsis">
+      Main Script: execute_all_tests.ps1
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#automated-testing-with-pester" class="md-nav__link">
+    <span class="md-ellipsis">
+      Automated Testing with Pester
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Automated Testing with Pester">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#install-pester" class="md-nav__link">
+    <span class="md-ellipsis">
+      Install Pester
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#update-pester" class="md-nav__link">
+    <span class="md-ellipsis">
+      Update Pester
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#run-pester" class="md-nav__link">
+    <span class="md-ellipsis">
+      Run Pester
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Run Pester">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#code-coverage" class="md-nav__link">
+    <span class="md-ellipsis">
+      Code Coverage
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#log-output-redirection" class="md-nav__link">
+    <span class="md-ellipsis">
+      Log Output Redirection
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Log Output Redirection">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#dont" class="md-nav__link">
+    <span class="md-ellipsis">
+      Don't
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#do" class="md-nav__link">
+    <span class="md-ellipsis">
+      Do
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#suppress-code-analysis" class="md-nav__link">
+    <span class="md-ellipsis">
+      Suppress Code Analysis
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#automated-testing-with-ginkgogomega" class="md-nav__link">
+    <span class="md-ellipsis">
+      Automated Testing with Ginkgo/Gomega
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Automated Testing with Ginkgo/Gomega">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#log-output-redirection_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      Log Output Redirection
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#k2s-acceptance-testing" class="md-nav__link">
+    <span class="md-ellipsis">
+      K2s Acceptance Testing
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="K2s Acceptance Testing">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#tech-stack" class="md-nav__link">
+    <span class="md-ellipsis">
+      Tech Stack
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#implementing-testsspecs" class="md-nav__link">
+    <span class="md-ellipsis">
+      Implementing Tests/Specs
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#executing-testsspecs" class="md-nav__link">
+    <span class="md-ellipsis">
+      Executing Tests/Specs
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+  
+    <a href="https://github.com/k2s-project/k2s/edit/main/docs/dev-guide/contributing/automated-testing.md" title="Edit this page" class="md-content__button md-icon">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4v-2m10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1 2.1 2.1Z"/></svg>
+    </a>
+  
+  
+
+
+<!--
+SPDX-FileCopyrightText: © 2026 The K2s Authors
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<h1 id="automated-testing">Automated Testing</h1>
+<h2 id="automate-everything">Automate Everything</h2>
+<p>The ultimate goal is to automate every test case and type, i.e.:</p>
+<ul>
+<li>Unit tests</li>
+<li>Integration Tests</li>
+<li><abbr title="End-To-End">e2e</abbr> tests / system tests / acceptance tests / executable specifications (<abbr title="Behavior-Driven Development">BDD</abbr>-style, see also <a href="#k2s-acceptance-testing"><em>K2s</em> Acceptance Testing</a>)</li>
+</ul>
+<div class="admonition info">
+<p class="admonition-title">Info</p>
+<p>Acceptance tests might require a running <em>K2s</em> cluster.</p>
+</div>
+<h3 id="provisioning-hostname-checks">Provisioning Hostname Checks</h3>
+<p>The provisioning hostname query allows up to four <abbr title="Secure Shell">SSH</abbr> attempts, with a
+three-second delay between failed attempts. This retries only the read-only
+<code>hostname</code> command, not installation or role-assignment operations. A failed
+query is reported as an <abbr title="Secure Shell">SSH</abbr> failure; hostname validation runs only after a
+successful query. The regression cases are in
+<code>common-setup.module.unit.tests.ps1</code> under the Windows Linux-node distro module.</p>
+<h3 id="linux-worker-rename-acceptance-tests">Linux Worker Rename Acceptance Tests</h3>
+<p>The shared <a href="https://github.com/k2s-project/k2s/blob/main/test/e2e/cluster/noderename/node_rename_test.go" target="_blank">node-rename suite</a>
+selects the Linux worker named <code>node-deb13</code> or <code>k2s-nodepkg-debian13</code> from <code>cluster.json</code>
+(the first of the two that is present), using the same
+cluster configuration reader as the other node suites. Argo or another fixture
+provisioner must add this worker with <code>k2s node add</code> before the suite runs.
+It can be either a bare-metal (<code>HOST</code>) or existing Hyper-V <abbr title="Virtual Machine">VM</abbr> (<code>VM-EXISTING</code>)
+worker; other workers are not renamed.
+The first migration renames that worker to the fixed name <code>node-db13-renamed</code>,
+without an <abbr title="Internet Protocol">IP</abbr> suffix, hostname argument or environment-variable opt-in.
+It combines metadata, reboot, workload, <abbr title="Server Message Block">SMB</abbr> persistence and partial-registration
+recovery checks rather than resetting the hostname between separate migrations.
+A second spec then renames the worker back to its original name without <code>--force</code>.
+This covers the plain rename and restores the fixture, so a repeat run needs no
+new worker. It runs only if the first migration passed.
+The suite is skipped when <code>cluster.json</code> is missing or lists no worker. Otherwise,
+missing, duplicate or unsupported fixture entries fail the test before <abbr title="Server Message Block">SMB</abbr>
+setup, as does an existing <code>node-db13-renamed</code> Kubernetes Node. If either rename
+fails, the worker is left as it is and the fixture provisioner must supply the
+fixture worker again.
+Windows-host rename E2E is deliberately excluded: changing that hostname requires
+a reboot of the machine running the suite.</p>
+<p>Run from an elevated PowerShell on a <strong>disposable Windows K2s installation</strong> with
+a freshly built <abbr title="Command-Line Interface">CLI</abbr> and Ready Linux workers. The stored <abbr title="Secure Shell">SSH</abbr> users must support
+noninteractive <code>sudo</code>, <code>hostnamectl</code>, <code>systemd-run</code>, <code>systemctl</code>, and the tools
+required by <code>k2s node rename</code>. Both the worker and control-plane Node must be Ready
+and schedulable. An initially cordoned worker fails the precondition before <abbr title="Server Message Block">SMB</abbr>
+setup: reads only from kubemaster do not establish storage access from the renamed
+worker. Each of the two migrations changes the remote <abbr title="Operating System">OS</abbr> hostname, <strong>reboots the
+Linux worker once</strong>, then drains it.
+After the first rename and initial storage checks, the suite also runs <strong><code>k2s stop</code>
+and <code>k2s start</code> for the whole cluster</strong>, not just the renamed worker.
+Reboot verification requires a changed kernel boot <abbr title="Identifier">ID</abbr>, recovered <abbr title="Secure Shell">SSH</abbr> and the
+expected hostname; an <abbr title="Secure Shell">SSH</abbr> disconnect alone is not considered proof of reboot.
+Draining can delete pod-local <code>emptyDir</code> data. Do not run against production workloads.</p>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="n">go</span> <span class="n">run</span> <span class="n">github</span><span class="p">.</span><span class="n">com</span><span class="p">/</span><span class="n">onsi</span><span class="p">/</span><span class="n">ginkgo</span><span class="p">/</span><span class="n">v2</span><span class="p">/</span><span class="n">ginkgo</span> <span class="p">-</span><span class="n">-label-filter</span><span class="p">=</span><span class="n">node-rename</span> <span class="p">-</span><span class="n">-timeout</span><span class="p">=</span><span class="n">180m</span> <span class="n">-v</span> <span class="p">.\</span><span class="n">test</span><span class="p">\</span><span class="n">e2e</span><span class="p">\</span><span class="n">cluster</span><span class="p">\</span><span class="n">noderename</span>
+</code></pre></div>
+<p>Argo can select the suite using the existing <code>node-rename</code> label. The suite is
+also labeled <code>disruptive</code>: selecting it performs real hostname changes and reboots, including
+when run without a label filter. Do not run it concurrently with other lifecycle
+suites or processes modifying <code>cluster.json</code>.
+The suite enables <code>k2s addons enable storage smb -t linux</code> when <abbr title="Server Message Block">SMB</abbr> is disabled.
+<abbr title="Server Message Block">SMB</abbr> status is retried for up to two minutes while CSI readiness stabilizes; a
+persistent failure still fails the test and requires inspecting Pod events.
+An existing Linux-hosted <abbr title="Server Message Block">SMB</abbr> addon is reused; an existing Windows-hosted addon or
+conflicting storage implementation is not silently replaced. The suite needs an
+<abbr title="Server Message Block">SMB</abbr> StorageClass that dynamically provisions separate PV subdirectories.
+The reader/writer image is <code>docker.io/curlimages/curl:8.5.0</code> with <code>IfNotPresent</code>;
+pre-cache this image and addon assets for offline execution. The suite is labeled
+<code>internet-required</code> because uncached images/addon assets may require downloads.
+Only the separate synthetic partial-registration Pod uses <code>imagePullPolicy: Never</code>.</p>
+<p>Coverage includes original PodCIDR/PodCIDRs, custom labels,
+annotations and taints, preservation of the initially schedulable state,
+lowercase normalization, a valid
+new kubelet certificate, and retained identities of unrelated Nodes. Partial
+registration checks reject a bound user Pod without mutation, then verify
+explicit <code>--force</code> recovery and recreation with a different Node UID. The rename
+back covers a normal migration without <code>--force</code>: it checks the original PodCIDRs,
+scheduling state, custom labels and taints, the kubelet certificate, the hostname,
+the original <code>cluster.json</code> content and the identities of unrelated Nodes.
+It does not repeat the <abbr title="Server Message Block">SMB</abbr> or stop/start checks.
+Negative cases cover missing
+flags, equal names, hostname mismatch, missing old Node, control-plane Node,
+unmanaged Node and unsupported managed Node type. The unsupported-type case
+temporarily appends a synthetic descriptor entry and restores the original file;
+it never changes a real worker's type.
+Deleting that synthetic Node also waits for its targeted DaemonSet Pods to
+disappear, explicitly deleting only DaemonSet-owned Pods bound or exclusively
+affined to that fixture name. This prevents a pending CSI Pod for a nonexistent
+Node from breaking the next migration's <abbr title="Server Message Block">SMB</abbr> status check. Existing orphaned Pods
+from older runs are not deleted automatically.</p>
+<p>Before the reboot, a writer on the old worker creates a unique marker on an
+isolated RWX <abbr title="Server Message Block">SMB</abbr> PVC. A three-replica Deployment mounts it read-only and verifies
+the marker through readiness probes, initially spreading across the worker and
+control plane. After migration, the suite requires replacement Pod UIDs, three
+Running/Ready replicas on the renamed Node/control plane, and exact reads of the
+original marker from every reader. PVC/PV UIDs, the PV name and CSI volume handle
+must remain unchanged. At least one newly created reader must run on the renamed
+worker and successfully read the original file from inside its container.
+The test cannot pass with all readers on kubemaster.</p>
+<p>Logs display writer and reader Pod names, UIDs, Node names and phases before and
+after migration, together with PVC/PV names and UIDs. For each post-rename
+<code>kubectl exec ... cat</code> read, the test verifies the exact Pod UID, Node placement
+and original PVC reference, then prints <code>READ OK</code> with the Node, Pod, PVC, file
+and actual content. A final <code>VERIFIED</code> message counts successful reads from newly
+created Pods on the renamed Node and confirms unchanged PVC/PV identities.</p>
+<p>Before cleanup, the stop/start check verifies that K2s actually stops and returns
+to a running state. It then waits for all Nodes to be Ready with their existing
+UIDs, PodCIDRs, scheduling states and custom metadata intact. The old Node must
+not reappear, and <code>cluster.json</code> must still contain the renamed identity.
+The existing three-reader workload and original PVC are kept through this cycle;
+the suite repeats its in-container <abbr title="Server Message Block">SMB</abbr> reads, including a reader on the renamed
+worker, without rewriting the marker. If stop/start fails while K2s is down, a
+deferred cleanup attempts to start it before <abbr title="Application Programming Interface">API</abbr>-dependent resource cleanup;
+recovery failures remain test failures.</p>
+<p>The suite watches actual Node <abbr title="Application Programming Interface">API</abbr> events for cordoning, the completed-drain
+marker, replacement readiness and old-Node deletion, in that order. It also checks
+the command's cordon/drain log ordering. Reboot-created partial registrations are
+reused as fixtures when present; otherwise the recovery check creates one.</p>
+<p>Cleanup deletes test workloads, PVCs, their dynamically provisioned PVs and
+test-only StorageClasses, and removes test labels, annotations and taints.
+If the suite enabled <abbr title="Server Message Block">SMB</abbr>, it disables the addon with <code>-k</code> to retain pre-existing
+share-folder data; an already-enabled Linux <abbr title="Server Message Block">SMB</abbr> addon is left enabled.
+After the first migration it restores the scheduling state from before the
+test. The rename back then <strong>reverts the <abbr title="Operating System">OS</abbr> hostname, Kubernetes Node name and
+<code>cluster.json</code> entry</strong>, so after a fully successful run the worker has its
+original name again. On migration failure, cleanup leaves rename recovery
+markers and cordoning state intact for inspection
+and does not automatically retry the rename. Cleanup failures fail the test and
+require inspecting the reported Node/service state; they are not hidden.
+The framework's keep-resources option does not disable test-resource cleanup.
+The per-worker test steps report the actual Node type and name exercised.
+Passing on one worker type does not establish integration coverage for the other.</p>
+<p>The fixture helpers can be tested without a cluster or hostname changes:</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="go">go test ./test/e2e/cluster/noderename -run &#39;TestWorkerDiscovery|TestReplacementName|TestDescriptorFixtures|TestManagedMetadataKeys|TestRebootBootID|TestSMBWorkloadDefinition|TestSMBReaderPlacement|TestSyntheticNodeDaemonPod|TestRestartedNodes|TestRenameObserverLifecycle&#39;</span>
+</code></pre></div>
+<h3 id="windows-workload-readiness-diagnostics">Windows Workload Readiness Diagnostics</h3>
+<p>If the core acceptance suite exhausts its Windows <abbr title="Hypertext Transfer Protocol">HTTP</abbr> readiness retries, it
+collects evidence without changing the readiness criteria. The suite probes
+Service <abbr title="Domain Name System">DNS</abbr>, Service ClusterIPs, and EndpointSlice Pod IPs from both the host
+and the Linux curl pod. It also captures Kubernetes resources, forwarding
+logs, and Windows adapter, route, and HNS state. These observations help
+distinguish <abbr title="Domain Name System">DNS</abbr>, Service forwarding, and direct endpoint failures; they do
+not identify the failing component on their own.</p>
+<p>Diagnostic commands have a ten-second timeout and share a four-minute
+collection budget. Query and probe failures are recorded without replacing
+the original readiness failure or preventing independent probes.</p>
+<h3 id="cross-node-communication-diagnostics">Cross-Node Communication Diagnostics</h3>
+<p>The node acceptance suite preserves curl error output (<code>-sS</code>) for pod
+communication checks. On failure, it probes the same destination's Service <abbr title="Internet Protocol">IP</abbr>
+and direct Pod <abbr title="Internet Protocol">IP</abbr> from the failing source container, without <abbr title="Domain Name System">DNS</abbr> or proxy use.
+The generated node workloads use port 80 for both paths.</p>
+<p>Failure-only collection also records the Service, EndpointSlices, pods, nodes,
+Flannel/kube-proxy logs, and Windows routes/HNS state. For participating Linux
+nodes with known <abbr title="Secure Shell">SSH</abbr> configuration, it collects host routes, route lookups,
+and iptables counters using the existing key and strict host-key checking.
+Missing tools, <abbr title="Secure Shell">SSH</abbr> access, and diagnostic failures are reported without
+replacing the original assertion failure. Collection has a two-minute overall
+budget and a ten-second limit per command; it does not retry the test or
+change network state. Evidence appears under <code>NODE-NET DIAG</code> in test output.</p>
+<h2 id="prerequisites">Prerequisites</h2>
+<p><a href="#install-pester">Install <em>Pester</em></a> and <a href="https://onsi.github.io/ginkgo/#installing-ginkgo" target="_blank">Install <em>Ginkgo</em></a>.</p>
+<div class="admonition tip">
+<p class="admonition-title">Tip</p>
+<p>When running the <a href="#main-script-execute_all_testsps1">Main Script: execute_all_tests.ps1</a> for the first time, those prerequisites are installed automatically in the correct version.</p>
+</div>
+<h2 id="windows-cluster-github-actions-workflow">Windows Cluster GitHub Actions Workflow</h2>
+<p>The <strong><abbr title="Continuous Integration">CI</abbr> - E2E Windows Cluster</strong> workflow (<code>.github/workflows/ci-e2e-windows-cluster.yml</code>)
+builds all ten Windows executables, runs <code>k2s install</code>, verifies that both the
+Linux control plane and Windows worker are Ready, and runs the existing
+<code>test/e2e/cluster/core</code> acceptance suite. The suite deploys Linux and Windows
+workloads and checks <abbr title="Domain Name System">DNS</abbr>, Service forwarding, cross-node connectivity and
+internet access. This is a core cluster test, not the complete addon or
+lifecycle test matrix.</p>
+<h3 id="runner-contract-with-the-kubevirt-dispatcher">Runner Contract with the KubeVirt Dispatcher</h3>
+<p>The default target is the <strong>disposable x64 Windows 11 <code>cibox-win11</code> <abbr title="Virtual Machine">VM</abbr></strong>
+provisioned by the <code>k2s-support</code> dispatcher. The job requests exactly
+<code>runs-on: [self-hosted, k2s-win11-runner]</code>; the dispatcher must include both
+labels in its JIT registration. Windows 11 editions with Hyper-V support
+(including appropriately licensed Enterprise/IoT Enterprise), and Windows
+Server 2022/2025 are accepted by the preflight checks. Do not assume that
+<code>windows-latest</code> or an arbitrary larger runner exposes nested virtualization.
+The workflow requires at least 8 logical CPUs, 16 GiB <abbr title="Random-Access Memory">RAM</abbr> (32 GiB recommended),
+10 GiB free <abbr title="Random-Access Memory">RAM</abbr> and 100 GiB free disk space on the <code>C:</code> system drive. The
+control-plane <abbr title="Virtual Machine">VM</abbr> receives 6 CPUs, 6 GiB static memory and a 50 GiB disk.</p>
+<p>The support-side Argo automation boots the Windows <abbr title="Virtual Machine">VM</abbr> without cloning,
+building or installing K2s. It downloads the Actions runner, supplies a
+short-lived JIT configuration and runs <code>run.cmd --jitconfig &lt;encoded-config&gt;</code>.
+This workflow owns checkout, builds, install, tests and native per-step logs.
+No Argo <abbr title="Application Programming Interface">API</abbr>, Kubernetes credentials, GitHub App key or runner-administration
+permission is needed in the Actions job; its token has only <code>contents: read</code>.
+The dispatcher and runner connect outbound through the corporate proxy;
+no public Kubernetes <abbr title="Application Programming Interface">API</abbr> or inbound webhook is needed.</p>
+<p>On KubeVirt, expose VMX/SVM to the Windows guest and retain the already-tested
+nested Hyper-V configuration in the base image. On an outer Hyper-V host,
+configure the powered-off runner <abbr title="Virtual Machine">VM</abbr> there, not inside the job:</p>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nb">Set-VMProcessor</span> <span class="n">-VMName</span> <span class="s1">&#39;&lt;runner-vm&gt;&#39;</span> <span class="n">-ExposeVirtualizationExtensions</span> <span class="nv">$true</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="nb">Set-VMMemory</span> <span class="n">-VMName</span> <span class="s1">&#39;&lt;runner-vm&gt;&#39;</span> <span class="n">-DynamicMemoryEnabled</span> <span class="nv">$false</span>
+</code></pre></div>
+<p>For Azure or another cloud, select a <abbr title="Virtual Machine">VM</abbr> family/size and security configuration
+that explicitly supports nested Hyper-V; enabling Windows features alone does
+not provide this capability. For physical runners, enable virtualization in
+firmware. The workflow creates, starts and removes a diskless probe <abbr title="Virtual Machine">VM</abbr> to
+verify actual <abbr title="Virtual Machine">VM</abbr> startup, rather than relying only on <abbr title="Central Processing Unit">CPU</abbr> flags.</p>
+<p>Prepare the base image with these features in elevated Windows PowerShell,
+then <strong>reboot before generating/starting the JIT runner</strong>:</p>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nb">Enable-WindowsOptionalFeature</span> <span class="n">-Online</span> <span class="n">-FeatureName</span> <span class="p">@(</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>    <span class="s1">&#39;Microsoft-Hyper-V&#39;</span><span class="p">,</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>    <span class="s1">&#39;Microsoft-Hyper-V-Management-PowerShell&#39;</span><span class="p">,</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>    <span class="s1">&#39;Containers&#39;</span><span class="p">,</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>    <span class="s1">&#39;VirtualMachinePlatform&#39;</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="p">)</span> <span class="n">-All</span> <span class="n">-NoRestart</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="c"># On Windows 11, also enable the complete client Hyper-V feature set.</span>
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="nb">Enable-WindowsOptionalFeature</span> <span class="n">-Online</span> <span class="n">-FeatureName</span> <span class="s1">&#39;Microsoft-Hyper-V-All&#39;</span> <span class="n">-All</span> <span class="n">-NoRestart</span>
+<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a><span class="nb">Set-ExecutionPolicy</span> <span class="n">RemoteSigned</span> <span class="n">-Force</span>
+<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a><span class="nb">Restart-Computer</span>
+</code></pre></div>
+<p>Install the Microsoft Visual C++ v14 <strong>x64</strong> redistributable, <code>curl.exe</code></p>
+<blockquote>
+<p>= 7.71.0, OpenSSH &gt;= 8, and Git. Run the Actions runner with an elevated local
+administrator token and a usable profile; the job uses Windows PowerShell 5.1.
+Go is installed by <code>actions/setup-go</code>, using the version from <code>go.mod</code>.
+No preinstalled <code>k2s.exe</code>, K2s checkout, Ginkgo or Pester is needed. The
+<code>Microsoft-Hyper-V-All</code> command is client-specific; omit it on Server.</p>
+</blockquote>
+<p>Stop Docker Desktop/Engine. Start with no existing K2s installation, Hyper-V
+VMs, external virtual switches or <code>C:\k2s</code> staging folder. Allow downloads
+and registry access from the host and nested <abbr title="Virtual Machine">VM</abbr>, including the configured
+<code>shsk2s.azurecr.io</code> registry. Ensure host/VPN/cloud networks do not overlap the
+subnets in <code>cfg/config.json</code> (by default <code>172.19.1.0/24</code>, <code>172.20.0.0/16</code>,
+<code>172.21.0.0/16</code> and <code>172.22.1.0/24</code>). Preserve GitHub runner connectivity when
+K2s creates switches and changes <abbr title="Domain Name System">DNS</abbr>/routing. K2s uses internal switches/<abbr title="Network Address Translation">NAT</abbr>;
+do not create an external switch on the runner to provide nested networking.</p>
+<h3 id="corporate-proxy-configuration">Corporate Proxy Configuration</h3>
+<p>Configure the Actions runner's <strong>process environment</strong> (or runner <code>.env</code>)
+with its proxy before launching <code>run.cmd</code>. Checkout, setup-go and artifact
+upload need that configuration independently of the PowerShell steps. Node
+proxy settings do not automatically configure the Windows guest or its
+nested Linux <abbr title="Virtual Machine">VM</abbr>. Install any corporate TLS <abbr title="Certificate Authority">CA</abbr> certificates in each relevant
+trust store; do not disable certificate validation.</p>
+<p>For Go builds, tests and K2s installation, the workflow uses the optional
+<code>K2S_HTTP_PROXY</code> repository/environment configuration variable when nonempty,
+then the runner's inherited <code>K2S_HTTP_PROXY</code>, <code>HTTPS_PROXY</code>, and <code>HTTP_PROXY</code>.
+GitHub configuration is exposed under separate <code>K2S_CONFIG_*</code> names so unset
+configuration variables cannot erase runner-provided overrides.
+Configure an absolute <abbr title="Hypertext Transfer Protocol">HTTP</abbr>(S) <abbr title="Uniform Resource Locator">URL</abbr> reachable from both the
+Windows host and Kubemaster, without embedded credentials. No corporate
+address is hard-coded. If these are unset, K2s can use the runner account's
+Windows proxy settings through its existing installer behavior; Go and the
+Actions agent still need their own working connectivity.</p>
+<p><code>K2S_NO_PROXY</code> optionally supplies additional comma-separated corporate
+bypasses. Build/test steps merge both configuration and inherited K2s bypasses
+with inherited <code>NO_PROXY</code> and the
+cluster addresses/CIDRs read from <code>cfg/config.json</code>. Installation passes the
+proxy and bypasses through <code>k2s install --proxy ... --no-proxy ...</code>, then clears
+proxy environment variables only in that step's child process. <abbr title="Command-Line Interface">CLI</abbr>-only
+status, diagnostics and uninstall steps also clear their child-process
+proxy variables. The parent runner retains its connectivity for job control
+and artifact upload.</p>
+<p>When falling back to Windows proxy settings, installation still passes
+<code>--no-proxy</code>, merging all configured/inherited bypasses with the enabled
+Windows proxy's registry exceptions rather than dropping or replacing them.</p>
+<p>Do not set machine-level <code>HTTP_PROXY</code>, <code>HTTPS_PROXY</code>, <code>NO_PROXY</code> or <code>ALL_PROXY</code>
+in the base image; preflight rejects them rather than modifying persistent
+settings. K2s validates machine and process proxy environments, so clearing
+only the child environment would not isolate an invalid machine configuration.
+The runner's <code>.env</code>, JIT config and diagnostic credentials must remain outside
+<code>GITHUB_WORKSPACE</code>/<code>C:\k2s</code>; they are not workflow artifacts.</p>
+<h3 id="dispatch-results-and-runner-disposal">Dispatch, Results and Runner Disposal</h3>
+<p>Create the <code>k2s-windows-e2e</code> GitHub environment with required reviewers and
+deployment branch restrictions, and restrict the runner group to trusted
+repositories/workflows. Under <strong>Actions &gt; <abbr title="Continuous Integration">CI</abbr> - E2E Windows Cluster &gt; Run workflow</strong>,
+select a reviewed branch. To test a <abbr title="Pull Request">PR</abbr>, dispatch its reviewed head branch
+within this repository; do not execute untrusted fork code on this runner.
+There are deliberately no <code>pull_request</code> or <code>pull_request_target</code> triggers.
+For unattended scheduled runs, also create a <code>k2s-windows-e2e-nightly</code>
+environment with deployment access restricted to the repository's default
+branch and no required reviewers. Copy the <code>K2S_HTTP_PROXY</code> and <code>K2S_NO_PROXY</code>
+environment variables from <code>k2s-windows-e2e</code> if they are configured there.
+Only a scheduled run on the default branch selects this environment; manual
+dispatches, including those on the default branch, continue to require approval
+through <code>k2s-windows-e2e</code>.
+Runs share the <code>k2s-win11-runner</code> concurrency group and do not cancel an active
+installation. Other workflows targeting this same support-side pool/shared
+reporting PVC must use the same group, or the dispatcher must enforce a
+global capacity limit. GitHub concurrency alone does not coordinate Argo
+workflows or other repositories.</p>
+<p>Configure the protected environment <strong>before</strong> dispatching, including required
+reviewers and deployment branch restrictions; merely naming an environment in
+<abbr title="Yet Another Markup Language">YAML</abbr> does not establish an approval policy. The dispatcher must only provision
+approved, runnable jobs and should restrict eligible workflow paths/refs.</p>
+<p>JIT guarantees a single-use runner, <strong>not binding to the polled job <abbr title="Identifier">ID</abbr></strong>:
+GitHub assigns a matching queued job using labels/group access. Deterministic
+Argo names deduplicate provisioning attempts, not GitHub job assignment.
+Use compatible labels, restricted access and pool limits; do not assume the
+runner necessarily executes the job that caused its creation. Include run
+attempts in dispatcher deduplication so reruns are not suppressed.</p>
+<p>Source (including credential-free Git metadata for build version information)
+is staged at <code>C:\k2s</code> because installation on the system drive is recommended.
+The workflow delegates prerequisite checks, the nested Hyper-V startup probe
+and source staging to <code>.github/scripts/windows-cluster-preflight.ps1</code>.
+The workflow uses the documented Windows <code>.\bin\bgow</code> shortcut to build all
+Go executables before:</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="go">C:\k2s\k2s.exe install --master-cpus 6 --master-memory 6GB --master-disk 50GB --output</span>
+</code></pre></div>
+<p>Ginkgo is invoked through <code>go run</code> at the version pinned in <code>go.mod</code>, with one
+process and <code>--fail-on-empty</code>. JUnit results, failure-only Kubernetes/Hyper-V
+diagnostics and <code>k2s.log</code> are retained for seven days. Logs may contain internal
+network information; review them before sharing. Kubeconfigs, <abbr title="Secure Shell">SSH</abbr> keys and
+full system dumps are not uploaded.</p>
+<p>The job attempts <code>k2s uninstall --output</code> even after installation/test failure
+and uploads evidence first. The support-side provisioner must wait for the
+runner to finish the entire job, including post-job actions, before its Argo
+<code>onExit</code> destroys the VMI, <abbr title="Secure Shell">SSH</abbr> Service and per-job writable storage.
+<strong>Discard/reimage the runner <abbr title="Virtual Machine">VM</abbr> after every run</strong>, including success,
+cancellation or timeout; single-use registration alone does not delete it.
+Uninstall cannot restore all machine changes: installation modifies networking, Windows services,
+registry settings and Defender settings. Partial installs may also leave
+provisioning VMs. Never reuse this runner for unrelated jobs or treat workflow
+cleanup as a substitute for <abbr title="Virtual Machine">VM</abbr> disposal.</p>
+<p>The Actions job timeout is <strong>240 minutes</strong>. The support-side deadline must
+allow <abbr title="Virtual Machine">VM</abbr> boot, registration, all 240 job minutes, runner exit and teardown:
+use at least <strong>5 hours</strong>, increasing it if provisioning requires longer.
+A four-hour Argo deadline could destroy a still-running job. Bound idle
+registration/queue waiting separately; a JIT runner must not be assumed to
+exit immediately when no job is assigned. Timeouts/cancellation may prevent
+Actions cleanup, so Argo needs independent cleanup plus a stale-resource
+reaper. Delete per-job JIT Secrets and stale runner registrations too.</p>
+<p>Dispatcher implementation and <abbr title="Role-Based Access Control">RBAC</abbr> live in <code>k2s-support</code>, not this repository.
+JIT Secret creation followed by Workflow submission is not an atomic claim:
+handle duplicate/partial submissions and reconcile orphan Secrets/runners.
+Its documented dispatcher permissions must cover every <abbr title="Application Programming Interface">API</abbr> operation it
+actually uses (including reading existing claims and any token-cache Secret),
+without exposing those permissions or credentials to the Windows guest.
+Mount the per-job JIT Secret in each Argo pod that actually copies/uses it;
+mounts in a caller pod are not automatically inherited by referenced templates.</p>
+<h2 id="nightly-runs-of-the-e2e-workflows">Nightly Runs of the E2E Workflows</h2>
+<p>The <strong><abbr title="Continuous Integration">CI</abbr> - E2E Nightly</strong> workflow (<code>.github/workflows/ci-e2e-nightly.yml</code>) runs every night at <code>0 22 * * *</code> UTC
+(23:00 CET, 00:00 CEST; GitHub cron has no time zone) and can also be started manually. It calls
+<code>ci-e2e-windows-cluster.yml</code>, <code>ci-e2e-linux-cluster.yml</code> and <code>ci-e2e-linux-cluster-node-arm64.yml</code> through
+<code>workflow_call</code>, core suite only (<code>addon: none</code>), and repeats each of them three times to expose flaky results.</p>
+<ul>
+<li>The three workflows run in parallel with each other. The repetitions of one workflow run one after another
+  (<code>max-parallel: 1</code>): the Windows workflow takes one runner <abbr title="Virtual Machine">VM</abbr> from the K2s <abbr title="Continuous Integration">CI</abbr> cluster, and its concurrency group
+  keeps only one pending run, so parallel repetitions would be cancelled.</li>
+<li>A failed repetition does not stop the following ones (<code>fail-fast: false</code>).</li>
+<li>One Windows repetition is limited to 180 minutes (<code>windows_timeout_minutes</code>), so a hung run cannot block the
+  repetitions after it. Adjust the value when measured run times require it.</li>
+<li>In nightly mode (<code>nightly: true</code>) a GitHub-hosted Linux runner without <code>/dev/kvm</code> fails the repetition with
+  <code>NO_KVM</code> instead of re-dispatching the workflow. A re-dispatched run would start outside the nightly, and the
+  original run would end green without testing anything.</li>
+<li>Scheduled workflows run only from the default branch. To try the nightly manually, start it with
+  <code>workflow_dispatch</code> and choose fewer repetitions or a single workflow.</li>
+</ul>
+<p>The morning e-mail of the K2s <abbr title="Continuous Integration">CI</abbr> (<code>ci/email</code> in <code>k2s-support</code>) reports the results of the nightly per workflow
+(passed, failed, flaky, <code>NO_KVM</code>) next to the Argo workflow statistics. It identifies the jobs by their names,
+<code>Windows (run N)</code>, <code>Linux (run N)</code> and <code>Linux arm64 node (run N)</code>; keep these names unchanged or adapt the e-mail
+script together with them.</p>
+<h2 id="main-script-execute_all_testsps1">Main Script: execute_all_tests.ps1</h2>
+<p>The main entry point for automated testing is the script <code>execute_all_tests.ps1</code>, whether being executed locally or in <abbr title="Continuous Integration">CI</abbr>/<abbr title="Continuous Delivery/Deployment (even though delivery and deployment might be different activities)">CD</abbr> workflows. It is not mandatory, but recommended to use this script instead of running <em>Pester</em> or <em>Ginkgo</em> commands directly due to the following features of the <code>execute_all_tests.ps1</code> script:</p>
+<ul>
+<li>Run all test suites in this repository (<em>PowerShell</em>- or <em>Go</em>-based tests)</li>
+<li>Automatic installation of the required testing frameworks on-the-fly when they do not exist in the required version (i.e. <em>Pester</em> and <em>Ginkgo</em>)</li>
+<li>Tags/labels filtering that applies both to <em>PowerShell</em> and <em>Go</em></li>
+<li>Options to exclude either <em>PowerShell</em> or <em>Go</em> tests</li>
+<li>Unified test execution report</li>
+</ul>
+<div class="admonition example">
+<p class="admonition-title">Example</p>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="p">&lt;</span><span class="n">repo</span><span class="p">&gt;\</span><span class="n">test</span><span class="p">\</span><span class="n">execute_all_tests</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-Tags</span> <span class="n">unit</span> <span class="n">-ExcludeGoTests</span>
+</code></pre></div>
+</div>
+<p>The preceding example would execute all <em>PowerShell</em>-based tests tagged with <code>unit</code>.</p>
+<div class="admonition tip">
+<p class="admonition-title">Tip</p>
+<p>Inspect the <a href="https://github.com/k2s-project/k2s/blob/main/test/execute_all_tests.ps1" target="_blank">execute_all_tests.ps1</a> script for further parameter details and descriptions.<br/>
+See <a href="../tags-labels/#commonly-used-tags">Commonly Used Tags</a> for commonly used labels/tags.</p>
+</div>
+<h2 id="automated-testing-with-pester">Automated Testing with Pester</h2>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>For a quick start and command overview, see <a href="https://pester.dev/docs/quick-start" target="_blank">Pester Quick Start</a>.</p>
+</div>
+<h3 id="install-pester">Install Pester</h3>
+<div class="admonition info">
+<p class="admonition-title">Info</p>
+<p><a href="https://github.com/pester/Pester" target="_blank">Pester</a> comes pre-installed on Win 10 or later.</p>
+</div>
+<p>To check the installed version, run:
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nb">Import-Module</span> <span class="n">Pester</span> <span class="n">-Passthru</span>
+</code></pre></div></p>
+<p>This output will be similar to:
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>ModuleType Version    Name    ExportedCommands
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>---------- -------    ----    ----------------
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>Script     3.4.0      Pester  {AfterAll, AfterEach, Assert-MockCalled, Assert-VerifiableMocks...}
+</code></pre></div></p>
+<div class="admonition tip">
+<p class="admonition-title">Tip</p>
+<p>It is highly recommended to update Pester to the latest version to have a consistent set of test APIs.</p>
+</div>
+<h3 id="update-pester">Update Pester</h3>
+<p>If Pester was not installed explicitly yet (i.e., the version shipped with Windows is installed), run:
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nb">Install-Module</span> <span class="n">Pester</span> <span class="n">-Force</span> <span class="n">-SkipPublisherCheck</span>
+</code></pre></div></p>
+<p>For subsequent updates, run:
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="nb">Update-Module</span> <span class="n">-Name</span> <span class="n">Pester</span>
+</code></pre></div></p>
+<h3 id="run-pester">Run Pester</h3>
+<p>To start test discovery and execution, run:
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="nb">Invoke-Pester</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">tests</span><span class="p">.</span><span class="n">ps1</span>
+</code></pre></div></p>
+<div class="admonition info">
+<p class="admonition-title">Info</p>
+<p>Pester discovers test files via naming convention <strong>*.[T|t]ests.ps1</strong></p>
+</div>
+<p>To see detailed output, run:
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="nb">Invoke-Pester</span> <span class="n">-Output</span> <span class="n">Detailed</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span>
+</code></pre></div>
+To include/exclude tests by tags, run:
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="nb">Invoke-Pester</span> <span class="n">-Tag</span> <span class="s2">&quot;acceptance&quot;</span> <span class="n">-ExcludeTag</span> <span class="s2">&quot;slow&quot;</span><span class="p">,</span> <span class="s2">&quot;linuxOnly&quot;</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span>
+</code></pre></div></p>
+<h4 id="code-coverage">Code Coverage</h4>
+<p>To calculate the code coverage of a test run, additionally specify the file(s) under test:
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="nb">Invoke-Pester</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-CodeCoverage</span> <span class="p">.\&lt;</span><span class="n">file-under-test</span><span class="p">&gt;.</span><span class="n">ps1</span>
+</code></pre></div></p>
+<p>To export the code coverage results as <a href="https://www.jacoco.org/" target="_blank">JaCoCo</a> XML file, specify the output file:
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nb">Invoke-Pester</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-CodeCoverage</span> <span class="p">.\&lt;</span><span class="n">file-under-test</span><span class="p">&gt;.</span><span class="n">ps1</span> <span class="n">-CodeCoverageOutputFile</span> <span class="p">&lt;</span><span class="n">some</span> <span class="n">dir</span><span class="p">&gt;\</span><span class="n">coverage</span><span class="p">.</span><span class="n">xml</span>
+</code></pre></div></p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>See <a href="https://pester.dev/docs/usage/code-coverage/" target="_blank">Pester Code Coverage</a> for more options.</p>
+</div>
+<h3 id="log-output-redirection">Log Output Redirection</h3>
+<p>When executing <em>K2s</em> scripts inside <em>Pester</em> test functions, it is recommended to execute these scripts in a separate <em>PowerShell</em> session, so that the called scripts still log to the <em>K2s</em> log files due to the current logging implementation.</p>
+<h4 id="dont">Don't</h4>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="c"># ...</span>
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="nv">$enableScript</span> <span class="p">=</span> <span class="s2">&quot;$PSScriptRoot\Enable.ps1&quot;</span>
+<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="c"># ...</span>
+<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="n">It</span> <span class="s1">&#39;does not log to log file :-(&#39;</span> <span class="p">{</span>
+<a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a>    <span class="nv">$output</span> <span class="p">=</span> <span class="p">$(&amp;</span><span class="nv">$enableScript</span> <span class="n">-ShowLogs</span><span class="p">)</span> <span class="p">*&gt;&amp;</span><span class="n">1</span> <span class="c"># output redirect, but no log file entries</span>
+<a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a>    <span class="c"># ...</span>
+<a id="__codelineno-15-7" name="__codelineno-15-7" href="#__codelineno-15-7"></a><span class="p">}</span>
+<a id="__codelineno-15-8" name="__codelineno-15-8" href="#__codelineno-15-8"></a><span class="c"># ...</span>
+</code></pre></div>
+<h4 id="do">Do</h4>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c"># ...</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="nv">$enableScript</span> <span class="p">=</span> <span class="s2">&quot;$PSScriptRoot\Enable.ps1&quot;</span>
+<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="c"># ...</span>
+<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="n">It</span> <span class="s1">&#39;logs to log file :-)&#39;</span> <span class="p">{</span>
+<a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>    <span class="nv">$output</span> <span class="p">=</span> <span class="n">powershell</span> <span class="n">-Command</span> <span class="s2">&quot;$enableScript -ShowLogs&quot;</span> <span class="p">*&gt;&amp;</span><span class="n">1</span> <span class="c"># output redirect and log file entries</span>
+<a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a>    <span class="c"># ...</span>
+<a id="__codelineno-16-7" name="__codelineno-16-7" href="#__codelineno-16-7"></a><span class="p">}</span>
+<a id="__codelineno-16-8" name="__codelineno-16-8" href="#__codelineno-16-8"></a><span class="c"># ...</span>
+</code></pre></div>
+<h3 id="suppress-code-analysis">Suppress Code Analysis</h3>
+<p><em>Pester</em> requires a certain test code structure that can lead to code analyzer warnings, e.g. in this case:
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="n">BeforeAll</span> <span class="p">{</span>
+<a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>    <span class="nv">$module</span> <span class="p">=</span> <span class="s2">&quot;$PSScriptRoot\setupinfo.module.psm1&quot;</span>
+<a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>
+<a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a>    <span class="nv">$moduleName</span> <span class="p">=</span> <span class="p">(</span><span class="nb">Import-Module</span> <span class="nv">$module</span> <span class="n">-PassThru</span> <span class="n">-Force</span><span class="p">).</span><span class="n">Name</span>
+<a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a><span class="p">}</span>
+</code></pre></div>
+The analyzer would complain:</p>
+<div class="admonition quote">
+<p class="admonition-title">Quote</p>
+<p>The variable 'moduleName' is assigned but never used. <em>PSScriptAnalyzer(PSUseDeclaredVarsMoreThanAssignments)</em></p>
+</div>
+<p>To mitigate this, suppress this warning like the following:
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="n">BeforeAll</span> <span class="p">{</span>
+<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>    <span class="nv">$module</span> <span class="p">=</span> <span class="s2">&quot;$PSScriptRoot\setupinfo.module.psm1&quot;</span>
+<a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>
+<a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a>    <span class="p">[</span><span class="n">Diagnostics</span><span class="p">.</span><span class="n">CodeAnalysis</span><span class="p">.</span><span class="n">SuppressMessageAttribute</span><span class="p">(</span><span class="s1">&#39;UseDeclaredVarsMoreThanAssignments&#39;</span><span class="p">,</span> <span class="s1">&#39;&#39;</span><span class="p">,</span> <span class="n">Justification</span> <span class="p">=</span> <span class="s1">&#39;Pester Test&#39;</span><span class="p">)]</span>
+<a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a>    <span class="nv">$moduleName</span> <span class="p">=</span> <span class="p">(</span><span class="nb">Import-Module</span> <span class="nv">$module</span> <span class="n">-PassThru</span> <span class="n">-Force</span><span class="p">).</span><span class="n">Name</span>
+<a id="__codelineno-18-6" name="__codelineno-18-6" href="#__codelineno-18-6"></a><span class="p">}</span>
+</code></pre></div></p>
+<h2 id="automated-testing-with-ginkgogomega">Automated Testing with Ginkgo/Gomega</h2>
+<h3 id="log-output-redirection_1">Log Output Redirection</h3>
+<p>For diagnostic logging, <em>k2s</em> <abbr title="Command-Line Interface">CLI</abbr> uses <a href="https://pkg.go.dev/log/slog" target="_blank">slog</a>. To redirect the log output to <em>Ginkgo</em>, set the <em>Ginkgo</em> logger as follows (<em>Ginkgo</em> uses <a href="https://github.com/go-logr/logr/" target="_blank">logr</a> internally):
+<div class="highlight"><span class="filename">Go</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="kd">var</span><span class="w"> </span><span class="nx">_</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="nx">BeforeSuite</span><span class="p">(</span><span class="kd">func</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="w">    </span><span class="nx">slog</span><span class="p">.</span><span class="nx">SetDefault</span><span class="p">(</span><span class="nx">slog</span><span class="p">.</span><span class="nx">New</span><span class="p">(</span><span class="nx">logr</span><span class="p">.</span><span class="nx">ToSlogHandler</span><span class="p">(</span><span class="nx">GinkgoLogr</span><span class="p">)))</span>
+<a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="p">})</span>
+</code></pre></div></p>
+<p>This enables control over <em>slog</em> output, i.e. the output can be enabled when running <em>Ginkgo</em> in verbose mode (<code>ginkog -v</code>) and be omitted in non-verbose mode.</p>
+<h3 id="k2s-acceptance-testing"><em>K2s</em> Acceptance Testing</h3>
+<div class="admonition info">
+<p class="admonition-title">Info</p>
+<p><strong>The acceptance tests focus on testing <em>K2s</em> from a user's point of view</strong> in an automated, repeatable and reproduceable fashion. They are intended to cover all available features across the various <a href="../../../op-manual/os-support/">Supported <abbr title="Operating System">OS</abbr> Versions</a>. They are not intended to cover all the edge and corner cases, though (Unit Tests might be a better fit there).</p>
+</div>
+<p><strong>To mark acceptance tests as such</strong> and provide additional information about test prerequisites (e.g. a running <em>K2s</em> cluster, internet connectivity, etc.), <strong>use <a href="../tags-labels/">Tags/Labels</a></strong>.</p>
+<h4 id="tech-stack">Tech Stack</h4>
+<p>The tech stack mostly comprises the <a href="https://pkg.go.dev/testing" target="_blank"><em>Go</em> testing package</a>, <a href="https://onsi.github.io/ginkgo/#top" target="_blank"><em>Ginkgo</em></a>/<a href="https://onsi.github.io/gomega/#top" target="_blank"><em>Gomega</em></a> and the <em><a href="https://github.com/k2s-project/k2s/blob/main/test/framework/README.md" target="_blank">K2s Testing Framework</a></em> to write acceptance tests in an efficient way without having to write boilerplate code repeatedly. The levels of abstraction are depicted in the following:</p>
+<pre class="mermaid"><code>flowchart TD
+    A(K2s Testing Framework) --&gt; |utilizes|B(Ginkgo/Gomega)
+    B --&gt; |utilizes|C(Go Testing Package)</code></pre>
+<h4 id="implementing-testsspecs">Implementing Tests/Specs</h4>
+<p>See <a href="https://github.com/k2s-project/k2s/blob/main/test/README.md" target="_blank"><em>K2s</em> Acceptance Tests/Specs</a>.</p>
+<h4 id="executing-testsspecs">Executing Tests/Specs</h4>
+<p>Multiple options exist to run <em>Go</em>-based test specs:</p>
+<ul>
+<li><a href="#main-script-execute_all_testsps1">Main Script: execute_all_tests.ps1</a> - Recommended, provides most flexibility</li>
+<li>Running <em>Ginkgo</em>:
+    <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="go">ginkgo &lt;dir-with-test-specs&gt;</span>
+</code></pre></div></li>
+<li>Running <code>go test</code>:
+    <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="go">cd &lt;dir-with-test-specs&gt;</span>
+<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="go">go test </span>
+</code></pre></div></li>
+</ul>
+<div class="admonition tip">
+<p class="admonition-title">Ginkgo and go test</p>
+<p>Use <code>-v</code> flag to enable verbose test execution output.</p>
+<p>Use <code>-r</code> or <code>./...</code> to scan for and execute tests recursively starting in the given directory.</p>
+</div>
+<div class="admonition tip">
+<p class="admonition-title">Optimizing Test Execution Speed</p>
+<p>When executing <em>Go</em>-based tests, the packages containing the test specs will get built right before test execution. This compilation is rather time-consuming compared to the actual test runs, especially when executing short-running unit tests.</p>
+<p>To optimize the overall execution speed, the packages containing test specs can be build before hand, either through <code>ginkgo build</code> or <code>go test -c</code>.</p>
+</div>
+<!--
+SPDX-FileCopyrightText: © 2026 The K2s Authors
+SPDX-License-Identifier: Apache-2.0
+-->
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8v12Z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../building-locally/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Building Locally">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11h12Z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Building Locally
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../tags-labels/" class="md-footer__link md-footer__link--next" aria-label="Next: Tags/Labels">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Tags/Labels
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11H4Z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      <strong>Copyright K2s Series of LF Projects, LLC<br><br> For website terms of use, trademark policy and other project policies please see <a href="https://lfprojects.org/policies/">lfprojects.org/policies/</a>.</strong>
+    </div>
+  
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+      <div class="md-progress" data-md-component="progress" role="progressbar"></div>
+    
+    
+    <script id="__config" type="application/json">{"base": "../../..", "features": ["navigation.top", "navigation.tabs", "navigation.tabs.sticky", "navigation.instant", "navigation.instant.progress", "navigation.tracking", "navigation.footer", "navigation.indexes", "search.suggest", "search.highlight", "search.share", "announce.dismiss", "content.action.edit", "content.code.copy", "content.code.annotate"], "search": "../../../assets/javascripts/workers/search.b8dbb3d2.min.js", "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"alias": true, "default": "latest", "provider": "mike"}}</script>
+    
+    
+      <script src="../../../assets/javascripts/bundle.fe8b6f2b.min.js"></script>
+      
+    
+  </body>
+</html>

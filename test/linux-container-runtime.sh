@@ -205,10 +205,17 @@ mark_containerd_as_managed
 pass 'leaves the containers and the service of a containerd alone that came with the machine'
 
 K2S_LINUX_RUNTIME=crio
+pods='pod-a pod-b' active_units='crio'
 : > "$CALLS"
 k2s_runtime_stop
-expect_calls 'systemctl stop crio'
-pass 'stops CRI-O as before'
+expect_calls \
+    'systemctl is-active --quiet crio' \
+    "crictl --runtime-endpoint $crio_socket pods -q" \
+    "crictl --runtime-endpoint $crio_socket stopp pod-a" \
+    "crictl --runtime-endpoint $crio_socket stopp pod-b" \
+    'systemctl stop crio'
+pods='' active_units=''
+pass 'stops the pods of CRI-O before CRI-O, whose conmon processes outlive its service'
 
 [[ "$(k2s_runtime_image_import_command /tmp/pause.tar)" == 'buildah pull oci-archive:/tmp/pause.tar' ]]
 K2S_LINUX_RUNTIME=containerd
@@ -343,7 +350,10 @@ pass 'selects the runtime on a worker with the steps of the host, and reports a 
 
 : > "$TEST_DIR/remote-commands"
 k2s_node_install_packages 'dG9rZW4=' > /dev/null
-[[ "$(wc -l < "$TEST_DIR/remote-commands")" -eq 3 ]]
+# buildah, token copy, Kubernetes packages, token removal, then containerd
+[[ "$(wc -l < "$TEST_DIR/remote-commands")" -eq 5 ]]
+if grep -Fq 'dG9rZW4=' "$TEST_DIR/remote-commands"; then exit 1; fi
+[[ "$(sed -n 4p "$TEST_DIR/remote-commands")" == 'rm -f /tmp/k2s-node/registry-token' ]]
 [[ "$(tail -n 1 "$TEST_DIR/remote-commands")" == 'sudo bash /tmp/k2s-node/scripts/install-containerd-artifacts.sh /tmp/k2s-node/packages/debian13/containerd' ]]
 k2s_node_import_images > /dev/null
 grep -Fxq 'sudo ctr -n k8s.io images import --local --sync-fs /tmp/k2s-node/images/pause.tar && sync' "$TEST_DIR/remote-commands"

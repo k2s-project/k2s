@@ -187,8 +187,19 @@ k2s_runtime_stop_pods() {
   done
 }
 
-# Stops the runtime of the cluster. containerd leaves its containers running when its service
-# stops, so its pods are stopped first.
+# CRI-O runs every container under its own conmon outside crio.service, so stopping the service leaves
+# all pods running. They are stopped through CRI-O first, as K2s did before containerd was selectable.
+k2s_runtime_stop_crio_pods() {
+  local socket pod
+  command -v crictl >/dev/null 2>&1 && systemctl is-active --quiet crio || return 0
+  socket="$(k2s_runtime_cri_socket crio)"
+  for pod in $(crictl --runtime-endpoint "$socket" pods -q 2>/dev/null); do
+    crictl --runtime-endpoint "$socket" stopp "$pod" >/dev/null 2>&1 || true
+  done
+}
+
+# Stops the runtime of the cluster. Neither runtime ends its containers when its service stops
+# (containerd leaves its shims, CRI-O its conmon processes), so the pods are stopped first.
 k2s_runtime_stop() {
   local service
   if ! k2s_runtime_is_managed; then
@@ -197,6 +208,8 @@ k2s_runtime_stop() {
   fi
   if [[ "$(k2s_runtime_name)" == containerd ]]; then
     k2s_runtime_stop_pods
+  else
+    k2s_runtime_stop_crio_pods
   fi
   for service in $(k2s_runtime_services | tac); do
     systemctl stop "$service" 2>/dev/null || true

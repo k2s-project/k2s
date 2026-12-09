@@ -75,7 +75,26 @@ function Start-ControlPlaneIfNotRunning {
     }
 }
 
+# Stops the control plane and removes the vEthernet switch if this command started or created them. Nothing is
+# stopped or removed while a clusterip-webhook-auth.sh run may still be active on the control-plane node
+# (-ActiveWebhookAuthRunState, see Invoke-WebhookClientCertificateRenewal): stopping the control plane or
+# disconnecting it from the switch would interrupt the run while it may still be replacing, verifying or restoring
+# the kube-apiserver client certificate.
 function Stop-ControlPlaneIfStartedByThisScript {
+    param([string]$ActiveWebhookAuthRunState)
+
+    if (-not [string]::IsNullOrEmpty($ActiveWebhookAuthRunState)) {
+        Write-Log "[ClusterIP-Webhook][Warn] A clusterip-webhook-auth.sh run may still be active on the control-plane node ($ActiveWebhookAuthRunState); it may still be changing kube-apiserver or its client credentials. The control plane must keep running until the run has reached a final state." -Console
+        if ($global:isControlPlaneStartedByMe) {
+            Write-Log "[ClusterIP-Webhook][Warn] The control plane '$global:controlPlaneVMHostName' that this command started is therefore not stopped." -Console
+        }
+        if ($global:isControlPlaneSwitchCreatedByMe) {
+            Write-Log "[ClusterIP-Webhook][Warn] The vEthernet switch '$global:controlPlaneSwitchName' that this command created is therefore not removed." -Console
+        }
+        Write-Log "[ClusterIP-Webhook][Warn] Manual recovery may be required: wait until the run has finished (run directories in /var/lib/k2s/webhook-auth/runs on the control-plane node) and inspect its result before stopping the cluster (for example with 'k2s stop')." -Console
+        return
+    }
+
     if ($global:isWsl -and $global:isControlPlaneStartedByMe) {
         Write-Log "Stopping control Plane WSL instance '$global:controlPlaneVMHostName' as it was started by the command ..."
         wsl --shutdown
@@ -229,12 +248,9 @@ function Invoke-CertificateRenewalInControlPlane {
     Invoke-CertificateRenewalForKubeletInControlPlane
     Invoke-CertificateRenewalForControlPlanePods
     $healthStatus = Assert-KubeApiServerHealth
-    if ($healthStatus -eq $false) {
-        $errMsg = "kube-apiserver is not healthy after certificate renewal in time"
-        Send-ErrorToCli -ErrorMessage $errMsg
-        return $false
+    if (-not (($healthStatus -is [bool]) -and $healthStatus)) {
+        throw 'kube-apiserver is not healthy after certificate renewal in time'
     }
-    return $true
 }
 
 function Invoke-KubeConfigRefreshOnHost {
@@ -282,41 +298,93 @@ function Invoke-WebhookCertificateRenewal {
     return $true
 }
 
-
-try {
-    Start-ControlPlaneIfNotRunning
-
-    $noErrorsOccurred = $true
-    $certificatesValid = Assert-CertificateExpiry
-
-    if (($certificatesValid -eq $false) -or ($Force -eq $true)) {
-        if ($Force -eq $true) {
-            Write-Log "Triggering forced certificate renewal." -Console
+# Renews the client certificate with which kube-apiserver authenticates to the ClusterIP webhook (mutual TLS) when it
+# expires within 30 days, or always with -Force, using the existing client CA (a new CA is never created). The
+# certificate is verified afterwards; on failure the previous certificate is restored and verified by the script.
+# -ActiveRunState is set to the state of the detached run while it may still be active on the control-plane node
+# (Test-ClusterIPWebhookAuthRunActive) and to $null once it has ended. It is set before the run is started, so that
+# it stays set whenever the outcome remains unknown (no single result, an exception, an interruption).
+function Invoke-WebhookClientCertificateRenewal {
+    param([Parameter(Mandatory = $true)][ref]$ActiveRunState)
+    Write-Log '[ClusterIP-Webhook] Renewing the kube-apiserver client certificate of the ClusterIP webhook if required...'
+    try {
+        $ActiveRunState.Value = "status 'Unknown', remote process state 'Undetermined'"
+        $result = Invoke-ClusterIPWebhookAuthCommand -Command 'renew' -Force:$Force -Operation 'Certificate renewal'
+        if (-not (Test-ClusterIPWebhookAuthRunActive -Result $result)) {
+            $ActiveRunState.Value = $null
         }
-        $noErrorsOccurred = Invoke-CertificateRenewalInControlPlane
-        if ($noErrorsOccurred -eq $true) {
-            Invoke-KubeConfigRefreshOnHost
+        elseif ($null -ne $result -and @($result).Count -eq 1) {
+            $ActiveRunState.Value = "status '$($result.Status)', remote process state '$($result.RemoteProcessState)'"
         }
+        Assert-ClusterIPWebhookAuthResult -Result $result -Command 'renew' -Operation 'Certificate renewal'
+    }
+    catch {
+        throw "ClusterIP webhook client certificate renewal failed: $($_.Exception.Message)"
+    }
+}
+
+# Whether the ClusterIP webhook is deployed. A failed query or unexpected output throws instead of being taken for an
+# absent webhook: the webhook certificates would otherwise be skipped silently while the renewal reports success.
+function Test-ClusterIPWebhookDeployed {
+    $ready = Assert-KubeApiServerHealth
+    if (-not (($ready -is [bool]) -and $ready)) {
+        throw 'kube-apiserver is not ready, so it cannot be determined whether the ClusterIP webhook is deployed. The ClusterIP webhook certificates were not renewed.'
     }
 
-    # Renew webhook certificate (restart deployment so init container generates fresh cert)
-    if ($noErrorsOccurred -eq $true) {
-        $webhookExists = (Invoke-CmdOnControlPlaneViaSSHKey 'kubectl get deployment clusterip-webhook -n k2s-webhook --no-headers 2>/dev/null' -IgnoreErrors).Output
-        if (-not [string]::IsNullOrWhiteSpace($webhookExists)) {
+    $query = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute 'kubectl get deployment clusterip-webhook -n k2s-webhook --ignore-not-found -o name' -IgnoreErrors
+    $lines = @(@($query.Output) | ForEach-Object { "$_" -split "`r?`n" } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    if (-not $query.Success) {
+        $detail = if ($lines.Count -gt 0) { " ($($lines -join ' '))" } else { '' }
+        throw "Could not determine whether the ClusterIP webhook is deployed: the query failed with exit code $($query.ExitCode)$detail. The ClusterIP webhook certificates were not renewed."
+    }
+    if ($lines -ccontains 'deployment.apps/clusterip-webhook') {
+        return $true
+    }
+    if ($lines.Count -eq 0) {
+        return $false
+    }
+    throw "Could not determine whether the ClusterIP webhook is deployed: the query returned unexpected output ($($lines -join ' ')). The ClusterIP webhook certificates were not renewed."
+}
+
+# Renews the certificates and reports the result to the CLI exactly once. The renewal steps report failures only by
+# throwing, so that no output of a step can be mistaken for the result of the renewal. The control plane is not
+# stopped while the clusterip-webhook-auth.sh run of the client certificate renewal may still be active.
+function Invoke-CertificateRenewal {
+    $activeWebhookAuthRunState = $null
+    try {
+        Start-ControlPlaneIfNotRunning
+
+        $certificatesValid = Assert-CertificateExpiry
+
+        if (($certificatesValid -eq $false) -or ($Force -eq $true)) {
+            if ($Force -eq $true) {
+                Write-Log "Triggering forced certificate renewal." -Console
+            }
+            Invoke-CertificateRenewalInControlPlane
+            Invoke-KubeConfigRefreshOnHost
+        }
+
+        # Renew webhook certificate (restart deployment so init container generates fresh cert)
+        if (Test-ClusterIPWebhookDeployed) {
             $webhookResult = Invoke-WebhookCertificateRenewal
             if ($webhookResult -eq $false) {
                 Write-Log "[Warning] Webhook certificate renewal had issues - see logs above" -Console
             }
+            Invoke-WebhookClientCertificateRenewal -ActiveRunState ([ref]$activeWebhookAuthRunState)
         } else {
             Write-Log "ClusterIP webhook deployment not found - skipping webhook certificate renewal" -Console
         }
-    }
 
-    if ($EncodeStructuredOutput -and $noErrorsOccurred) {
-        Send-ToCli -MessageType $MessageType -Message @{Error = $null}
+        if ($EncodeStructuredOutput -eq $true) {
+            Send-ToCli -MessageType $MessageType -Message @{Error = $null}
+        }
     }
+    catch {
+        Send-ErrorToCli -ErrorMessage $_.Exception.Message
+    }
+    finally {
+        Stop-ControlPlaneIfStartedByThisScript -ActiveWebhookAuthRunState $activeWebhookAuthRunState
+    }
+}
 
-}
-finally {
-    Stop-ControlPlaneIfStartedByThisScript
-}
+Invoke-CertificateRenewal

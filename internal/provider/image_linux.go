@@ -2109,3 +2109,8 @@ func (p *linuxImageProvider) removeFromRegistry(cfg ImageRemoveConfig) error {
 
 	return fmt.Errorf("failed to remove image '%s' from registry: %w", imageName, lastErr)
 }
+
+// exportWithContext exports an image from the local node only; used by system backup.
+func (p *linuxImageProvider) exportWithContext(ctx context.Context, cfg ImageExportConfig) error {
+	return p.exportLinuxImage(ctx, cfg, cfg.OutputPath)
+}

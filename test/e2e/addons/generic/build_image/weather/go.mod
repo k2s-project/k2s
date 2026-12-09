@@ -4,7 +4,7 @@
 
 module weather
 
-go 1.27.4
+go 1.27.5
 
 require github.com/gin-gonic/gin v1.10.0
 

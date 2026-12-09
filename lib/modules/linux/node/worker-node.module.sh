@@ -14,6 +14,8 @@ if [[ -n ${K2S_WORKER_NODE_MODULE_LOADED:-} ]]; then
 fi
 readonly K2S_WORKER_NODE_MODULE_LOADED=1
 
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
+
 readonly K2S_NODE_REMOTE_DIR='/tmp/k2s-node'
 readonly K2S_NODE_KUBECONFIG='/etc/kubernetes/admin.conf'
 # Must match the nodeScriptExit* constants in internal/provider/node_linux.go.

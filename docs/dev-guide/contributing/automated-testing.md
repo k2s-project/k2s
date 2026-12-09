@@ -393,11 +393,10 @@ mounts in a caller pod are not automatically inherited by referenced templates.
 
 The **CI - E2E Nightly** workflow (`.github/workflows/ci-e2e-nightly.yml`) runs every night at `0 22 * * *` UTC
 (23:00 CET, 00:00 CEST; GitHub cron has no time zone) and can also be started manually. It calls
-`ci-e2e-windows-cluster.yml`, `ci-e2e-linux-cluster.yml`, `ci-e2e-linux-cluster-node-arm64.yml` and
-`ci-e2e-linux-cluster-node-gpu.yml` through `workflow_call`, core suite only (`addon: none`), and repeats each of
-them three times to expose flaky results.
+`ci-e2e-windows-cluster.yml`, `ci-e2e-linux-cluster.yml` and `ci-e2e-linux-cluster-node-arm64.yml` through
+`workflow_call`, core suite only (`addon: none`), and repeats each of them three times to expose flaky results.
 
-- The workflows run in parallel with each other. The repetitions of one workflow run one after another
+- The three workflows run in parallel with each other. The repetitions of one workflow run one after another
   (`max-parallel: 1`): the Windows workflow takes one runner VM from the K2s CI cluster, and its concurrency group
   keeps only one pending run, so parallel repetitions would be cancelled.
 - A failed repetition does not stop the following ones (`fail-fast: false`).
@@ -411,8 +410,8 @@ them three times to expose flaky results.
 
 The morning e-mail of the K2s CI (`ci/email` in `k2s-support`) reports the results of the nightly per workflow
 (passed, failed, flaky, `NO_KVM`) next to the Argo workflow statistics. It identifies the jobs by their names,
-`Windows (run N)`, `Linux (run N)`, `Linux arm64 node (run N)` and `Linux GPU node (run N)`; keep these names
-unchanged or adapt the e-mail script together with them.
+`Windows (run N)`, `Linux (run N)` and `Linux arm64 node (run N)`; keep these names unchanged or adapt the e-mail
+script together with them.
 
 ### Linux host with an NVIDIA GPU worker
 
@@ -433,8 +432,9 @@ Runner requirements: Debian 13, amd64, native NVIDIA driver, usable `/dev/kvm`, 
 internet access, no Kubernetes or CRI-O installed (the preflight refuses a runner that is not clean). GitHub-hosted
 GPU runners are Ubuntu-based and therefore not usable. The runner labels come from the repository variable
 `K2S_GPU_RUNNER_LABELS` (JSON array, for example `["self-hosted","linux","x64","gpu"]`); without it a manual run
-waits for runners with those default labels. The nightly includes this workflow only when the variable is set, and
-`workflows: gpu` always runs it.
+waits for runners with those default labels. The workflow is **not** part of the nightly because no GPU runner is
+available; start it manually (`workflow_dispatch`). It already accepts the `workflow_call` inputs of the nightly, so
+adding a job to `ci-e2e-nightly.yml` is all that is needed once a runner exists.
 
 ## Main Script: execute_all_tests.ps1
 The main entry point for automated testing is the script `execute_all_tests.ps1`, whether being executed locally or in CI/CD workflows. It is not mandatory, but recommended to use this script instead of running *Pester* or *Ginkgo* commands directly due to the following features of the `execute_all_tests.ps1` script:

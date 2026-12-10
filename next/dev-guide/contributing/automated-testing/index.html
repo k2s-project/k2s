@@ -2425,6 +2425,23 @@ You're not viewing the latest release version.
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Nightly Runs of the E2E Workflows">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#linux-host-with-an-nvidia-gpu-worker" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux host with an NVIDIA GPU worker
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3306,6 +3323,23 @@ You're not viewing the latest release version.
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Nightly Runs of the E2E Workflows">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#linux-host-with-an-nvidia-gpu-worker" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux host with an NVIDIA GPU worker
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3901,6 +3935,39 @@ mounts in a caller pod are not automatically inherited by referenced templates.<
 (passed, failed, flaky, <code>NO_KVM</code>) next to the Argo workflow statistics. It identifies the jobs by their names,
 <code>Windows (run N)</code>, <code>Linux (run N)</code> and <code>Linux arm64 node (run N)</code>; keep these names unchanged or adapt the e-mail
 script together with them.</p>
+<h3 id="linux-host-with-an-nvidia-gpu-worker">Linux host with an NVIDIA GPU worker</h3>
+<p><code>ci-e2e-linux-cluster-node-gpu.yml</code> tests the <code>gpu-node</code> addon with an external bare-metal amd64 worker. A GPU
+cannot be handed to a nested guest, so the worker is the <strong>self-hosted runner itself</strong> and only the control plane
+is a KVM guest on the runner's bridge (helper scripts: <code>.github/scripts/linux-cluster-gpu-env.sh</code>,
+<code>linux-cluster-vm.sh</code>). The workflow</p>
+<ol>
+<li>builds the amd64 node package with <code>--include-gpu</code> on a GitHub-hosted runner (Debian 13 container),</li>
+<li>installs K2s in the guest (<code>--linux-only</code>) and joins the runner with <code>k2s node add</code> from the package,</li>
+<li>checks the node labels (<code>gpu</code>, <code>accelerator</code>, <code>gpu-platform=bare-metal</code>), enables the addon, compares
+   <code>nvidia.com/gpu</code> with the number of GPUs from <code>nvidia-smi</code>, checks visibility inside pods with one and with all
+   GPUs, runs a CUDA vectorAdd sample, and exercises <code>k2s stop/start --node</code> and time-slicing,</li>
+<li>removes the node and verifies that the runner is restored (Kubernetes packages, <abbr title="Container Runtime Interface">CRI</abbr>-O drop-in, CDI specification
+   and a toolkit installed by K2s are gone, the driver works), then repeats the add online, checks in-pod GPU
+   visibility and CUDA computation again, and removes it.</li>
+</ol>
+<p>Runner requirements: Debian 13, amd64, native NVIDIA driver, usable <code>/dev/kvm</code>, passwordless <code>sudo</code>, <code>sshd</code>,
+internet access, no Kubernetes or <abbr title="Container Runtime Interface">CRI</abbr>-O installed (the preflight refuses a runner that is not clean). GitHub-hosted
+GPU runners are Ubuntu-based and therefore not usable. The runner labels come from the repository variable
+<code>K2S_GPU_RUNNER_LABELS</code> (<abbr title="JavaScript Object Notation">JSON</abbr> array, for example <code>["self-hosted","linux","x64","gpu"]</code>); without it a manual run
+waits for runners with those default labels. The workflow is <strong>not</strong> part of the nightly because no GPU runner is
+available; start it manually (<code>workflow_dispatch</code>). It already accepts the <code>workflow_call</code> inputs of the nightly, so
+adding a job to <code>ci-e2e-nightly.yml</code> is all that is needed once a runner exists.</p>
+<p>The runner must be disposable: joining it runs the node hardening, which masks the automatic APT timers, purges
+selected packages and prunes documentation, and neither node removal nor the workflow teardown reverts this. Reimage
+the runner after each run and set the repository variable <code>K2S_GPU_RUNNER_DISPOSABLE</code> to <code>true</code>; the preflight
+refuses to run otherwise.</p>
+<p>Set the repository variable <code>K2S_GPU_CUDA_SAMPLE_IMAGE</code> to a pullable amd64 NVIDIA vectorAdd sample image whose
+CUDA version, compiled GPU architectures and minimum driver are compatible with the runner's GPU and driver. Its
+default command must execute the sample, exit successfully and print <code>Test PASSED</code>. For example,
+<code>nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda11.7.1</code> is used by the existing GPU addon tests, but may not support
+newer GPUs or older drivers. The workflow deliberately has no universal default; select and verify an appropriate
+image for the runner. It also pulls <code>debian:trixie-slim</code> for the <code>nvidia-smi -L</code> visibility checks. "Offline join"
+refers to using the node package, not to disconnecting the runner from the network.</p>
 <h2 id="main-script-execute_all_testsps1">Main Script: execute_all_tests.ps1</h2>
 <p>The main entry point for automated testing is the script <code>execute_all_tests.ps1</code>, whether being executed locally or in <abbr title="Continuous Integration">CI</abbr>/<abbr title="Continuous Delivery/Deployment (even though delivery and deployment might be different activities)">CD</abbr> workflows. It is not mandatory, but recommended to use this script instead of running <em>Pester</em> or <em>Ginkgo</em> commands directly due to the following features of the <code>execute_all_tests.ps1</code> script:</p>
 <ul>

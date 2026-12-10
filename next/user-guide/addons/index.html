@@ -4772,6 +4772,7 @@ see <a href="#omitting-images-during-import">Omitting Images During Import</a>.<
 <a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a><span class="go">k2s addons enable gpu-node --node my-gpu-worker</span>
 </code></pre></div>
 <p>Installs the NVIDIA Container Toolkit on the Linux <abbr title="Virtual Machine">VM</abbr> and deploys the NVIDIA Device Plugin DaemonSet. For Hyper-V setups, also configures GPU-PV passthrough and installs the WSL2 kernel. For WSL2 setups, the GPU libraries are already available via the shared dxcore stack.</p>
+<p><code>gpu-node</code> has no <code>--infra-node-selector</code>: its only workloads are node agents (the NVIDIA device plugin DaemonSets), which have to run on the GPU nodes and are therefore not part of the central infrastructure that the selector pins (for example to the control plane). Select the GPU nodes with their labels (<code>gpu=true</code>) or with <code>--node</code>. Pinning other addons with <code>--infra-node-selector</code> does not affect the GPU nodes.</p>
 <p>See <a href="../gpu-node/">GPU Node</a> for full usage details including how to write GPU pod specs, time-slicing, offline workflow, and known limitations.</p>
 <h3 id="autoscaling">autoscaling</h3>
 <p>No <abbr title="Command-Line Interface">CLI</abbr> flags. Installs <a href="https://keda.sh" target="_blank" rel="noopener">KEDA</a> (Kubernetes Event-Driven Autoscaling) for horizontally scaling workloads based on external events or triggers.</p>

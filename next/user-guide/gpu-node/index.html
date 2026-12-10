@@ -1016,6 +1016,39 @@ You're not viewing the latest release version.
 </li>
         
           <li class="md-nav__item">
+  <a href="#native-nvidia-driver-and-several-gpus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native NVIDIA driver and several GPUs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#relation-to-infra-node-selector" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Relation to --infra-node-selector
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#linux-host-experimental" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux host (experimental)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#lifecycle-notes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3249,6 +3282,39 @@ You're not viewing the latest release version.
 </li>
         
           <li class="md-nav__item">
+  <a href="#native-nvidia-driver-and-several-gpus" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native NVIDIA driver and several GPUs
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#relation-to-infra-node-selector" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Relation to --infra-node-selector
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#linux-host-experimental" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux host (experimental)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#lifecycle-notes" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3549,7 +3615,7 @@ SPDX-License-Identifier: Apache-2.0
 </div>
 <div class="admonition note">
 <p class="admonition-title">Linux host (experimental)</p>
-<p>External GPU workers are supported on a Windows host only. On a Linux host, <code>k2s node add</code> does not configure GPU support yet; a node with an NVIDIA GPU joins as a regular worker.</p>
+<p>External GPU workers are supported on a Linux host as well: <code>k2s node add</code> configures them like on a Windows host, and <code>k2s addons enable gpu-node</code> deploys the device plugin. The addon option <code>--node</code> prepares workers that are not yet GPU nodes. See <a href="#linux-host-experimental">Linux host</a>.</p>
 </div>
 <h3 id="online-workflow-internet-available">Online Workflow (Internet Available)</h3>
 <p>When the target machine has internet access, GPU support is <strong>automatically detected and configured</strong>:</p>
@@ -3560,7 +3626,7 @@ SPDX-License-Identifier: Apache-2.0
 <li>Verifies NVIDIA drivers are functional (<code>nvidia-smi</code>)</li>
 <li>Downloads and installs NVIDIA Container Toolkit packages</li>
 <li>Configures <abbr title="Container Runtime Interface">CRI</abbr>-O runtime with CDI (Container Device Interface) support</li>
-<li>Labels the node with <code>gpu=true</code> and <code>accelerator=nvidia</code></li>
+<li>Labels the node with <code>gpu=true</code>, <code>accelerator=nvidia</code> and <code>gpu-platform=bare-metal</code> (see <a href="#native-nvidia-driver-and-several-gpus">Native NVIDIA driver and several GPUs</a>)</li>
 </ol>
 <p>If no NVIDIA GPU is detected (or a non-NVIDIA GPU like AMD/Intel is present), GPU configuration is skipped and the node joins as a regular worker.</p>
 <h3 id="offline-workflow-air-gapped-environment">Offline Workflow (Air-Gapped Environment)</h3>
@@ -3590,6 +3656,56 @@ SPDX-License-Identifier: Apache-2.0
 <p class="admonition-title">Without <code>--include-gpu</code></p>
 <p>If the node package was created <strong>without</strong> <code>--include-gpu</code>, GPU configuration will be skipped even if the target has an NVIDIA GPU. Create a new package with <code>--include-gpu</code> to enable GPU support.</p>
 </div>
+<h3 id="native-nvidia-driver-and-several-gpus">Native NVIDIA driver and several GPUs</h3>
+<p>An external worker uses the <strong>native NVIDIA driver</strong> of the machine (NVML is available). This differs from the KubeMaster <abbr title="Virtual Machine">VM</abbr>, which reaches the GPU through GPU paravirtualization (<code>/dev/dxg</code>, no NVML), so K2s deploys a separate device plugin for each kind of node. The label <code>gpu-platform</code> tells them apart:</p>
+<table>
+<thead>
+<tr>
+<th>Node</th>
+<th>Label <code>gpu-platform</code></th>
+<th>Device plugin DaemonSet</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>External worker with a native NVIDIA driver</td>
+<td><code>bare-metal</code></td>
+<td><code>nvidia-device-plugin-baremetal</code></td>
+</tr>
+<tr>
+<td>KubeMaster <abbr title="Virtual Machine">VM</abbr>, worker with <code>/dev/dxg</code> (GPU-PV)</td>
+<td><code>wsl</code> (or no label)</td>
+<td><code>nvidia-device-plugin</code></td>
+</tr>
+</tbody>
+</table>
+<p>The bare-metal device plugin</p>
+<ul>
+<li>runs with the RuntimeClass <code>k2s-nvidia</code> (<abbr title="Container Runtime Interface">CRI</abbr>-O runtime handler <code>nvidia</code>), so that the NVIDIA container runtime makes the driver libraries visible to it, and mounts the root file system of the node read-only to find them;</li>
+<li>advertises <strong>every GPU</strong> of the machine as <code>nvidia.com/gpu</code>; with <code>--time-slices N</code> each GPU is offered <code>N</code> times (two GPUs and <code>--time-slices 2</code> result in <code>4</code> slots);</li>
+<li>injects the GPUs into pods through CDI, so pods only declare <code>nvidia.com/gpu</code> and need no <code>runtimeClassName</code>.</li>
+</ul>
+<p><code>k2s node add</code> prepares the node for this: it installs the NVIDIA Container Toolkit, enables CDI in <abbr title="Container Runtime Interface">CRI</abbr>-O, defines the <code>nvidia</code> runtime handler in the drop-in <code>/etc/crio/crio.conf.d/99-nvidia-gpu.conf</code> and generates the CDI specification <code>/etc/cdi/nvidia.yaml</code>. The change to <abbr title="Container Runtime Interface">CRI</abbr>-O is validated and rolled back if <abbr title="Container Runtime Interface">CRI</abbr>-O does not start with it. If the GPU setup fails, the node is added without GPU support (a warning is logged) and no GPU labels are set.</p>
+<p><code>k2s node remove</code> reverts what K2s added: the drop-in, a CDI specification and the Container Toolkit packages only if K2s created them (a toolkit that was installed before stays). The NVIDIA driver is never touched.</p>
+<div class="admonition tip">
+<p class="admonition-title">Check which device plugin serves a node</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="go">kubectl get nodes -L gpu,accelerator,gpu-platform</span>
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="go">kubectl -n gpu-node get pods -o wide</span>
+<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="go">kubectl get node &lt;name&gt; -o jsonpath='{.status.allocatable.nvidia\.com/gpu}'</span>
+</code></pre></div>
+</div>
+<h3 id="relation-to-infra-node-selector">Relation to <code>--infra-node-selector</code></h3>
+<p>Addons such as <code>metrics</code> or <code>monitoring</code> can be pinned with <code>--infra-node-selector</code> to keep their central services (for example on the control plane) away from scale-out workers. The <code>gpu-node</code> addon does not take this option: it deploys only node agents (DaemonSets) that must run on the GPU nodes, and, like the node agents of the other addons, they are not moved by a selector. Which nodes run the device plugin is decided by the node labels (<code>gpu=true</code>, set by <code>k2s node add</code> or by <code>--node</code>).</p>
+<h3 id="linux-host-experimental">Linux host (experimental)</h3>
+<p>On a Linux host the control plane runs natively. <code>k2s addons enable gpu-node</code> applies the device plugin manifests with <code>kubectl</code> and waits until the labeled GPU nodes advertise <code>nvidia.com/gpu</code>; <code>k2s addons disable gpu-node</code> removes them. Add the GPU worker first (<code>k2s node add</code>), then enable the addon:</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="go">k2s node add --ip-addr 192.168.1.50 --username admin --node-package debian13-gpu.zip</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="go">k2s addons enable gpu-node</span>
+<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="go">k2s addons enable gpu-node --time-slices 2</span>
+</code></pre></div>
+<p>The KubeMaster/<abbr title="Windows Subsystem for Linux">WSL</abbr> part of the addon does not exist on a Linux host. Without <code>--node</code> all nodes labeled <code>gpu=true</code> are served. With <code>--node</code> the named workers are prepared first, if they are not yet GPU nodes, and then served:</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="go">k2s addons enable gpu-node --node gpu-worker-a,gpu-worker-b</span>
+</code></pre></div>
+<p>For each named worker that does not have the labels <code>gpu=true</code> and <code>gpu-platform</code> the addon checks over <abbr title="Secure Shell">SSH</abbr> that the NVIDIA driver reports a GPU, installs the NVIDIA Container Toolkit, configures <abbr title="Container Runtime Interface">CRI</abbr>-O (restarts it) and sets the labels, exactly the node-side steps of <code>k2s node add</code>. Use it for a worker that was added without GPU content (node package without <code>--include-gpu</code>, or the driver was installed later). The toolkit is downloaded from the NVIDIA apt repository, so the worker needs internet access; for an air-gapped worker create the node package with <code>--include-gpu</code> and add the worker with it. A worker that already is a GPU node is left as it is. The device plugin is deployed on all nodes labeled <code>gpu=true</code>, as on a Windows host; the time-slicing setting applies to all of them.</p>
 <h3 id="lifecycle-notes">Lifecycle Notes</h3>
 <table>
 <thead>
@@ -3618,15 +3734,15 @@ SPDX-License-Identifier: Apache-2.0
 </tbody>
 </table>
 <h3 id="checking-gpu-workers">Checking GPU Workers</h3>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="gp"># </span>List<span class="w"> </span>all<span class="w"> </span>GPU-capable<span class="w"> </span>nodes
-<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="go">kubectl get nodes -l gpu=true</span>
-<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a>
-<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="gp"># </span>Check<span class="w"> </span>addon<span class="w"> </span>status<span class="w"> </span><span class="o">(</span>includes<span class="w"> </span>external<span class="w"> </span>worker<span class="w"> </span>count<span class="o">)</span>
-<a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a><span class="go">k2s addons status gpu-node</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="gp"># </span>List<span class="w"> </span>all<span class="w"> </span>GPU-capable<span class="w"> </span>nodes
+<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="go">kubectl get nodes -l gpu=true</span>
+<a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>
+<a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a><span class="gp"># </span>Check<span class="w"> </span>addon<span class="w"> </span>status<span class="w"> </span><span class="o">(</span>includes<span class="w"> </span>external<span class="w"> </span>worker<span class="w"> </span>count<span class="o">)</span>
+<a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a><span class="go">k2s addons status gpu-node</span>
 </code></pre></div>
 <hr />
 <h2 id="disabling-the-addon">Disabling the Addon</h2>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="go">k2s addons disable gpu-node</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="go">k2s addons disable gpu-node</span>
 </code></pre></div>
 <p>This removes the Device Plugin and DCGM Exporter DaemonSets, uninstalls the NVIDIA Container Toolkit packages from the Linux <abbr title="Virtual Machine">VM</abbr>, reverts the GRUB boot entry to the default kernel (Hyper-V only), removes the GPU partition adapter from the <abbr title="Virtual Machine">VM</abbr> (Hyper-V only), and removes the <code>gpu=true</code> / <code>accelerator=nvidia</code> node labels.</p>
 <hr />
@@ -3648,16 +3764,24 @@ SPDX-License-Identifier: Apache-2.0
 <td>Only UUID queries work reliably. Power draw, temperature, and utilization queries are not available via dxcore.</td>
 </tr>
 <tr>
-<td><strong>Single GPU only</strong></td>
-<td>Only one physical GPU is exposed to the <abbr title="Virtual Machine">VM</abbr> per K2s node. Multi-GPU passthrough is not supported.</td>
+<td><strong>Single GPU only (KubeMaster)</strong></td>
+<td>Only one physical GPU is exposed to the KubeMaster <abbr title="Virtual Machine">VM</abbr>. External workers with a native NVIDIA driver offer all of their GPUs.</td>
 </tr>
 <tr>
 <td><strong>Hyper-V requirement</strong></td>
 <td>GPU-PV (Hyper-V path) requires Windows 10 version 20H1 (build 19041) or later and a GPU with a WDDM 2.9+ driver.</td>
 </tr>
 <tr>
-<td><strong>Linux host</strong></td>
-<td>External GPU workers are not configured on a Linux host <em>(experimental)</em> yet.</td>
+<td><strong>Linux host</strong> <em>(experimental)</em></td>
+<td>The KubeMaster/<abbr title="Windows Subsystem for Linux">WSL</abbr> setup does not exist; <code>--node</code> accepts worker nodes added with <code>k2s node add</code> only (the control plane of a Linux host is not prepared). See <a href="#linux-host-experimental">Linux host</a>.</td>
+</tr>
+<tr>
+<td><strong>Workers with MIG or vGPU</strong></td>
+<td>Not covered; the device plugin is deployed with its default (non-MIG) configuration.</td>
+</tr>
+<tr>
+<td><strong>Device plugin of a bare-metal worker</strong></td>
+<td>The pod runs unprivileged with the root file system mounted read-only. If a driver layout needs more, the cause is found in the pod log (<code>FAIL_ON_INIT_ERROR=true</code> makes NVML problems visible).</td>
 </tr>
 </tbody>
 </table>

@@ -82,8 +82,9 @@ Initialize-Cni0Interface -VmName $controlPlaneVMHostName -WSL:$WSL
 Write-Log "[$logUseCase] Waiting for control-plane pods to be ready"
 Wait-ForControlPlanePodsReady
 
-# change loopback adapter to private network profile
-# Set-PrivateNetworkProfileForLoopbackAdapter
+# hide the loopback adapter and the cbr0 endpoint, or set them to the private network profile if hiding failed
+Set-PrivateNetworkProfileForLoopbackAdapter
+Set-K2sL2BridgeEndpointHiddenOrPrivate
 
 $endTime = Get-Date
 $durationSeconds = Get-DurationInSeconds -StartTime $startTime -EndTime $endTime

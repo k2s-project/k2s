@@ -182,7 +182,10 @@ function New-ExternalSwitch {
     }
 
     # hide the endpoint interface from firewall network profile evaluation (no-op if not supported)
-    Set-K2sInterfaceHidden -InterfaceAlias $iname | Out-Null
+    $hiddenResult = Set-K2sInterfaceHidden -InterfaceAlias $iname
+    if (-not $hiddenResult.Applied) {
+        Write-Log "[NlmHidden] '$iname' not hidden ($($hiddenResult.Error)), the Private network profile is applied once the cluster is started"
+    }
 }
 
 function Remove-ExternalSwitch () {
@@ -593,7 +596,8 @@ function Clear-K2sAdapterHiddenFlag {
 Disables and enables a network adapter again. The adapter is always enabled again, even if disabling failed.
 
 .OUTPUTS
-$true if the adapter is 'Up' within the timeout, otherwise $false.
+$true if the adapter is 'Up' within the timeout, otherwise $false. The cbr0 host endpoint is also ready when 'Disconnected'
+(a healthy endpoint reports that state), see Test-NetworkL2BridgeReady.
 #>
 function Restart-K2sNetAdapter {
     param (
@@ -628,14 +632,18 @@ function Restart-K2sNetAdapter {
         return $false
     }
 
+    $readyStatuses = @('Up')
+    if ($InterfaceAlias -eq "vEthernet ($(Get-L2BridgeSwitchName)_ep)") {
+        $readyStatuses += 'Disconnected'
+    }
     for ($waited = 0; $waited -lt $TimeoutSeconds; $waited++) {
         $adapter = Get-NetAdapter -Name $InterfaceAlias -IncludeHidden -ErrorAction SilentlyContinue
-        if ($adapter -and $adapter.Status -eq 'Up') {
+        if ($adapter -and $adapter.Status -in $readyStatuses) {
             return $true
         }
         Start-Sleep -Seconds 1
     }
-    Write-Log "[NlmHidden] '$InterfaceAlias' is not 'Up' $TimeoutSeconds seconds after enabling"
+    Write-Log "[NlmHidden] '$InterfaceAlias' is not $($readyStatuses -join '/') $TimeoutSeconds seconds after enabling"
     return $false
 }
 
@@ -769,6 +777,13 @@ function Set-K2sInterfaceHidden {
     if (-not $adapter) {
         Write-Log "[NlmHidden] Interface '$InterfaceAlias' not found, skipping hidden flag."
         return & $newResult $false 'Interface not found' $null
+    }
+
+    # only K2s-owned virtual interfaces are hidden, for netsh as well as for the registry method
+    $allowed = Test-K2sInterfaceRegistryHidingAllowed -InterfaceAlias $InterfaceAlias
+    if (-not $allowed.Allowed) {
+        Write-Log "[NlmHidden] Not hiding '$InterfaceAlias': $($allowed.Reason)"
+        return & $newResult $false $allowed.Reason $null
     }
 
     if (Test-NetshNlmHiddenSupported) {
@@ -907,6 +922,19 @@ function Set-K2sInterfaceHiddenOrPrivate {
     Write-Log "[NlmHidden] Could not hide '$InterfaceAlias' ($($hiddenResult.Error)), falling back to Private network profile"
 
     Set-InterfacePrivate -InterfaceAlias $InterfaceAlias
+}
+
+<#
+.SYNOPSIS
+Makes sure the cbr0 host endpoint is hidden, or Private if hiding is not possible. To be called once the cluster is started.
+#>
+function Set-K2sL2BridgeEndpointHiddenOrPrivate {
+    $endpointAlias = "vEthernet ($(Get-L2BridgeSwitchName)_ep)"
+    if (-not (Get-NetAdapter -Name $endpointAlias -IncludeHidden -ErrorAction SilentlyContinue)) {
+        Write-Log "[NlmHidden] Interface '$endpointAlias' not found, nothing to do."
+        return
+    }
+    Set-K2sInterfaceHiddenOrPrivate -InterfaceAlias $endpointAlias
 }
 
 function Set-IPAddressAndDnsClientServerAddress {
@@ -1421,6 +1449,6 @@ Add-VfpRulesToWindowsNode, Remove-VfpRulesFromWindowsNode, Get-ConfiguredCluster
 Add-VfpRoute, Remove-VfpRoute, Get-VirtualSwitchName, Set-KubeSwitchToPrivate, Invoke-HNSCommand,
 Wait-ForServiceStopped, Wait-ForServiceRunning, Test-KubeSwitchPrivateProfile,
 Add-HostBridgeIpReservation, Remove-HostBridgeIpReservation,
-Test-NetshNlmHiddenSupported, Set-K2sInterfaceHidden, Set-K2sInterfaceHiddenOrPrivate, Test-K2sInterfaceFirewallPosture,
+Test-NetshNlmHiddenSupported, Set-K2sInterfaceHidden, Set-K2sInterfaceHiddenOrPrivate, Set-K2sL2BridgeEndpointHiddenOrPrivate, Test-K2sInterfaceFirewallPosture,
 Set-K2sInterfaceHiddenViaRegistry, Get-K2sAdapterHiddenFlag, Set-K2sAdapterHiddenFlag, Clear-K2sAdapterHiddenFlag,
 Get-K2sAdapterRegistryKey

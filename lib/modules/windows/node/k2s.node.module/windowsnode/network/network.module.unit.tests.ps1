@@ -55,7 +55,7 @@ Describe 'Set-K2sInterfaceHidden' -Tag 'unit', 'ci', 'network' {
         Mock Write-Log {}
         Mock Start-Sleep {}
         Mock Test-NetshNlmHiddenSupported { $true }
-        Mock Get-NetAdapter { [pscustomobject]@{ Name = 'vEthernet (KubeSwitch)' } }
+        Mock Get-NetAdapter { [pscustomobject]@{ Name = 'vEthernet (KubeSwitch)'; Virtual = $true } }
         Mock Invoke-NetshNlm { [pscustomobject]@{ ExitCode = 0; Output = '' } }
         Mock Set-K2sInterfaceHiddenViaRegistry { [pscustomobject]@{ Applied = $false; Restarted = $false; Error = 'registry unavailable' } }
     }
@@ -92,6 +92,24 @@ Describe 'Set-K2sInterfaceHidden' -Tag 'unit', 'ci', 'network' {
     It 'does not call netsh or the registry when the interface does not exist' {
         Mock Get-NetAdapter {}
         (Set-K2sInterfaceHidden -InterfaceAlias 'vEthernet (KubeSwitch)').Applied | Should -BeFalse
+        Should -Invoke Invoke-NetshNlm -Times 0 -Exactly
+        Should -Invoke Set-K2sInterfaceHiddenViaRegistry -Times 0 -Exactly
+    }
+
+    It 'neither calls netsh nor the registry for an interface that is not K2s-owned' {
+        Mock Get-NetAdapter { [pscustomobject]@{ Name = 'Ethernet'; Virtual = $false } }
+        $result = Set-K2sInterfaceHidden -InterfaceAlias 'Ethernet'
+        $result.Applied | Should -BeFalse
+        $result.Error | Should -Match 'not a K2s-owned interface'
+        Should -Invoke Invoke-NetshNlm -Times 0 -Exactly
+        Should -Invoke Set-K2sInterfaceHiddenViaRegistry -Times 0 -Exactly
+    }
+
+    It 'neither calls netsh nor the registry for a K2s-named interface that is not virtual' {
+        Mock Get-NetAdapter { [pscustomobject]@{ Name = 'vEthernet (KubeSwitch)'; Virtual = $false } }
+        $result = Set-K2sInterfaceHidden -InterfaceAlias 'vEthernet (KubeSwitch)'
+        $result.Applied | Should -BeFalse
+        $result.Error | Should -Match 'not a virtual adapter'
         Should -Invoke Invoke-NetshNlm -Times 0 -Exactly
         Should -Invoke Set-K2sInterfaceHiddenViaRegistry -Times 0 -Exactly
     }
@@ -449,6 +467,16 @@ Describe 'Restart-K2sNetAdapter' -Tag 'unit', 'ci', 'network' {
         Mock Enable-NetAdapter { throw 'boom' }
         Restart-K2sNetAdapter -InterfaceAlias 'vEthernet (KubeSwitch)' | Should -BeFalse
         Should -Invoke Enable-NetAdapter -Times 3 -Exactly
+    }
+
+    It 'treats a Disconnected cbr0 host endpoint as ready' {
+        Mock Get-NetAdapter { [pscustomobject]@{ Name = 'vEthernet (cbr0_ep)'; Status = 'Disconnected' } }
+        Restart-K2sNetAdapter -InterfaceAlias 'vEthernet (cbr0_ep)' | Should -BeTrue
+    }
+
+    It 'does not treat a Disconnected KubeSwitch as ready' {
+        Mock Get-NetAdapter { [pscustomobject]@{ Name = 'vEthernet (KubeSwitch)'; Status = 'Disconnected' } }
+        Restart-K2sNetAdapter -InterfaceAlias 'vEthernet (KubeSwitch)' -TimeoutSeconds 3 | Should -BeFalse
     }
 
     It 'returns $false when the adapter does not come up within the timeout' {

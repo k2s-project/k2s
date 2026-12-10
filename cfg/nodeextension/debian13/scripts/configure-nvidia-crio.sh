@@ -7,7 +7,7 @@
 #
 # Configures CRI-O of a node for NVIDIA GPUs:
 #   - enables CDI (device injection by the NVIDIA device plugin, DEVICE_LIST_STRATEGY=cdi-annotations)
-#   - defines the 'nvidia' runtime handler that the RuntimeClass 'nvidia' refers to. The device plugin of
+#   - defines the 'nvidia' runtime handler that the RuntimeClass 'k2s-nvidia' refers to. The device plugin of
 #     nodes with a native NVIDIA driver runs with that RuntimeClass, so that the NVIDIA container runtime
 #     injects the driver libraries (NVML) into it.
 #
@@ -15,7 +15,8 @@
 #
 # Everything is written to one drop-in. CRI-O does not merge the definition of a runtime handler across files,
 # so the script stops if another file already defines the 'nvidia' handler. A configuration that keeps CRI-O
-# from starting is rolled back.
+# from starting is rolled back. An existing drop-in of that name that K2s did not write is not modified; the script
+# stops instead. The CDI directories that CRI-O already uses are kept.
 
 set -euo pipefail
 
@@ -26,6 +27,7 @@ STATE_DIR="${K2S_GPU_STATE_DIR:-/var/lib/k2s-gpu}"
 DROPIN_DIR="$CRIO_CONF_DIR/crio.conf.d"
 DROPIN_FILE="$DROPIN_DIR/99-nvidia-gpu.conf"
 CDI_SPEC="$CDI_DIR/nvidia.yaml"
+DROPIN_MARKER="$STATE_DIR/crio-dropin"
 
 log() { echo "[GpuCrio] $*"; }
 fail() { echo "[GpuCrio] ERROR: $*" >&2; exit 1; }
@@ -60,6 +62,11 @@ for file in "$CRIO_CONF_DIR/crio.conf" "$DROPIN_DIR"/*; do
 done
 [ -z "$conflicts" ] || fail "The nvidia runtime handler is already defined in:$conflicts. Remove it there; K2s writes it to $DROPIN_FILE."
 
+# A drop-in of that name without K2s ownership record is the user's and may contain further settings.
+if { [ -e "$DROPIN_FILE" ] || [ -L "$DROPIN_FILE" ]; } && [ ! -f "$DROPIN_MARKER" ]; then
+    fail "$DROPIN_FILE already exists and was not written by K2s. It is left unchanged; move its settings to another file and remove it, then run this script again."
+fi
+
 # CDI spec of the toolkit. A spec that was already there is not ours and is not removed again on node removal.
 sudo mkdir -p "$CDI_DIR"
 sudo chmod 755 "$CDI_DIR"
@@ -76,6 +83,27 @@ if command -v nvidia-ctk >/dev/null 2>&1; then
     fi
 fi
 
+# CRI-O replaces the whole cdi_spec_dirs list of a lower-priority file, so the directories that are in effect are kept.
+cdi_dirs=()
+add_cdi_dir() {
+    local dir
+    for dir in "${cdi_dirs[@]}"; do
+        [ "$dir" != "$1" ] || return 0
+    done
+    cdi_dirs+=("$1")
+}
+while IFS= read -r dir; do
+    [ -z "$dir" ] || add_cdi_dir "${dir//\"/}"
+done < <(sudo crio config 2>/dev/null \
+    | awk '/^[[:space:]]*cdi_spec_dirs[[:space:]]*=/ {on=1} on {print} on && /\]/ {exit}' \
+    | grep -o '"[^"]*"' || true)
+add_cdi_dir "$CDI_DIR"
+add_cdi_dir /var/run/cdi
+cdi_spec_dirs=''
+for dir in "${cdi_dirs[@]}"; do
+    cdi_spec_dirs="${cdi_spec_dirs:+$cdi_spec_dirs, }\"$dir\""
+done
+
 new_file="$(mktemp)"
 backup_file=''
 cleanup() {
@@ -87,9 +115,9 @@ trap cleanup EXIT
 cat > "$new_file" <<EOF
 [crio.runtime]
 enable_cdi = true
-cdi_spec_dirs = ["$CDI_DIR", "/var/run/cdi"]
+cdi_spec_dirs = [$cdi_spec_dirs]
 
-# 'nvidia' runtime handler, referenced by the 'nvidia' RuntimeClass.
+# 'nvidia' runtime handler, referenced by the 'k2s-nvidia' RuntimeClass.
 [crio.runtime.runtimes.nvidia]
 runtime_path = "$runtime_path"
 runtime_type = "oci"
@@ -105,13 +133,15 @@ rollback() {
     if [ -n "$backup_file" ]; then
         sudo cp -p "$backup_file" "$DROPIN_FILE"
     else
-        sudo rm -f "$DROPIN_FILE"
+        sudo rm -f "$DROPIN_FILE" "$DROPIN_MARKER"
     fi
     sudo systemctl restart crio || true
 }
 
 sudo mkdir -p "$DROPIN_DIR"
 sudo install -m 0644 "$new_file" "$DROPIN_FILE"
+sudo mkdir -p "$STATE_DIR"
+sudo touch "$DROPIN_MARKER"
 log "Written $DROPIN_FILE (nvidia runtime: $runtime_path, monitor: $conmon_path)"
 
 if ! validation="$(sudo crio config 2>&1 >/dev/null)"; then

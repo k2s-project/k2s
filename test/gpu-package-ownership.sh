@@ -55,6 +55,8 @@ sudo() {
     rm) shift; command rm "$@"; return ;;
     tee) shift; command tee "$@"; return ;;
     install) shift; command install "$@"; return ;;
+    mktemp) shift; command mktemp "$@"; return ;;
+    chmod) shift; command chmod "$@"; return ;;
     gpg)
       shift
       while [[ $# -gt 0 ]]; do
@@ -113,7 +115,7 @@ export MOCK_STATUS_FILE="$status_file" MOCK_OWNERSHIP_FILE="$ownership_file" MOC
 export MOCK_CONFIG_FILES_PACKAGE=nvidia-container-runtime
 export MOCK_PREEXISTING_PACKAGE=nvidia-container-toolkit-base
 export K2S_GPU_STATE_DIR="$test_dir/state"
-export K2S_GPU_APT_PROXY_CONF="$test_dir/apt-proxy.conf"
+export K2S_GPU_APT_PROXY_CONF="$test_dir/apt-proxy-XXXXXX"
 export K2S_GPU_NVIDIA_KEYRING="$test_dir/nvidia-keyring.gpg"
 export K2S_GPU_NVIDIA_SOURCES="$test_dir/nvidia-sources.list"
 export GPU_INSTALLER="$installer"
@@ -133,7 +135,16 @@ if ! bash -c 'source "$GPU_INSTALLER"' _ "$test_dir/packages" ''; then fail 'off
 [[ "$(cat "$ownership_file")" == nvidia-container-toolkit ]] \
   || fail 'ownership record included preexisting config-files/held packages or retained an absent package'
 grep -q '^dpkg ' "$mock_log" || fail 'offline dpkg installation was not exercised'
+grep -q '^dpkg .*--force-confold' "$mock_log" || fail 'offline dpkg installation did not preserve existing conffiles'
+grep -q '^apt-get --fix-broken .*--no-download' "$mock_log" || fail 'offline dependency repair may download packages'
 pass 'records absent toolkit packages before offline installation and prunes uninstalled packages'
+
+# A held, fully installed toolkit is ready and must not be reinstalled.
+printf 'nvidia-container-toolkit\thold ok installed\n' > "$status_file"
+: > "$mock_log"
+if ! bash -c 'source "$GPU_INSTALLER"' _ '' ''; then fail 'held toolkit installation was rejected'; fi
+[[ ! -s "$mock_log" ]] || fail 'held toolkit installation was reinstalled'
+pass 'accepts a held, fully installed toolkit'
 
 # A repository-fetch failure happens before the ownership record is created.
 printf 'libnvidia-container1\tinstall ok installed\n' > "$status_file"
@@ -142,7 +153,7 @@ printf 'libnvidia-container1\tinstall ok installed\n' > "$status_file"
 export MOCK_CURL_FAIL=true
 if bash -c 'source "$GPU_INSTALLER"' _ '' 'http://proxy.invalid:8080'; then fail 'online repository failure unexpectedly succeeded'; fi
 [[ ! -e "$ownership_file" ]] || fail 'repository-fetch failure recorded packages never offered for install'
-[[ ! -e "$test_dir/apt-proxy.conf" ]] || fail 'repository-fetch failure left the temporary proxy configuration'
+[[ -z "$(compgen -G "$test_dir/apt-proxy-*")" ]] || fail 'repository-fetch failure left the temporary proxy configuration'
 unset MOCK_CURL_FAIL
 pass 'does not retain ownership for packages when online fetch fails before installation'
 
@@ -153,7 +164,7 @@ printf 'libnvidia-container1\n' > "$status_file"
 if ! bash -c 'source "$GPU_INSTALLER"' _ '' 'http://proxy.invalid:8080'; then fail 'online GPU package install did not complete'; fi
 grep -q '^apt-get install ' "$mock_log" || fail 'online apt install was not exercised'
 [[ "$(cat "$ownership_file")" == nvidia-container-toolkit ]] || fail 'online install retained absent package ownership'
-[[ ! -e "$test_dir/apt-proxy.conf" ]] || fail 'online install left the temporary proxy configuration'
+[[ -z "$(compgen -G "$test_dir/apt-proxy-*")" ]] || fail 'online install left the temporary proxy configuration'
 [[ -e "$test_dir/state/apt-repository" && -e "$test_dir/state/apt-keyring" ]] || fail 'online install did not record ownership of the repository files it created'
 pass 'records package ownership before the intentional online installation path'
 
@@ -232,4 +243,4 @@ if bash "$test_dir/reset-isolated.sh"; then fail 'failed toolkit purge reported 
 [[ -s "$test_dir/reset-state/toolkit-packages" ]] || fail 'failed toolkit purge erased ownership state'
 pass 'preserves ownership state after a failed package removal'
 
-printf 'Passed=7 Failed=0\n'
+printf 'Passed=9 Failed=0\n'

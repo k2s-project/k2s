@@ -274,7 +274,7 @@ An external worker uses the **native NVIDIA driver** of the machine (NVML is ava
 
 The bare-metal device plugin
 
-- runs with the RuntimeClass `nvidia` (CRI-O runtime handler `nvidia`), so that the NVIDIA container runtime makes the driver libraries visible to it, and mounts the root file system of the node read-only to find them;
+- runs with the RuntimeClass `k2s-nvidia` (CRI-O runtime handler `nvidia`), so that the NVIDIA container runtime makes the driver libraries visible to it, and mounts the root file system of the node read-only to find them;
 - advertises **every GPU** of the machine as `nvidia.com/gpu`; with `--time-slices N` each GPU is offered `N` times (two GPUs and `--time-slices 2` result in `4` slots);
 - injects the GPUs into pods through CDI, so pods only declare `nvidia.com/gpu` and need no `runtimeClassName`.
 

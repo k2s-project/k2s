@@ -188,6 +188,8 @@ jobs:
         run: |
           set -euo pipefail
           source .github/scripts/linux-cluster-gpu-env.sh
+          # The guest network needs iptables (NAT and forwarding); a minimal runner does not have it.
+          command -v iptables >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends iptables
           cp_vm prepare
           cp_vm start
           cp_vm wait-ssh

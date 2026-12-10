@@ -12,6 +12,8 @@
 #   online:  from the NVIDIA apt repository (an empty PackagesPath), through the optional proxy
 #
 # Usage: bash install-nvidia-gpu-packages.sh <PackagesPath> [<Proxy>]
+#        A <Proxy> of '-' reads the proxy URL from the first line of stdin, which keeps credentials out of
+#        the process arguments.
 #
 # What this script adds to the node is recorded per package in /var/lib/k2s-gpu/toolkit-packages before
 # installation, so partial failures remain removable and pre-existing packages are left alone.
@@ -20,8 +22,13 @@ set -euo pipefail
 
 PACKAGES_PATH="${1:-}"
 PROXY="${2:-}"
+if [ "$PROXY" = - ]; then
+    IFS= read -r PROXY || PROXY=''
+fi
 STATE_DIR="${K2S_GPU_STATE_DIR:-/var/lib/k2s-gpu}"
-APT_PROXY_CONF="${K2S_GPU_APT_PROXY_CONF:-/etc/apt/apt.conf.d/95k2s-proxy}"
+APT_PROXY_CONF_TEMPLATE="${K2S_GPU_APT_PROXY_CONF:-/etc/apt/apt.conf.d/95k2s-gpu-proxy-XXXXXX}"
+APT_PROXY_CONF=''
+DPKG_CONF_OPTIONS=(--force-confdef --force-confold)
 NVIDIA_KEYRING="${K2S_GPU_NVIDIA_KEYRING:-/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg}"
 NVIDIA_SOURCES="${K2S_GPU_NVIDIA_SOURCES:-/etc/apt/sources.list.d/nvidia-container-toolkit.list}"
 ONLINE_PACKAGES=(libnvidia-container1 libnvidia-container-tools nvidia-container-runtime nvidia-container-toolkit)
@@ -31,7 +38,11 @@ log() { echo "[GpuInstall] $*"; }
 fail() { echo "[GpuInstall] ERROR: $*" >&2; exit 1; }
 
 is_installed() {
-    [ "$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)" = 'install ok installed' ]
+    local status selection error state
+    status=$(dpkg-query -W -f='${Status}' "$1" 2>/dev/null || true)
+    read -r selection error state <<< "$status"
+    # The selection state may be 'hold' for a working installation.
+    [ "$error" = ok ] && [ "$state" = installed ]
 }
 
 toolkit_ready() {
@@ -124,27 +135,30 @@ if [ "${#debs[@]}" -gt 0 ]; then
     # Multi-pass dpkg: the alphabetical order can place a package before its dependencies are configured.
     for pass in 1 2 3; do
         log "dpkg install pass $pass"
-        sudo DEBIAN_FRONTEND=noninteractive dpkg --force-confnew -i "${debs[@]}" 2>&1 || true
+        sudo DEBIAN_FRONTEND=noninteractive dpkg "${DPKG_CONF_OPTIONS[@]}" -i "${debs[@]}" 2>&1 || true
     done
-    sudo DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y --no-remove 2>&1 || true
+    sudo DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y --no-remove --no-download \
+        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold 2>&1 || true
 else
     log 'Installing the NVIDIA container toolkit from the NVIDIA apt repository (online)'
     curl_proxy=()
-    apt_proxy_configured=false
-    if [ -n "$PROXY" ]; then
-        curl_proxy=(-x "$PROXY")
-        printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$PROXY" "$PROXY" | sudo tee "$APT_PROXY_CONF" >/dev/null
-        apt_proxy_configured=true
-    fi
-    # The temporary apt proxy must not stay on a long-lived node.
+    # The temporary apt proxy must not stay on a long-lived node. Its cleanup is registered before credentials are written.
     stage_dir=''
     remove_apt_proxy() {
         [ -z "$stage_dir" ] || rm -rf "$stage_dir"
-        if [ "$apt_proxy_configured" = true ]; then
+        if [ -n "$APT_PROXY_CONF" ]; then
             sudo rm -f "$APT_PROXY_CONF"
         fi
     }
     trap remove_apt_proxy EXIT
+    if [ -n "$PROXY" ]; then
+        curl_proxy=(-x "$PROXY")
+        # A unique file readable by root only, because the proxy URL may contain credentials.
+        APT_PROXY_CONF=$(sudo mktemp --suffix=.conf "$APT_PROXY_CONF_TEMPLATE") \
+            || fail 'Could not create the temporary APT proxy configuration.'
+        sudo chmod 0600 "$APT_PROXY_CONF" || fail 'Could not restrict the temporary APT proxy configuration.'
+        printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$PROXY" "$PROXY" | sudo tee "$APT_PROXY_CONF" >/dev/null
+    fi
 
     stage_dir=$(mktemp -d) || fail 'Could not create a staging directory for the NVIDIA repository files.'
 

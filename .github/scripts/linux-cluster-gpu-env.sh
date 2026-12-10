@@ -12,6 +12,7 @@
 CP_VM_DIR="${CP_VM_DIR:-$RUNNER_TEMP/vm-cp-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}}"
 CP_IP=10.10.0.10
 GPU_HOST_IP=10.10.0.1
+GPU_SUBNET=10.10.0.0/24
 GPU_BRIDGE=k2s-br0
 GPU_CP_TAP=k2s-tap-cp
 GPU_NETWORK_OWNERSHIP_FILE="$CP_VM_DIR/host-network-ownership"
@@ -66,6 +67,12 @@ gpu_preflight() {
   [ ! -e /var/lib/k2s-gpu ] || fail '/var/lib/k2s-gpu exists: a previous K2s GPU setup was not removed.'
   ! ip link show "$GPU_BRIDGE" >/dev/null 2>&1 || fail "Network bridge $GPU_BRIDGE exists: a previous run did not clean up."
   ! ip link show "$GPU_CP_TAP" >/dev/null 2>&1 || fail "Tap device $GPU_CP_TAP exists: a previous run did not clean up."
+  # The guest network must not compete with a network the runner is already connected to.
+  local overlap
+  overlap=$({ ip -4 route show root "$GPU_SUBNET"; ip -4 route show to match "$GPU_HOST_IP" | grep -v '^default' || true; } 2>/dev/null)
+  [ -z "$overlap" ] || fail "The runner already has routes that overlap the guest network $GPU_SUBNET: $(echo "$overlap" | tr '\n' ';')"
+  ! ip -o -4 addr show 2>/dev/null | grep -qE "[[:space:]]inet ${GPU_HOST_IP//./\\.}/" \
+    || fail "The address $GPU_HOST_IP is already assigned on the runner."
   [ ! -s "$GPU_NETWORK_OWNERSHIP_FILE" ] || fail 'A host-network ownership record exists; a previous run did not clean up.'
 
   return "$failures"

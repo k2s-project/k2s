@@ -76,13 +76,13 @@ Describe 'GPU worker node (Windows host)' -Tag 'unit', 'ci', 'gpu' {
         }
 
         It 'sends the script with LF line endings to the node and succeeds when it succeeds' {
-            Mock -ModuleName $script:moduleName Invoke-CmdOnVmViaSSHKey { [pscustomobject]@{ Success = $true; Output = 'configured' } }
+            Mock -ModuleName $script:moduleName Invoke-CmdOnVmViaSSHKey { [pscustomobject]@{ Success = $true; Output = @('configured', 'K2S_GPU_CRIO_CONFIGURED') } }
 
             InModuleScope $script:moduleName { Set-CrioGpuConfiguration -UserName 'remote' -IpAddress '10.0.0.2' }
 
             Should -Invoke -ModuleName $script:moduleName Invoke-CmdOnVmViaSSHKey -Exactly 1 -ParameterFilter {
                 $UserName -eq 'remote' -and $IpAddress -eq '10.0.0.2' -and $NoLog -and $IgnoreErrors -and
-                $CmdToExecute -match "^echo '([A-Za-z0-9+/=]+)' \| base64 -d \| bash$" -and
+                $CmdToExecute -match "^echo '([A-Za-z0-9+/=]+)' \| base64 -d \| bash && echo K2S_GPU_CRIO_CONFIGURED$" -and
                 ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches[1])) -ceq "#!/bin/bash`necho configured`n")
             }
         }
@@ -92,6 +92,13 @@ Describe 'GPU worker node (Windows host)' -Tag 'unit', 'ci', 'gpu' {
 
             { InModuleScope $script:moduleName { Set-CrioGpuConfiguration -UserName 'remote' -IpAddress '10.0.0.2' } } |
                 Should -Throw '*conmon was not found*'
+        }
+
+        It 'fails when the node reports success without the success marker' {
+            Mock -ModuleName $script:moduleName Invoke-CmdOnVmViaSSHKey { [pscustomobject]@{ Success = $true; Output = '[GpuCrio] ERROR: CRI-O did not start' } }
+
+            { InModuleScope $script:moduleName { Set-CrioGpuConfiguration -UserName 'remote' -IpAddress '10.0.0.2' } } |
+                Should -Throw '*CRI-O did not start*'
         }
 
         It 'fails without contacting the node when the script is missing' {

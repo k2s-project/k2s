@@ -26,7 +26,8 @@ readonly K2S_NODE_GPU_PACKAGES_ARCHIVE_DIR='packages/debian13/nvidia-gpu'
 # Prints the number of NVIDIA GPUs the driver of the node reports; 0 if there is none. Never fails.
 k2s_node_gpu_count() {
   local output count
-  output=$(k2s_node_ssh 'command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L 2>/dev/null' 2>/dev/null </dev/null || true)
+  # nvidia-smi of a GPU-PV (WSL) worker is in /usr/lib/wsl/lib, which is not in the PATH of a non-interactive SSH session.
+  output=$(k2s_node_ssh 'for smi in nvidia-smi /usr/lib/wsl/lib/nvidia-smi /usr/bin/nvidia-smi /usr/local/bin/nvidia-smi; do if command -v "$smi" >/dev/null 2>&1; then "$smi" -L 2>/dev/null; exit; fi; done' 2>/dev/null </dev/null || true)
   count=$(grep -c '^GPU [0-9]*:' <<< "$output" || true)
   printf '%s\n' "${count:-0}"
 }
@@ -76,7 +77,8 @@ k2s_node_gpu_setup() {
     packages_path="$K2S_NODE_GPU_PACKAGES_DIR"
   fi
   k2s_log INFO "[GPU] Installing the NVIDIA container toolkit on $K2S_NODE_IP ($([[ -n $packages_path ]] && echo 'from the node package' || echo 'online'))."
-  k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-nvidia-gpu-packages.sh $(printf '%q %q' "$packages_path" "$proxy")" 2>&1 \
+  # The proxy may contain credentials: it goes through stdin, not through process arguments.
+  printf '%s\n' "$proxy" | k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-nvidia-gpu-packages.sh $(printf '%q -' "$packages_path")" 2>&1 \
     | k2s_node_mask_proxy "$proxy" | k2s_log_output \
     || { k2s_log ERROR "[GPU] Installing the NVIDIA container toolkit failed on $K2S_NODE_IP."; return 1; }
 

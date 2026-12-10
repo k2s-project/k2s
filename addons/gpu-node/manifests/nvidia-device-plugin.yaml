@@ -168,10 +168,12 @@ spec:
 # RuntimeClass of the NVIDIA container runtime. The bare-metal device plugin runs with it so that
 # libnvidia-ml (NVML) and nvidia-smi are injected into its container. The matching 'nvidia' runtime
 # handler is added to the CRI-O configuration of the node by 'k2s node add' (monitor_path included).
+# The class has an addon-specific name, so that disabling the addon never removes a RuntimeClass 'nvidia'
+# that other GPU workloads of the cluster may use.
 apiVersion: node.k8s.io/v1
 kind: RuntimeClass
 metadata:
-  name: nvidia
+  name: k2s-nvidia
 handler: nvidia
 ---
 # Device plugin for nodes with a native NVIDIA driver (external Linux workers with discrete GPUs).
@@ -195,7 +197,7 @@ spec:
       labels:
         k8s-app: nvidia-device-plugin-baremetal
     spec:
-      runtimeClassName: nvidia
+      runtimeClassName: k2s-nvidia
       tolerations:
       - key: nvidia.com/gpu
         operator: Exists

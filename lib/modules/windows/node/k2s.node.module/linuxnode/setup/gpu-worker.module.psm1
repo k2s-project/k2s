@@ -325,7 +325,7 @@ function Set-CrioGpuConfiguration {
     Write-Log "[GPU] Configuring CRI-O for GPU support on $IpAddress" -Console
 
     # The configuration is done by the node-extension script that 'k2s node add' of a Linux host uses as well: it
-    # enables CDI, defines the 'nvidia' runtime handler (incl. monitor_path) that RuntimeClass 'nvidia' refers to,
+    # enables CDI, defines the 'nvidia' runtime handler (incl. monitor_path) that RuntimeClass 'k2s-nvidia' refers to,
     # validates the result and rolls it back if CRI-O does not start with it.
     $scriptPath = Get-GpuCrioConfigurationScriptPath
     if (!(Test-Path -Path $scriptPath)) {
@@ -335,9 +335,12 @@ function Set-CrioGpuConfiguration {
     # The script is sent as base64 to avoid all shell quoting issues when passing through SSH; line endings must be LF.
     $scriptContent = (Get-Content -Path $scriptPath -Raw) -replace "`r`n", "`n"
     $scriptBase64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($scriptContent))
-    $result = Invoke-CmdOnVmViaSSHKey -CmdToExecute "echo '$scriptBase64' | base64 -d | bash" -UserName $UserName -IpAddress $IpAddress -NoLog -IgnoreErrors
+    # The SSH helper can report success for a failed remote command that printed output, so success also needs a
+    # marker that is only printed after the script exited successfully.
+    $successMarker = 'K2S_GPU_CRIO_CONFIGURED'
+    $result = Invoke-CmdOnVmViaSSHKey -CmdToExecute "echo '$scriptBase64' | base64 -d | bash && echo $successMarker" -UserName $UserName -IpAddress $IpAddress -NoLog -IgnoreErrors
     $result.Output | Write-Log
-    if (!$result.Success) {
+    if (!$result.Success -or (($result.Output | Out-String) -notmatch "(?m)^\s*$successMarker\s*$")) {
         throw "[GPU] Configuring CRI-O for GPU support failed on $IpAddress. $($result.Output | Select-Object -Last 3)"
     }
 
@@ -468,9 +471,11 @@ function Set-GpuNodeLabels {
         "$script:GpuPlatformLabel=$Platform"
     )
 
-    foreach ($label in $labels) {
-        $result = & $kubectl label node $NodeName.ToLower() $label --overwrite 2>&1
-        Write-Log "[GPU] Applied label '$label': $result"
+    # One request, so that a node is never left with only some of the labels.
+    $result = & $kubectl label node $NodeName.ToLower() @labels --overwrite 2>&1
+    Write-Log "[GPU] Applied labels '$($labels -join ' ')': $result"
+    if ($LASTEXITCODE -ne 0) {
+        throw "[GPU] Labeling node '$NodeName' as GPU-capable failed. $result"
     }
 
     Write-Log "[GPU] Node '$NodeName' labeled as GPU-capable" -Console

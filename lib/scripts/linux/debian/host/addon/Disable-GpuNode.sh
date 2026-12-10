@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Disables the 'gpu-node' addon on a native Linux host: removes the NVIDIA device plugin, its time-slicing
-# configuration and the 'nvidia' RuntimeClass (all defined in addons/gpu-node/manifests/nvidia-device-plugin.yaml, which
+# configuration and the 'k2s-nvidia' RuntimeClass (all defined in addons/gpu-node/manifests/nvidia-device-plugin.yaml, which
 # includes the gpu-node namespace). Counterpart of addons/gpu-node/Disable.ps1. Invoked by 'k2s addons disable gpu-node'.
 #
 # The nodes keep their GPU preparation (container toolkit, CRI-O configuration, labels), which belongs to the node and

@@ -22,6 +22,8 @@ BeforeAll {
     function Set-InterfacePrivate { param($InterfaceAlias) }
     function Get-ControlPlaneNodeDefaultSwitchName { 'KubeSwitch' }
     function Get-L2BridgeSwitchName { 'cbr0' }
+    function Get-L2BridgeAdapterOverride { '' }
+    function Get-L2BridgeName { 'Loopbackk2s' }
     function Disable-NetAdapter { [CmdletBinding()] param($Name, [switch]$IncludeHidden, $Confirm) }
     function Enable-NetAdapter { [CmdletBinding()] param($Name, [switch]$IncludeHidden, $Confirm) }
 }
@@ -463,9 +465,9 @@ Describe 'Restart-K2sNetAdapter' -Tag 'unit', 'ci', 'network' {
         Should -Invoke Enable-NetAdapter -Times 1 -Exactly
     }
 
-    It 'retries enabling and then gives up' {
+    It 'retries enabling and then throws' {
         Mock Enable-NetAdapter { throw 'boom' }
-        Restart-K2sNetAdapter -InterfaceAlias 'vEthernet (KubeSwitch)' | Should -BeFalse
+        { Restart-K2sNetAdapter -InterfaceAlias 'vEthernet (KubeSwitch)' } | Should -Throw '*could not be enabled*'
         Should -Invoke Enable-NetAdapter -Times 3 -Exactly
     }
 
@@ -566,11 +568,33 @@ Describe 'Set-K2sInterfaceHiddenViaRegistry' -Tag 'unit', 'ci', 'network' {
         Should -Invoke Clear-K2sAdapterHiddenFlag -Times 1 -Exactly
     }
 
-    It 'does not clear a flag it did not set itself' {
+    It 'does not clear a flag it did not set itself, but still restores the adapter' {
         Mock Set-K2sAdapterHiddenFlag { [pscustomobject]@{ Applied = $true; Changed = $false; RegistryPath = 'HKLM:\fake\0014'; PreviousCharacteristics = 0xA9; Error = $null } }
         $script:postures = @(@{ IsHidden = $true; IsAcceptable = $false; CurrentCategory = 'Public' })
         (Set-K2sInterfaceHiddenViaRegistry -InterfaceAlias 'vEthernet (KubeSwitch)').Applied | Should -BeFalse
         Should -Invoke Clear-K2sAdapterHiddenFlag -Times 0 -Exactly
+        Should -Invoke Restart-K2sNetAdapter -Times 2 -Exactly
+    }
+
+    It 'restores the adapter and reverts the flag when enabling it fails after the restart' {
+        $script:postures = @(@{ IsHidden = $true; IsAcceptable = $false; CurrentCategory = 'Public' })
+        $script:restartCalls = 0
+        Mock Restart-K2sNetAdapter {
+            $script:restartCalls++
+            if ($script:restartCalls -eq 1) { throw 'could not be enabled' }
+            $true
+        }
+        $result = Set-K2sInterfaceHiddenViaRegistry -InterfaceAlias 'vEthernet (KubeSwitch)'
+        $result.Applied | Should -BeFalse
+        $result.Error | Should -Match 'could not be enabled'
+        Should -Invoke Clear-K2sAdapterHiddenFlag -Times 1 -Exactly
+        Should -Invoke Restart-K2sNetAdapter -Times 2 -Exactly
+    }
+
+    It 'throws when the adapter cannot be restored' {
+        $script:postures = @(@{ IsHidden = $true; IsAcceptable = $false; CurrentCategory = 'Public' })
+        Mock Restart-K2sNetAdapter { throw 'could not be enabled' }
+        { Set-K2sInterfaceHiddenViaRegistry -InterfaceAlias 'vEthernet (KubeSwitch)' } | Should -Throw '*Restoring*'
     }
 
     It 'does nothing with -WhatIf' {
@@ -578,5 +602,19 @@ Describe 'Set-K2sInterfaceHiddenViaRegistry' -Tag 'unit', 'ci', 'network' {
         $result.Applied | Should -BeFalse
         Should -Invoke Set-K2sAdapterHiddenFlag -Times 0 -Exactly
         Should -Invoke Restart-K2sNetAdapter -Times 0 -Exactly
+    }
+}
+
+Describe 'Get-K2sHidableInterfaceAliases' -Tag 'unit', 'ci', 'network' {
+    It 'includes the loopback adapter switch under the name resolved by Get-L2BridgeName' {
+        Mock Get-L2BridgeName { 'Loopbackk2s3' }
+        Get-K2sHidableInterfaceAliases | Should -Contain 'vEthernet (Loopbackk2s3)'
+    }
+
+    It 'rejects the L2 bridge adapter when an override is configured' {
+        Mock Get-L2BridgeAdapterOverride { 'Loopbackk2s' }
+        Mock Get-L2BridgeName { 'Loopbackk2s' }
+        Get-K2sHidableInterfaceAliases | Should -Not -Contain 'vEthernet (Loopbackk2s)'
+        Get-K2sHidableInterfaceAliases | Should -Contain 'vEthernet (cbr0_ep)'
     }
 }

@@ -319,6 +319,8 @@ Describe 'Startup Default Switch validation' -Tag 'unit', 'ci', 'network' {
         function Invoke-HNSCommand {}
         function Test-NetworkL2BridgeReady {}
         function Confirm-LoopbackAdapterIP {}
+        function Start-K8sNetworkingServices {}
+        function Set-K2sNetworkHidingAfterRecovery {}
 
         $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..\..\..')).Path
         $startupPath = Join-Path $repoRoot 'lib\scripts\windows\host\system\startup\Start-System.ps1'
@@ -351,6 +353,17 @@ Describe 'Startup Default Switch validation' -Tag 'unit', 'ci', 'network' {
 
         Assert-MockCalled Test-DefaultSwitch -Times 1 -Exactly -ParameterFilter { $ResolveConflict -and $SwitchObservationSeconds -eq 120 }
         Assert-MockCalled Test-DefaultSwitch -Times 1 -Exactly -ParameterFilter { -not $ResolveConflict -and -not $SwitchObservationSeconds }
+    }
+
+    It 'reconciles the hidden adapters after the post-reboot networking recovery' {
+        Mock Get-Service { [pscustomobject]@{ Status = 'Stopped' } }
+        Mock Start-K8sNetworkingServices
+        Mock Set-K2sNetworkHidingAfterRecovery
+
+        & $startupBody
+
+        Assert-MockCalled Start-K8sNetworkingServices -Times 1 -Exactly
+        Assert-MockCalled Set-K2sNetworkHidingAfterRecovery -Times 1 -Exactly
     }
 
     It 'validates only once before the already-running early return' {

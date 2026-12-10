@@ -335,16 +335,21 @@ Returns the aliases of the K2s-owned virtual interfaces that may be hidden throu
 
 .DESCRIPTION
 The registry method writes to HKLM, so it is restricted to the interfaces K2s creates itself: the KubeSwitch,
-the cbr0 host endpoint and the loopback adapter switch. Everything else (physical NICs, the WSL switch, an
+the cbr0 host endpoint and the loopback adapter switch (whatever name Get-L2BridgeName resolves to, unless an
+L2 bridge adapter override is configured). Everything else (physical NICs, the WSL switch, an
 external switch bound to a real NIC when the L2 bridge adapter is overridden, adapters hidden by their driver)
 is rejected.
 #>
 function Get-K2sHidableInterfaceAliases {
-    return @(
+    $aliases = @(
         "vEthernet ($(Get-ControlPlaneNodeDefaultSwitchName))",
-        "vEthernet ($(Get-L2BridgeSwitchName)_ep)",
-        'vEthernet (Loopbackk2s)'
+        "vEthernet ($(Get-L2BridgeSwitchName)_ep)"
     )
+    # with an L2 bridge adapter override the switch is bound to a real NIC, so it must never be hidden
+    if (-not (Get-L2BridgeAdapterOverride)) {
+        $aliases += "vEthernet ($(Get-L2BridgeName))"
+    }
+    return $aliases
 }
 
 <#
@@ -596,7 +601,7 @@ function Clear-K2sAdapterHiddenFlag {
 Disables and enables a network adapter again. The adapter is always enabled again, even if disabling failed.
 
 .OUTPUTS
-$true if the adapter is 'Up' within the timeout, otherwise $false. The cbr0 host endpoint is also ready when 'Disconnected'
+$true if the adapter is 'Up' within the timeout, otherwise $false. Throws if the adapter cannot be enabled again. The cbr0 host endpoint is also ready when 'Disconnected'
 (a healthy endpoint reports that state), see Test-NetworkL2BridgeReady.
 #>
 function Restart-K2sNetAdapter {
@@ -629,7 +634,7 @@ function Restart-K2sNetAdapter {
         }
     }
     if (-not $enabled) {
-        return $false
+        throw "Adapter '$InterfaceAlias' could not be enabled again after it was disabled, enable it manually"
     }
 
     $readyStatuses = @('Up')
@@ -708,9 +713,15 @@ function Set-K2sInterfaceHiddenViaRegistry {
             if (-not $cleared.Applied) {
                 Write-Log "[NlmHidden] Reverting the registry change for '$InterfaceAlias' failed: $($cleared.Error)"
             }
-            elseif ($restarted) {
-                # give Windows the chance to classify the adapter again
+        }
+        # the adapter is restored whether or not the flag was changed by this call, it must not stay disabled
+        if ($restarted) {
+            # give Windows the chance to classify the adapter again
+            try {
                 Restart-K2sNetAdapter -InterfaceAlias $InterfaceAlias -TimeoutSeconds $TimeoutSeconds | Out-Null
+            }
+            catch {
+                throw "Restoring '$InterfaceAlias' after the failed hiding attempt failed: $($_.Exception.Message)"
             }
         }
         & $newResult $false $restarted $Reason
@@ -730,7 +741,19 @@ function Set-K2sInterfaceHiddenViaRegistry {
     if (-not $posture.IsAcceptable) {
         Write-Log "[NlmHidden] '$InterfaceAlias' is hidden but still has the network profile '$($posture.CurrentCategory)', restarting the adapter"
         $restarted = $true
-        if (-not (Restart-K2sNetAdapter -InterfaceAlias $InterfaceAlias -TimeoutSeconds $TimeoutSeconds)) {
+        $restartError = $null
+        $isUp = $false
+        try {
+            $isUp = Restart-K2sNetAdapter -InterfaceAlias $InterfaceAlias -TimeoutSeconds $TimeoutSeconds
+        }
+        catch {
+            $restartError = $_.Exception.Message
+        }
+        if ($restartError) {
+            # the adapter is still disabled: revert, try to restore it once more and surface the error if that fails
+            return & $revert "adapter could not be enabled after the restart ($restartError)"
+        }
+        if (-not $isUp) {
             return & $revert "adapter is not 'Up' after the restart"
         }
         Start-Sleep -Seconds $SettleSeconds

@@ -56,3 +56,4 @@ ginkgo --label-filter="unit" <dir-with-test-suites>
 | **setup=\<setup name\>** | *K2s* setup type must match, e.g. *setup=k2s*                                                                              |
 | **system-running**       | test requires *K2s* to be started/running                                                                                  |
 | **system-stopped**       | test requires *K2s* to be stopped                                                                                          |
+| **linux-host**           | e2e suite verified on a native *Linux* host; `test/execute_all_tests.sh` runs only suites with this label                  |

@@ -76,6 +76,7 @@ var (
 	InstallCmd = &cobra.Command{
 		Use:     "install",
 		Short:   fmt.Sprintf("Installs '%s' K8s cluster on the host machine", kind),
+		Args:    cobra.NoArgs,
 		RunE:    install,
 		Example: example,
 	}

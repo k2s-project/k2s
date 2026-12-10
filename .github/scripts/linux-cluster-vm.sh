@@ -162,9 +162,22 @@ EOF
 }
 
 # Bridge, overlay and NAT for the bridge-mode guests. Idempotent, so every guest's start can call it.
+network_resource_owned() {
+  [[ -n "${VM_NETWORK_OWNERSHIP_FILE:-}" && -f "$VM_NETWORK_OWNERSHIP_FILE" ]] \
+    && grep -Fxq "$1" "$VM_NETWORK_OWNERSHIP_FILE"
+}
+
+record_network_ownership() {
+  [[ -n "${VM_NETWORK_OWNERSHIP_FILE:-}" ]] || return 0
+  printf '%s\n' "$1" >> "$VM_NETWORK_OWNERSHIP_FILE"
+}
+
 network_up() {
   if ! ip link show "$VM_BRIDGE" >/dev/null 2>&1; then
     sudo ip link add "$VM_BRIDGE" type bridge
+    record_network_ownership bridge
+  elif [[ -n "${VM_NETWORK_OWNERSHIP_FILE:-}" ]] && ! network_resource_owned bridge; then
+    die "Refusing to use pre-existing bridge $VM_BRIDGE with an ownership record enabled."
   fi
   sudo ip link set "$VM_BRIDGE" mtu "$VM_NET_MTU" up
 
@@ -175,16 +188,32 @@ network_up() {
   fi
 
   if [[ "$VM_BRIDGE_GATEWAY" == yes ]]; then
-    sudo sysctl -q -w net.ipv4.ip_forward=1
-    sudo iptables -t nat -C POSTROUTING -s "$VM_BRIDGE_SUBNET" ! -d "$VM_BRIDGE_SUBNET" -j MASQUERADE 2>/dev/null \
-      || sudo iptables -t nat -A POSTROUTING -s "$VM_BRIDGE_SUBNET" ! -d "$VM_BRIDGE_SUBNET" -j MASQUERADE
+    local ip_forward
+    ip_forward="$(sysctl -n net.ipv4.ip_forward)"
+    if [[ "$ip_forward" != 1 ]]; then
+      sudo sysctl -q -w net.ipv4.ip_forward=1
+      record_network_ownership "ip-forward:$ip_forward"
+    fi
+    if ! sudo iptables -t nat -C POSTROUTING -s "$VM_BRIDGE_SUBNET" ! -d "$VM_BRIDGE_SUBNET" -j MASQUERADE 2>/dev/null; then
+      sudo iptables -t nat -A POSTROUTING -s "$VM_BRIDGE_SUBNET" ! -d "$VM_BRIDGE_SUBNET" -j MASQUERADE
+      record_network_ownership nat-rule
+    fi
   fi
   # The runner's FORWARD policy may drop traffic it does not know about, so accept the bridge explicitly.
-  sudo iptables -C FORWARD -i "$VM_BRIDGE" -j ACCEPT 2>/dev/null || sudo iptables -I FORWARD -i "$VM_BRIDGE" -j ACCEPT
-  sudo iptables -C FORWARD -o "$VM_BRIDGE" -j ACCEPT 2>/dev/null || sudo iptables -I FORWARD -o "$VM_BRIDGE" -j ACCEPT
+  if ! sudo iptables -C FORWARD -i "$VM_BRIDGE" -j ACCEPT 2>/dev/null; then
+    sudo iptables -I FORWARD -i "$VM_BRIDGE" -j ACCEPT
+    record_network_ownership forward-in-rule
+  fi
+  if ! sudo iptables -C FORWARD -o "$VM_BRIDGE" -j ACCEPT 2>/dev/null; then
+    sudo iptables -I FORWARD -o "$VM_BRIDGE" -j ACCEPT
+    record_network_ownership forward-out-rule
+  fi
 
   if ! ip link show "$VM_TAP" >/dev/null 2>&1; then
     sudo ip tuntap add dev "$VM_TAP" mode tap user "$(id -un)"
+    record_network_ownership tap
+  elif [[ -n "${VM_NETWORK_OWNERSHIP_FILE:-}" ]] && ! network_resource_owned tap; then
+    die "Refusing to use pre-existing tap device $VM_TAP with an ownership record enabled."
   fi
   sudo ip link set "$VM_TAP" mtu "$VM_NET_MTU" master "$VM_BRIDGE" up
 }

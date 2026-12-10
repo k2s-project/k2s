@@ -1,5 +1,5 @@
 <!--
-SPDX-FileCopyrightText: © 2025 The K2s Authors
+SPDX-FileCopyrightText: © 2026 The K2s Authors
 
 SPDX-License-Identifier: Apache-2.0
 -->
@@ -148,6 +148,7 @@ Each addon folder (`addons/<name>/`, optionally with implementation subfolders) 
 - Skip lists live in one place: `Get-DefaultSkipLists` in `New-K2sDelta.Skip.ps1` (large artifacts such as VHDX, MSI, archives, plus cluster-specific config). Extend it there.
 - Debian diff: boot a temporary VM from the KubeMaster VHDX → SSH → `dpkg-query` → Added/Removed/Changed; offline acquisition via `Invoke-GuestDebAcquisition`.
 - Staging output includes `delta-manifest.json` (camelCase keys) and optionally `debian-delta/*`.
+- A delta never changes the Linux container runtime or ships the containerd stack: the manifest records `LinuxContainerdStack` of the target, and containerd clusters/workers reject a delta whose stack differs (`Test-DeltaLinuxRuntimeCompatibility`). Runtime changes go through a full `k2s system upgrade`.
 
 ## 8. Build & CI Workflows
 

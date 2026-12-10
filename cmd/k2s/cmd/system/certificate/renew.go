@@ -15,7 +15,7 @@ import (
 
 var (
 	example = `
-# Trigger certificate renewal only when certificates are expired or missing
+# Trigger certificate renewal only when certificates are expired
 k2s system certificate renew
 # Trigger certificate renewal always
 k2s system certificate renew --force
@@ -26,8 +26,9 @@ k2s system certificate renew -f
 		Use:   "renew",
 		Short: "Renews Kubernetes certificates (control-plane node only)",
 		Long: `
-Determines if Kubernetes certificates have expired or are missing and renews them.
+Determines if Kubernetes certificates have expired and renews them.
 With the --force option, the certificate renewal is performed irrespective of their expiration status.
+If a certificate is missing, the command fails without renewing any certificate.
 		`,
 		Example: example,
 		RunE:    renewCertificates,

@@ -35,6 +35,8 @@ BeforeAll {
     $definitions = @(
         Get-FunctionDefinition -Path "$PSScriptRoot\renew.ps1" -Name @(
             'Send-ErrorToCli',
+            'Assert-CertificateExpiry',
+            'Test-ControlPlaneAvailability',
             'Invoke-CertificateRenewalInControlPlane',
             'Invoke-WebhookClientCertificateRenewal',
             'Test-ClusterIPWebhookDeployed',
@@ -60,8 +62,12 @@ BeforeAll {
     $script:LockMessage = 'another clusterip-webhook-auth.sh run holds the lock'
 
     function Write-Log { param([string[]]$Messages, [switch]$Console, [switch]$Error) }
-    function Test-SystemAvailability { param([switch]$Structured) }
-    function Assert-CertificateExpiry { }
+    function Get-SetupInfo { }
+    function Get-IsVmRunning { param([string]$Name) }
+    function Get-IsWslRunning { param([string]$Name) }
+    if (-not (Get-Command Get-Service -ErrorAction SilentlyContinue)) {
+        function Get-Service { [CmdletBinding()] param([string]$Name) }
+    }
     function Assert-KubeApiServerHealth { param([int]$MaxWaitSeconds, [int]$RetryIntervalSeconds) }
     function Invoke-CertificateRenewalForKubeletInControlPlane { }
     function Invoke-CertificateRenewalForControlPlanePods { }
@@ -130,9 +136,13 @@ Describe 'renew.ps1 result reporting' -Tag 'unit', 'ci', 'certificate' {
         $MessageType = 'CmdResult'
         $Force = $false
         $script:steps = [System.Collections.Generic.List[string]]::new()
+        $global:isWsl = $false
+        $global:controlPlaneVMHostName = 'kubemaster'
 
         Mock Write-Log { }
-        Mock Test-SystemAvailability { $null }
+        Mock Get-SetupInfo { [pscustomobject]@{ Name = 'k2s'; Error = $null } }
+        Mock Get-IsVmRunning { $true }
+        Mock Get-IsWslRunning { $true }
         Mock Assert-CertificateExpiry { $true }
         Mock Assert-KubeApiServerHealth { $true }
         Mock Invoke-CertificateRenewalForKubeletInControlPlane { }
@@ -355,18 +365,52 @@ Describe 'renew.ps1 result reporting' -Tag 'unit', 'ci', 'certificate' {
     }
 
     Context 'K2s not running' {
-        It 'reports the system error once as a warning and renews nothing' {
-            Mock Test-SystemAvailability { New-Error -Severity Warning -Code 'system-not-running' -Message 'K2s is not running. To interact with the system, please start K2s first.' }
+        It 'reports the system error once as a warning and renews nothing when the control-plane VM is stopped' {
+            Mock Get-IsVmRunning { $false }
 
             $run = Invoke-RenewalUnderTest
 
             $run.Messages.Count | Should -Be 1
             $run.Results[0].Error.Code | Should -BeExactly 'system-not-running'
             $run.Results[0].Error.Severity | Should -Be 3
-            Should -Invoke Test-SystemAvailability -Times 1 -Exactly -ParameterFilter { $Structured }
+            Should -Invoke Get-IsVmRunning -Times 1 -Exactly -ParameterFilter { $Name -ceq 'kubemaster' }
             Should -Invoke Assert-CertificateExpiry -Times 0 -Exactly
             Should -Invoke Invoke-CmdOnControlPlaneViaSSHKey -Times 0 -Exactly
             Should -Invoke Invoke-ClusterIPWebhookAuthCommand -Times 0 -Exactly
+        }
+
+        It 'checks the WSL control plane on a WSL setup' {
+            $global:isWsl = $true
+            Mock Get-IsWslRunning { $false }
+
+            $run = Invoke-RenewalUnderTest
+
+            $run.Results[0].Error.Code | Should -BeExactly 'system-not-running'
+            Should -Invoke Get-IsWslRunning -Times 1 -Exactly -ParameterFilter { $Name -ceq 'kubemaster' }
+            Should -Invoke Get-IsVmRunning -Times 0 -Exactly
+        }
+
+        It 'reports a missing installation and renews nothing' {
+            Mock Get-SetupInfo { [pscustomobject]@{ Name = $null; Error = 'system-not-installed' } }
+
+            $run = Invoke-RenewalUnderTest
+
+            $run.Messages.Count | Should -Be 1
+            $run.Results[0].Error.Code | Should -BeExactly 'system-not-installed'
+            Should -Invoke Get-IsVmRunning -Times 0 -Exactly
+            Should -Invoke Assert-CertificateExpiry -Times 0 -Exactly
+        }
+    }
+
+    Context 'Windows worker services stopped' {
+        It 'renews the certificates since only the control plane is checked' {
+            $Force = $true
+            Mock Get-Service { [pscustomobject]@{ Name = $Name; Status = 'Stopped' } }
+
+            $run = Invoke-RenewalUnderTest
+
+            $run.Results[0].Error | Should -BeNullOrEmpty
+            Should -Invoke Invoke-CertificateRenewalForControlPlanePods -Times 1 -Exactly
         }
     }
 
@@ -439,6 +483,18 @@ Describe 'renew.ps1 renewal steps' -Tag 'unit', 'ci', 'certificate' {
         Mock Invoke-ClusterIPWebhookAuthCommand { throw 'ssh.exe did not end within 120 seconds' }
 
         { Invoke-WebhookClientCertificateRenewal } | Should -Throw 'ClusterIP webhook client certificate renewal failed: ssh.exe did not end within 120 seconds'
+    }
+
+    It 'Assert-CertificateExpiry throws when a certificate is missing' {
+        Mock Invoke-CmdOnControlPlaneViaSSHKey { [pscustomobject]@{ Success = $true; Output = '{"certificates":[{"name":"apiserver","residualTime":0,"missing":true},{"name":"admin.conf","residualTime":100,"missing":false}]}' } }
+
+        { Assert-CertificateExpiry } | Should -Throw "The following certificates are missing: apiserver; 'kubeadm certs renew' cannot create missing certificates, so no certificate was renewed."
+    }
+
+    It 'Assert-CertificateExpiry reports expired certificates' {
+        Mock Invoke-CmdOnControlPlaneViaSSHKey { [pscustomobject]@{ Success = $true; Output = '{"certificates":[{"name":"apiserver","residualTime":0,"missing":false}]}' } }
+
+        Assert-CertificateExpiry | Should -BeFalse
     }
 
     It 'Invoke-CertificateRenewalInControlPlane returns no output when kube-apiserver becomes healthy' {

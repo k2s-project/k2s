@@ -42,7 +42,7 @@ const (
 	expiryMargin         = 30 * time.Second
 	renewedValidity      = 300 * 24 * time.Hour
 	shortKubeadmConfig   = "/tmp/k2s-e2e-kubeadm-short-validity.yaml"
-	expiredCertsOutput   = "The following certificates have expired or are missing"
+	expiredCertsOutput   = "The following certificates have expired"
 	checkExpirationCmd   = "sudo kubeadm certs check-expiration -o json"
 	kubeadmConfigMapPath = "{.data.ClusterConfiguration}"
 )

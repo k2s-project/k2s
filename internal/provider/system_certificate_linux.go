@@ -129,18 +129,29 @@ func (r *linuxCertificateRenewal) certificatesValid() (bool, error) {
 	}
 
 	var expired []linuxCertificateExpiration
+	var missing []string
 	for _, certificate := range info.Certificates {
 		slog.Info("[Certificates] Certificate expiration", "name", certificate.Name, "expiration-date", certificate.ExpirationDate,
 			"residual-time-seconds", certificate.ResidualTime, "missing", certificate.Missing)
-		if certificate.ResidualTime <= 0 || certificate.Missing {
+		switch {
+		case certificate.Missing:
+			missing = append(missing, certificate.Name)
+		case certificate.ResidualTime <= 0:
 			expired = append(expired, certificate)
 		}
 	}
 
+	// 'kubeadm certs renew' skips missing certificates, and restarting the control plane without them would leave
+	// it down.
+	if len(missing) > 0 {
+		return false, fmt.Errorf("the following certificates are missing: %s; 'kubeadm certs renew' cannot create missing certificates, so no certificate was renewed",
+			strings.Join(missing, ", "))
+	}
+
 	if len(expired) > 0 {
-		r.warning("The following certificates have expired or are missing:")
+		r.warning("The following certificates have expired:")
 		for _, certificate := range expired {
-			r.warning(fmt.Sprintf("Certificate Name: %s, Expiration Date: %s, Missing: %t", certificate.Name, certificate.ExpirationDate, certificate.Missing))
+			r.warning(fmt.Sprintf("Certificate Name: %s, Expiration Date: %s", certificate.Name, certificate.ExpirationDate))
 		}
 		return false, nil
 	}
@@ -244,23 +255,22 @@ func (r *linuxCertificateRenewal) controlPlaneNodeName() (string, error) {
 
 // restartControlPlanePods removes the static pods while the kubelet is stopped, so that the kubelet recreates them
 // from their manifests with the renewed certificates when it starts again. Waiting for a running kubelet to stop them
-// is not reliable after a failed start.
-func (r *linuxCertificateRenewal) restartControlPlanePods() error {
+// is not reliable after a failed start. The kubelet is started again on every path, since only it recreates the pods.
+func (r *linuxCertificateRenewal) restartControlPlanePods() (err error) {
 	r.console("Restarting control plane pods...")
-	stdout, stderr, err := r.run(nil, "systemctl", "stop", "kubelet")
-	if err != nil {
-		return linuxCommandError("failed to stop kubelet", err, stdout, stderr)
+	if stdout, stderr, stopErr := r.run(nil, "systemctl", "stop", "kubelet"); stopErr != nil {
+		return linuxCommandError("failed to stop kubelet", stopErr, stdout, stderr)
 	}
+	defer func() {
+		if stdout, stderr, startErr := r.run(nil, "systemctl", "start", "kubelet"); startErr != nil {
+			err = errors.Join(err, linuxCommandError("failed to start kubelet", startErr, stdout, stderr))
+		}
+	}()
 
 	for _, pod := range linuxControlPlaneStaticPods {
 		if err := r.removeStaticPod(pod); err != nil {
 			return err
 		}
-	}
-
-	stdout, stderr, err = r.run(nil, "systemctl", "start", "kubelet")
-	if err != nil {
-		return linuxCommandError("failed to start kubelet", err, stdout, stderr)
 	}
 	return nil
 }

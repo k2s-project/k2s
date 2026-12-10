@@ -7,8 +7,9 @@
 .SYNOPSIS
 Renews the kubernetes certificates
 .DESCRIPTION
-Renews the kubernetes certificates. The renewal is performed only if a certificate has expired or is missing.
-However, the renewal can be enforced explicitly by the user. K2s must be running.
+Renews the kubernetes certificates. The renewal is performed only if a certificate has expired.
+However, the renewal can be enforced explicitly by the user. Missing certificates are reported and nothing is renewed.
+The control plane must be running.
 .PARAMETER Force
 If set to $true, then the certificate renewal is performed irrespective of expiration.
 .EXAMPLE
@@ -52,14 +53,18 @@ function Assert-CertificateExpiry() {
         Write-Log "Name: $($_.name), Expiration Date: $($_.expirationDate), Residual Time: $($_.residualTime), Missing: $($_.missing)"
     }
 
-    $expiredCertificates = $certificatesInfo.certificates | Where-Object {
-        $_.residualTime -le 0 -or $_.missing -eq $true
+    # 'kubeadm certs renew' skips missing certificates, and restarting the control plane without them would leave it down.
+    $missingCertificates = @($certificatesInfo.certificates | Where-Object { $_.missing -eq $true })
+    if ($missingCertificates.Count -gt 0) {
+        throw "The following certificates are missing: $(($missingCertificates | ForEach-Object { $_.name }) -join ', '); 'kubeadm certs renew' cannot create missing certificates, so no certificate was renewed."
     }
 
+    $expiredCertificates = $certificatesInfo.certificates | Where-Object { $_.residualTime -le 0 }
+
     if ($expiredCertificates) {
-        Write-Log "[Warning] The following certificates have expired or are missing:" -Console
+        Write-Log "[Warning] The following certificates have expired:" -Console
         $expiredCertificates | ForEach-Object {
-            Write-Log "Certificate Name: $($_.name), Expiration Date: $($_.expirationDate), Missing: $($_.missing)" -Console
+            Write-Log "Certificate Name: $($_.name), Expiration Date: $($_.expirationDate)" -Console
         }
         return $false
     }
@@ -261,11 +266,30 @@ function Test-ClusterIPWebhookDeployed {
     throw "Could not determine whether the ClusterIP webhook is deployed: the query returned unexpected output ($($lines -join ' ')). The ClusterIP webhook certificates were not renewed."
 }
 
+# Only the control plane is required: expired certificates can stop the Windows worker services, which the renewal repairs.
+function Test-ControlPlaneAvailability {
+    $setupInfo = Get-SetupInfo
+    if ($setupInfo.Error) {
+        return New-Error -Severity Warning -Code $setupInfo.Error -Message 'You have not installed K2s setup yet, please install K2s first.'
+    }
+
+    if ($global:isWsl -eq $true) {
+        $running = Get-IsWslRunning -Name $global:controlPlaneVMHostName
+    }
+    else {
+        $running = Get-IsVmRunning -Name $global:controlPlaneVMHostName
+    }
+    if ($running -ne $true) {
+        return New-Error -Severity Warning -Code (Get-ErrCodeSystemNotRunning) -Message 'K2s is not running. To interact with the system, please start K2s first.'
+    }
+    return $null
+}
+
 # Renews the certificates and reports the result to the CLI exactly once. The renewal steps report failures only by
 # throwing, so that no output of a step can be mistaken for the result of the renewal. K2s is not started: a failed
 # 'k2s start' because of expired certificates still leaves it running for this check.
 function Invoke-CertificateRenewal {
-    $systemError = Test-SystemAvailability -Structured
+    $systemError = Test-ControlPlaneAvailability
     if ($systemError) {
         if ($EncodeStructuredOutput -eq $true) {
             Send-ToCli -MessageType $MessageType -Message @{Error = $systemError }

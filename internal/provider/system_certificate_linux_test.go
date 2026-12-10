@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +33,7 @@ type certificateRenewalFixture struct {
 	running         bool
 	kubeletStopped  bool
 	removedPods     []string
+	failingCommands []string
 }
 
 const (
@@ -100,8 +102,44 @@ var _ = Describe("Linux certificate renewal", Label("unit", "ci", "provider"), f
 		},
 		Entry("when forced", validCertificateExpiration, true),
 		Entry("when a certificate has expired", expiredCertificateExpiration, false),
-		Entry("when a certificate is missing", missingCertificateExpiration, false),
 	)
+
+	DescribeTable("rejects missing certificates before changing anything",
+		func(force bool) {
+			f := newCertificateRenewalFixture(GinkgoT())
+			f.expiration = missingCertificateExpiration
+
+			err := f.renewal.Run(force)
+
+			Expect(err).To(MatchError(ContainSubstring("the following certificates are missing: apiserver")))
+			Expect(f.commands).To(Equal([]string{"kubeadm certs check-expiration -o json"}))
+			Expect(readFixtureFile(f.kubernetesDir, "kubelet.conf")).To(Equal("old-kubelet-config"))
+			Expect(f.webhookRenewals).To(BeEmpty())
+		},
+		Entry("without force", false),
+		Entry("when forced", true),
+	)
+
+	It("starts the kubelet again when a control-plane pod cannot be removed", func() {
+		f := newCertificateRenewalFixture(GinkgoT())
+		f.failingCommands = []string{"crictl --runtime-endpoint " + linuxCRIEndpoint + " rmp pod-etcd"}
+
+		err := f.renewal.Run(true)
+
+		Expect(err).To(MatchError(ContainSubstring("failed to remove the control-plane pod 'etcd'")))
+		Expect(f.kubeletStopped).To(BeFalse())
+		Expect(f.webhookRenewals).To(BeEmpty())
+	})
+
+	It("reports both errors when the kubelet cannot be started again", func() {
+		f := newCertificateRenewalFixture(GinkgoT())
+		f.failingCommands = []string{"crictl --runtime-endpoint " + linuxCRIEndpoint + " rmp pod-etcd", "systemctl start kubelet"}
+
+		err := f.renewal.Run(true)
+
+		Expect(err).To(MatchError(ContainSubstring("failed to remove the control-plane pod 'etcd'")))
+		Expect(err).To(MatchError(ContainSubstring("failed to start kubelet")))
+	})
 
 	It("renews the certificates again after an interrupted renewal removed the kubelet client certificates", func() {
 		f := newCertificateRenewalFixture(GinkgoT())
@@ -176,6 +214,10 @@ func (f *certificateRenewalFixture) run(env []string, name string, args ...strin
 	f.commands = append(f.commands, command)
 	admin := "kubectl --kubeconfig " + filepath.Join(f.kubernetesDir, "admin.conf") + " "
 	crictl := "crictl --runtime-endpoint " + linuxCRIEndpoint + " "
+
+	if slices.Contains(f.failingCommands, command) {
+		return nil, []byte("command failed"), errors.New("exit status 1")
+	}
 
 	switch {
 	case command == "kubeadm certs check-expiration -o json":

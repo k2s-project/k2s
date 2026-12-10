@@ -9,6 +9,13 @@ Import-Module "$PSScriptRoot/../../lib/modules/windows/infra/k2s.infra.module/k2
 
 $success = (Invoke-Kubectl -Params 'rollout', 'status', 'daemonset', 'nvidia-device-plugin', '-n', 'gpu-node', '--timeout=5s').Success
 
+# Nodes with a native NVIDIA driver (external bare-metal workers) are served by a second DaemonSet. It does not exist
+# when the addon was enabled by an earlier version, which must not be reported as a failure.
+$bareMetalDevicePlugin = (Invoke-Kubectl -Params 'get', 'daemonset', 'nvidia-device-plugin-baremetal', '-n', 'gpu-node', '--no-headers', '--ignore-not-found').Output
+if ($success -and ![string]::IsNullOrWhiteSpace($bareMetalDevicePlugin)) {
+    $success = (Invoke-Kubectl -Params 'rollout', 'status', 'daemonset', 'nvidia-device-plugin-baremetal', '-n', 'gpu-node', '--timeout=5s').Success
+}
+
 $isDevicePluginRunningProp = @{Name = 'IsDevicePluginRunning'; Value = $success; Okay = $success }
 if ($isDevicePluginRunningProp.Value -eq $true) {
     $isDevicePluginRunningProp.Message = 'The gpu node is working'

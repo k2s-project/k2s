@@ -5,13 +5,11 @@ package override
 
 import (
 	"errors"
-	"path"
 
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/common"
-	"github.com/k2s-project/k2s/cmd/k2s/utils"
 	cconfig "github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/core/config"
-	"github.com/k2s-project/k2s/internal/providers/powershell"
+	"github.com/k2s-project/k2s/internal/provider"
 	"github.com/k2s-project/k2s/internal/terminal"
 	"github.com/spf13/cobra"
 )
@@ -41,14 +39,17 @@ func listProxyOverrides(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	psCmd := utils.FormatScriptFilePath(path.Join(utils.InstallDir(), "lib", "scripts", "windows", "host", "system", "proxy", "override", "ListProxyOverrides.ps1"))
-	var params []string
-	proxy, err := powershell.ExecutePsWithStructuredResult[*ProxyOverrides](psCmd, "ProxyOverrides", common.NewPtermWriter(), params...)
+	showOutput, err := cmd.Flags().GetBool(common.OutputFlagName)
 	if err != nil {
 		return err
 	}
 
-	for _, v := range proxy.ProxyOverrides {
+	overrides, err := context.Providers().Proxy.ListOverrides(provider.ProxyQueryConfig{ShowOutput: showOutput})
+	if err != nil {
+		return err
+	}
+
+	for _, v := range overrides {
 		terminal.NewTerminalPrinter().Println(v)
 	}
 

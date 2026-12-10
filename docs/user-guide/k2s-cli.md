@@ -737,6 +737,10 @@ k2s system proxy show
 k2s system proxy reset
 ```
 
+On a Linux host, `set`, `reset` and the override changes update the `k2s-httpproxy` service,
+the container runtime proxy configuration and, on mixed-OS setups, the no-proxy list of the
+Windows worker. If the Windows worker is not running, it is updated on the next `k2s start`.
+
 #### system proxy override
 
 Manage no-proxy overrides.

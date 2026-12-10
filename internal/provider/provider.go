@@ -20,6 +20,7 @@ type Registry struct {
 	Node    NodeProvider
 	System  SystemProvider
 	Addon   AddonProvider
+	Proxy   ProxyProvider
 }
 
 // ProviderConfig holds initialization parameters for provider creation.

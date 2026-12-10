@@ -143,6 +143,7 @@ The Go CLI uses a **provider pattern** to abstract all platform-specific operati
 │  NodeProvider      — node add/remove/rename/start/stop   │
 │  SystemProvider    — package, upgrade, backup, check ... │
 │  AddonProvider     — addon lifecycle and commands        │
+│  ProxyProvider     — upstream proxy and no-proxy list    │
 └──────────────┬────────────────────────────┬──────────────┘
                │                            │
 ┌──────────────▼─────────────┐ ┌────────────▼──────────────┐
@@ -169,6 +170,7 @@ The Go CLI uses a **provider pattern** to abstract all platform-specific operati
 | `node.go` | `NodeProvider` — Add, Remove, Rename, Start, Stop |
 | `system.go` | `SystemProvider` — Dump, Upgrade, Package, Reset, ResetNetwork, Compact, Backup, Restore, CertificateRenew, CertificateAutoRotation, Check |
 | `addon.go` | `AddonProvider` — Enable, Disable, List, Status, Export, Import, Backup, ValidateRestore, Restore, RunCommand |
+| `proxy.go` | `ProxyProvider` — Get, Show, ListOverrides, Set, Reset, AddOverrides, DeleteOverrides |
 | `errors.go` | `ErrNotSupported` sentinel, `UnsupportedOperationError`, `NotSupportedError()` helper, `ProviderFailure` |
 | `registry_windows.go` | Build-tagged factory creating Windows providers |
 | `registry_linux.go` | Build-tagged factory creating Linux providers (prints the experimental warning) |

@@ -20,6 +20,7 @@ Command handlers in `cmd/k2s/cmd/` call provider interfaces exclusively, elimina
 | `NodeProvider` | Add, Remove, Rename, Start, Stop | Worker node management |
 | `SystemProvider` | Dump, Upgrade, Package, Reset, ResetNetwork, Compact, Backup, Restore, CertificateRenew, CertificateAutoRotation, Check | System-level operations and read-only health checks |
 | `AddonProvider` | Enable, Disable, List, Status, Export, Import, Backup, ValidateRestore, Restore, RunCommand | Addon lifecycle and addon data backup/restore |
+| `ProxyProvider` | Get, Show, ListOverrides, Set, Reset, AddOverrides, DeleteOverrides | Upstream HTTP proxy and no-proxy list (`k2s system proxy`) |
 
 ## File Layout
 
@@ -31,6 +32,7 @@ provider/
 ├── node.go                 # NodeProvider interface + config types
 ├── system.go               # SystemProvider interface + config types
 ├── addon.go                # AddonProvider interface + config types
+├── proxy.go                # ProxyProvider interface + config types
 ├── errors.go               # ErrNotSupported, UnsupportedOperationError, NotSupportedError(), ProviderFailure
 ├── registry_windows.go     # Build-tagged factory → Windows providers
 ├── registry_linux.go       # Build-tagged factory → Linux providers (prints experimental warning)
@@ -48,13 +50,15 @@ provider/
 ├── system_check_*.go       # Read-only health checks (k2s system check)
 ├── addon_windows.go        # Windows: delegates to PowerShell scripts
 ├── addon_linux.go          # Linux: native kubectl
+├── proxy_windows.go        # Windows: delegates to PowerShell scripts
+├── proxy_linux.go          # Linux: reads proxy.conf in Go; changes via Bash (host/system/proxy/Update-Proxy.sh)
 ├── ps_result_windows.go    # Windows-only: local PS result types (avoids import cycle)
 └── README.md               # This file
 ```
 
 ## Experimental Status
 
-> **Linux host support is experimental.** The Linux providers cover cluster lifecycle (install, start, stop, uninstall, reset), status, image management, addon enable/disable/list/status, node add (online or from an offline node package), removal, start and stop, system dump, backup, restore, certificate operations, health checks, and compaction of the managed Windows worker disk on mixed-OS setups. Not yet available on Linux: system upgrade, compaction on Linux-only setups, full offline packaging, node delta packages, addon export/import, node rename, and image repair. These return an unsupported or not-implemented error. A runtime warning is printed to stderr on every CLI invocation on Linux.
+> **Linux host support is experimental.** The Linux providers cover cluster lifecycle (install, start, stop, uninstall, reset), status, image management, addon enable/disable/list/status, node add (online or from an offline node package), removal, start and stop, system dump, proxy settings (`k2s system proxy`), backup, restore, certificate operations, health checks, and compaction of the managed Windows worker disk on mixed-OS setups. Not yet available on Linux: system upgrade, compaction on Linux-only setups, full offline packaging, node delta packages, addon export/import, node rename, and image repair. These return an unsupported or not-implemented error. A runtime warning is printed to stderr on every CLI invocation on Linux.
 
 ## How It Works
 

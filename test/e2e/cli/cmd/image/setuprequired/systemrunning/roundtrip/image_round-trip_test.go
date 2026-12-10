@@ -43,12 +43,19 @@ var _ = Describe("image round-trip on the Linux node", Ordered, func() {
 	)
 
 	BeforeAll(func(ctx context.Context) {
+		// the round trip starts with a pull from the internet
+		if suite.IsOfflineMode() {
+			Skip("Offline-Mode")
+		}
 		taggedImage = fmt.Sprintf("k2s.local/e2e-image-round-trip:%d", GinkgoRandomSeed())
 		archivePath = filepath.Join(GinkgoT().TempDir(), "image-round-trip.tar")
 		sourceImageExisted = isImageListed(ctx, sourceImage)
 	})
 
 	AfterAll(func(ctx context.Context) {
+		if taggedImage == "" {
+			return
+		}
 		suite.K2sCli().Exec(ctx, "image", "rm", "--name", taggedImage)
 		if !sourceImageExisted {
 			suite.K2sCli().Exec(ctx, "image", "rm", "--name", sourceImage)

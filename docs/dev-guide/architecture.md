@@ -176,6 +176,10 @@ The Go CLI uses a **provider pattern** to abstract all platform-specific operati
 | `registry_linux.go` | Build-tagged factory creating Linux providers (prints the experimental warning) |
 | `ps_result_windows.go` | Windows-only mirror of CLI result types (avoids an import cycle with `cmd/k2s/cmd/common`) |
 
+### No PowerShell on Linux hosts
+
+Linux provider implementations (`*_linux.go`) never import `internal/providers/powershell` and never run PowerShell on the host; they use Go or the Bash scripts and modules under `lib/scripts/linux/` and `lib/modules/linux/`. On mixed-OS Linux setups, commands for the managed Windows worker VM are sent over SSH by `lib/modules/linux/node/windows-worker.sh` and run inside that Windows VM. `test/native-linux-layout.sh` enforces this rule.
+
 ### How It Works
 
 1. During CLI initialisation (`PersistentPreRunE` in `cmd/k2s/cmd/cmd.go`), a `provider.Registry` is created via `provider.NewRegistry(config)`. The build-tagged factory selects Windows or Linux implementations.

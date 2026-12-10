@@ -214,7 +214,7 @@ function CheckKubeSwitchInExpectedState() {
         return $false
     }
     if (-not $posture.IsAcceptable) {
-        Write-Log "$switchAlias is neither hidden nor set to private (category: $($posture.CurrentCategory))."
+        Write-Log "$switchAlias firewall posture is not acceptable (hidden: $($posture.IsHidden), network category: $($posture.CurrentCategory)); it must be hidden or Private."
         return $false
     }
     $if = Get-NetIPAddress -InterfaceAlias $switchAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue

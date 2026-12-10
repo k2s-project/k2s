@@ -12,9 +12,18 @@ SPDX-License-Identifier: Apache-2.0
 location (Public/Private/Domain), so firewall and security policies that are bound to network profiles are not
 affected by the *K2s* cluster network.
 
-The interfaces are hidden with the Windows command `netsh nlm set hidden`, which is available on newer Windows
-versions only. *K2s* checks if the command exists. If it does not, or if hiding fails, *K2s* behaves as before and
-sets the network profile of the interfaces to `Private`.
+*K2s* hides an interface in this order and stops at the first method that works:
+
+1. The Windows command `netsh nlm set hidden`, which is available on newer Windows versions only. *K2s* checks if
+   the command exists.
+2. If the command does not exist or fails, *K2s* sets the hidden flag (`NCF_HIDDEN`, `0x8`) in the `Characteristics`
+   value of the adapter's registry key under
+   `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\<nnnn>` and restarts the
+   adapter. Windows keeps the network location of an adapter that is already up until the adapter is restarted, so
+   the restart is part of the method; it only happens if the interface still has a Public or Domain location and
+   briefly interrupts traffic over that interface. The result is verified. If it cannot be verified, the registry
+   change is reverted. This method is used only for the three interfaces named above, never for physical adapters.
+3. If both fail, *K2s* behaves as before and sets the network profile of the interface to `Private`.
 
 Hidden interfaces are not listed by `Get-NetAdapter` unless `-IncludeHidden` is specified:
 
@@ -23,8 +32,16 @@ Get-NetAdapter -IncludeHidden | Where-Object Name -like 'vEthernet (*'
 netsh nlm set hidden alias "vEthernet (KubeSwitch)" action unhide category private
 ```
 
-The second command reverts the hiding of an interface. The interfaces are hidden again on the next `k2s start`.
-The diagnostics created by `k2s system dump` include the hidden adapters.
+The second command reverts the hiding of an interface that was hidden with `netsh`. For an interface hidden through
+the registry, clear the flag and restart the adapter (in a PowerShell session with the *K2s* node module loaded):
+
+```powershell
+Clear-K2sAdapterHiddenFlag -InterfaceAlias 'vEthernet (KubeSwitch)'
+Restart-NetAdapter -Name 'vEthernet (KubeSwitch)' -IncludeHidden
+```
+
+The interfaces are hidden again on the next `k2s start`. The diagnostics created by `k2s system dump` include the
+hidden adapters and their registry flag.
 
 ## Hyper-V control-plane startup
 

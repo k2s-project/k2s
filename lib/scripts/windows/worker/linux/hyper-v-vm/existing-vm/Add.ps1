@@ -93,7 +93,7 @@ if (-not $kubeSwitchProfile.IsAcceptable) {
     $interfaceAlias = $kubeSwitchProfile.InterfaceAlias
     
     $errorMsg = @"
-Precondition not met: KubeSwitch is neither hidden nor set to 'Private' (current network category: '$category').
+Precondition not met: KubeSwitch is not acceptable (hidden: $($kubeSwitchProfile.IsHidden), network category: '$category'); it must be hidden or set to 'Private'.
 
 To fix this, run the following command in an elevated PowerShell:
     netsh nlm set hidden alias "$interfaceAlias" action hide category private

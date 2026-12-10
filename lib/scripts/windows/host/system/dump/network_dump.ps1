@@ -49,8 +49,13 @@ route print | Out-String | Write-OutputIntoDumpFile -DumpFilePath $networkOutfil
 
 Get-NetConnectionProfile | Out-String | Write-OutputIntoDumpFile -DumpFilePath $networkOutfile -Description "Get-NetConnectionProfile" -Separator $lineBreak
 
-Get-NetAdapter -IncludeHidden | Where-Object { $_.Name -like 'vEthernet (*' } | Format-List Name, InterfaceDescription, ifIndex, Status, HiddenInterface | Out-String `
+Get-NetAdapter -IncludeHidden | Where-Object { $_.Name -like 'vEthernet (*' } | Format-List Name, InterfaceDescription, ifIndex, Status, Hidden | Out-String `
 | Write-OutputIntoDumpFile -DumpFilePath $networkOutfile -Description "Get-NetAdapter -IncludeHidden (vEthernet)" -Separator $lineBreak
+
+# NCF_HIDDEN bit in the adapter registry keys (used when 'netsh nlm set hidden' is not available)
+Get-NetAdapter -IncludeHidden | Where-Object { $_.Name -like 'vEthernet (*' } | ForEach-Object { Get-K2sAdapterHiddenFlag -InterfaceAlias $_.Name } `
+| Format-List InterfaceAlias, RegistryPath, Characteristics, IsHiddenFlagSet, Error | Out-String `
+| Write-OutputIntoDumpFile -DumpFilePath $networkOutfile -Description "Adapter registry hidden flag (vEthernet)" -Separator $lineBreak
 
 Get-NetRoute -IncludeAllCompartments | Sort-Object RouteMetric | Out-String `
 | Write-OutputIntoDumpFile -DumpFilePath $networkOutfile -Description "Get-NetRoute" -Separator $lineBreak

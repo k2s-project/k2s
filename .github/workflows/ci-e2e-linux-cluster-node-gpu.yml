@@ -1,0 +1,567 @@
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Linux-host cluster with an external bare-metal amd64 worker that has NVIDIA GPUs (the gpu-node addon on a worker
+# with a native NVIDIA driver and NVML). Counterpart of ci-e2e-linux-cluster-node-arm64.yml.
+#
+# The GPU cannot be handed to a nested guest, so the worker is the runner itself:
+# - Job 'gpu-node-package' (GitHub-hosted, Debian 13 container) builds the amd64 node package with --include-gpu.
+# - Job 'install-add-and-check' runs on a SELF-HOSTED runner (see 'Runner requirements'). The control plane is a
+#   Debian 13 KVM guest on the runner's bridge (10.10.0.0/24); K2s is installed there with --linux-only (same setup
+#   as ci-e2e-linux-cluster.yml). The runner joins as worker with 'k2s node add --ip-addr 10.10.0.1'.
+# - Checked: the node is Ready with the labels gpu=true, accelerator=nvidia and gpu-platform=bare-metal; the addon
+#   'gpu-node' deploys the bare-metal device plugin (DaemonSet nvidia-device-plugin-baremetal) and not the WSL one;
+#   nvidia.com/gpu allocatable equals the number of GPUs that nvidia-smi reports; pods see their allocated GPUs
+#   and run a CUDA vectorAdd sample after both joins;
+#   'k2s stop/start --node'; time-slicing (2 replicas per GPU).
+# - 'k2s node remove' must restore the runner: Kubernetes packages, CRI-O drop-in, CDI spec and (if K2s installed
+#   it) the NVIDIA container toolkit are gone; the NVIDIA driver is untouched. The worker is then added again
+#   online (no node package) and removed once more.
+#
+# Runner requirements (the run refuses to start otherwise, see .github/scripts/linux-cluster-gpu-env.sh):
+# - Debian 13, amd64, native NVIDIA driver (nvidia-smi lists the GPUs), usable /dev/kvm, passwordless sudo, sshd
+#   running, internet access, no Kubernetes/CRI-O installed. Several GPUs are supported and checked.
+# - The run installs QEMU tools on the runner, creates the bridge k2s-br0 and firewall rules and removes them again.
+# - Labels come from the repository variable K2S_GPU_RUNNER_LABELS, a JSON array such as
+#   ["self-hosted","linux","x64","gpu"]. Without the variable this default is used, so a manual run waits for such a
+#   runner. The workflow is not part of the nightly (ci-e2e-nightly.yml) and runs on manual start only.
+# - The runner must be disposable: joining it runs the node hardening (masks the automatic APT timers, purges selected
+#   packages, prunes documentation), which neither node removal nor teardown reverts. Reimage it after each run and
+#   set the repository variable K2S_GPU_RUNNER_DISPOSABLE to true; the preflight refuses to run otherwise.
+# - K2S_GPU_CUDA_SAMPLE_IMAGE must name a vectorAdd image compatible with the runner's GPU and driver.
+# - GitHub-hosted GPU runners (larger runners) are Ubuntu-based and are not covered: K2s needs a Debian 13 host.
+
+name: CI - E2E Linux Cluster with NVIDIA GPU Node (offline and online)
+
+on:
+  workflow_dispatch:
+  # Prepared for a call from ci-e2e-nightly.yml; not used there at the moment.
+  workflow_call:
+    inputs:
+      run:
+        description: 'Nightly repetition number used to distinguish artifacts.'
+        type: number
+        required: false
+        default: 1
+
+permissions:
+  contents: read
+env:
+  GPU_CUDA_SAMPLE_IMAGE: ${{ vars.K2S_GPU_CUDA_SAMPLE_IMAGE }}
+
+# One runner machine: runs must not overlap.
+concurrency:
+  group: k2s-linux-cluster-node-gpu
+  cancel-in-progress: false
+
+jobs:
+  gpu-node-package:
+    name: Build the amd64 node package with GPU support
+    runs-on: ubuntu-24.04
+    # GitHub does not offer a Debian host image, so the job runs inside a Debian 13 (trixie) container: the k2s CLI
+    # checks /etc/os-release (ID=debian, VERSION_ID=13) and APT must resolve against Debian 13.
+    container:
+      image: debian:trixie
+    timeout-minutes: 60
+    steps:
+      # Runs before checkout: the Debian image has no git/unzip/sudo, and the k2s download scripts call sudo.
+      - name: Install build prerequisites
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git gnupg skopeo sudo unzip
+          mkdir -p /run/lock
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Trust the checked-out workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Set up node package workspace
+        run: echo "NODE_PACKAGE_ROOT=$RUNNER_TEMP/k2s-node-package-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build the Linux k2s CLI
+        run: |
+          cd cmd/k2s
+          go build -o /tmp/k2s-cli .
+
+      - name: Build the amd64 node package (with GPU packages)
+        run: |
+          version="$(tr -d '\r\n[:space:]' < VERSION)"
+          rm -rf "$NODE_PACKAGE_ROOT"
+          mkdir -p "$NODE_PACKAGE_ROOT/out"
+          sudo install -m 755 /tmp/k2s-cli "$GITHUB_WORKSPACE/k2s"
+          sudo "$GITHUB_WORKSPACE/k2s" system package --node-package --os debian13 --arch amd64 --include-gpu \
+            --target-dir "$NODE_PACKAGE_ROOT/out" \
+            --name "k2s-${version}-node-debian13-amd64.zip"
+
+      - name: Verify package contents
+        run: |
+          zip_path="$(find "$NODE_PACKAGE_ROOT/out" -maxdepth 1 -name 'k2s-*-node-debian13-amd64.zip' | head -n 1)"
+          test -n "$zip_path" || { echo "::error::no node package was built"; exit 1; }
+          mkdir -p "$NODE_PACKAGE_ROOT/extract"
+          unzip -q "$zip_path" -d "$NODE_PACKAGE_ROOT/extract"
+          for part in kubernetes buildah nvidia-gpu; do
+            find "$NODE_PACKAGE_ROOT/extract/packages/debian13/$part" -name '*.deb' 2>/dev/null | grep -q . \
+              || { echo "::error::the package has no .deb files in packages/debian13/$part"; exit 1; }
+          done
+          for toolkit in nvidia-container-toolkit libnvidia-container1; do
+            find "$NODE_PACKAGE_ROOT/extract/packages/debian13/nvidia-gpu" -name "${toolkit}_*.deb" | grep -q . \
+              || { echo "::error::the GPU packages lack $toolkit"; exit 1; }
+          done
+          # The device plugin image is what runs on the GPU node, so it must be part of an offline package.
+          find "$NODE_PACKAGE_ROOT/extract/images" -name '*nvidia*' | grep -q . \
+            || { echo "::error::the package has no NVIDIA image archive"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debian13-amd64-gpu-node-package-${{ inputs.run || 1 }}
+          path: ${{ env.NODE_PACKAGE_ROOT }}/out/*.zip
+          retention-days: 14
+
+  install-add-and-check:
+    name: Control plane (KVM guest) and bare-metal GPU worker (runner)
+    needs: gpu-node-package
+    runs-on: ${{ fromJSON(vars.K2S_GPU_RUNNER_LABELS || '["self-hosted","linux","x64","gpu"]') }}
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        timeout-minutes: 10
+        with:
+          persist-credentials: false
+
+      - name: Preflight (refuses a runner that is not a clean GPU worker)
+        id: preflight
+        timeout-minutes: 5
+        env:
+          K2S_GPU_RUNNER_DISPOSABLE: ${{ vars.K2S_GPU_RUNNER_DISPOSABLE }}
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          # Joining the runner runs the node hardening (masked APT timers, purged packages), which a node removal does not undo.
+          [ "${K2S_GPU_RUNNER_DISPOSABLE:-}" = true ] || { echo '::error::The node hardening permanently alters the runner. Set the repository variable K2S_GPU_RUNNER_DISPOSABLE to true to confirm that the runner is disposable and reimaged after each run'; exit 1; }
+          test -n "$GPU_CUDA_SAMPLE_IMAGE" || { echo '::error::Set K2S_GPU_CUDA_SAMPLE_IMAGE to a vectorAdd image compatible with the runner GPU and driver'; exit 1; }
+          gpu_preflight
+          gpu_record_baseline
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        timeout-minutes: 10
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Build K2s executables (linux/amd64)
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          bash build.sh
+          for binary in k2s bin/httpproxy bin/dnsproxy bin/cloudinitisobuilder bin/yaml2json; do
+            test -x "$binary" || { echo "::error::Build did not produce $binary"; exit 1; }
+          done
+          file k2s | grep -q 'ELF 64-bit' || { echo "::error::k2s is not a linux/amd64 ELF binary"; exit 1; }
+
+      - name: Download the node package
+        uses: actions/download-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: debian13-amd64-gpu-node-package-${{ inputs.run || 1 }}
+          path: ${{ runner.temp }}/node-package
+
+      - name: Start control-plane guest (KVM, 4 GB)
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          # The guest network needs iptables (NAT and forwarding); a minimal runner does not have it.
+          command -v iptables >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends iptables
+          cp_vm prepare
+          cp_vm start
+          cp_vm wait-ssh
+
+      - name: Prepare control-plane guest (Go toolchain and source tree)
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          go_version=$(awk '/^go /{print $2}' go.mod)
+          {
+            printf 'GO_VERSION=%q\n' "$go_version"
+            cat <<'EOF'
+          cloud-init status --wait || echo 'cloud-init reported errors; continuing'
+          if [ ! -x /usr/local/go/bin/go ]; then
+            curl -fsSL --retry 3 "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz" | sudo tar -C /usr/local -xz
+          fi
+          /usr/local/go/bin/go version
+          EOF
+          } | cp_vm exec
+          tar --exclude=.git -czf "$RUNNER_TEMP/k2s-src.tgz" .
+          cp_vm push "$RUNNER_TEMP/k2s-src.tgz" k2s-src.tgz
+          cp_vm exec <<'EOF'
+          set -euo pipefail
+          mkdir -p ~/k2s
+          tar -xzf ~/k2s-src.tgz -C ~/k2s
+          test -x ~/k2s/k2s
+          EOF
+
+      - name: Install K2s on the control plane (Linux host, linux-only)
+        timeout-minutes: 120
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          {
+            printf 'cd ~/k2s\n'
+            printf 'sudo ./k2s install --linux-only --output\n'
+          } | cp_vm exec
+
+      - name: Verify control plane and system pods
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          cp_vm exec <<'EOF'
+          set -euo pipefail
+          cd ~/k2s
+          sudo ./k2s status --output wide
+          command -v kubectl >/dev/null || { echo 'kubectl is not on PATH for the guest user'; exit 1; }
+          kubectl wait --for=condition=Ready nodes --all --timeout=600s
+          kubectl wait --for=condition=Ready pods --all -n kube-system --timeout=300s
+          EOF
+
+      - name: Authorize the K2s public key for the runner user
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          # The K2s key pair lives on the control-plane guest and never leaves it: only the public half is copied.
+          pubkey_file="$RUNNER_TEMP/k2s-node.pub"
+          cp_vm exec <<'EOF' > "$pubkey_file"
+          set -euo pipefail
+          sudo test -f /root/.ssh/k2s/id_ed25519.pub
+          sudo cat /root/.ssh/k2s/id_ed25519.pub
+          EOF
+          grep -q '^ssh-ed25519 ' "$pubkey_file"
+          install -d -m 700 ~/.ssh
+          # The marker lets the cleanup step remove exactly this line.
+          { cat "$pubkey_file"; } | sed 's/$/ k2s-ci-gpu-e2e/' >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          # The control plane must reach the runner by SSH with that key before node add starts.
+          cp_vm exec <<EOF
+          set -euo pipefail
+          sudo ssh -i /root/.ssh/k2s/id_ed25519 -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            $(id -un)@$GPU_HOST_IP 'sudo -n true && echo "SSH to the runner works"'
+          EOF
+
+      - name: Copy the node package to the control plane
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          zip_path="$(find "$RUNNER_TEMP/node-package" -maxdepth 1 -name 'k2s-*-node-debian13-amd64.zip' | head -n 1)"
+          test -n "$zip_path" || { echo '::error::amd64 GPU node package not found in the artifact'; exit 1; }
+          echo "Node package: $(basename "$zip_path") ($(du -h "$zip_path" | cut -f1))"
+          cp_vm push "$zip_path" node-package.zip
+
+      - name: Add the GPU worker offline from the node package
+        timeout-minutes: 90
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          cp_vm exec <<EOF
+          set -euo pipefail
+          cd ~/k2s
+          sudo ./k2s node add --ip-addr $GPU_HOST_IP --username $(id -un) --node-package /home/debian/node-package.zip --output
+          EOF
+
+      - name: Check the GPU node joined and is labeled
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          {
+            printf 'node=%q\n' "$GPU_NODE_NAME"
+            cat <<'EOF'
+          kube() { sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl "$@"; }
+          kube wait --for=condition=Ready "node/$node" --timeout=900s
+          labels="$(kube get node "$node" -o json | jq -c .metadata.labels)"
+          echo "Labels of $node: $labels"
+          for expected in '.["gpu"] == "true"' '.["accelerator"] == "nvidia"' '.["gpu-platform"] == "bare-metal"' \
+            '.["kubernetes.io/role"] == "worker"' '.["kubernetes.io/arch"] == "amd64"'; do
+            echo "$labels" | jq -e "$expected" >/dev/null || { echo "::error::label check failed: $expected"; exit 1; }
+          done
+          sudo jq -e --arg name "$node" '.nodes | any(.Name == $name and .NodeType == "HOST")' /var/lib/k2s/cluster.json >/dev/null \
+            || { echo "::error::$node has no HOST entry in /var/lib/k2s/cluster.json"; exit 1; }
+          EOF
+          } | cp_vm exec
+          # GPU setup on the runner: runtime handler, CDI, toolkit.
+          sudo crio config 2>/dev/null | grep -q 'runtimes.nvidia' || { echo '::error::CRI-O has no nvidia runtime handler'; exit 1; }
+          test -f /etc/crio/crio.conf.d/99-nvidia-gpu.conf || { echo '::error::the CRI-O NVIDIA drop-in is missing'; exit 1; }
+          command -v nvidia-ctk >/dev/null || { echo '::error::the NVIDIA container toolkit is not installed'; exit 1; }
+          systemctl is-active --quiet crio
+
+      - name: Enable the gpu-node addon and check the device plugin
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          {
+            printf 'node=%q\ngpu_count=%q\n' "$GPU_NODE_NAME" "$GPU_COUNT"
+            cat <<'EOF'
+          cd ~/k2s
+          kube() { sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl "$@"; }
+          sudo ./k2s addons enable gpu-node --output
+          kube -n gpu-node rollout status daemonset/nvidia-device-plugin-baremetal --timeout=300s
+          # The WSL device plugin must not be scheduled on a bare-metal node.
+          test "$(kube -n gpu-node get daemonset nvidia-device-plugin -o jsonpath='{.status.desiredNumberScheduled}')" = 0 \
+            || { echo '::error::the WSL device plugin is scheduled on a bare-metal node'; exit 1; }
+          pods="$(kube -n gpu-node get pods -l k8s-app=nvidia-device-plugin-baremetal --field-selector "spec.nodeName=$node,status.phase=Running" --no-headers | wc -l)"
+          test "$pods" -eq 1 || { echo "::error::expected one running bare-metal device plugin pod on $node, found $pods"; exit 1; }
+          allocatable=0
+          for attempt in $(seq 1 36); do
+            allocatable="$(kube get node "$node" -o json | jq -r '.status.allocatable["nvidia.com/gpu"] // "0"')"
+            if [ "$allocatable" = "$gpu_count" ]; then break; fi
+            sleep 5
+          done
+          test "$allocatable" = "$gpu_count" \
+            || { echo "::error::nvidia.com/gpu allocatable is $allocatable, nvidia-smi reports $gpu_count GPU(s)"; kube -n gpu-node logs -l k8s-app=nvidia-device-plugin-baremetal --tail=50; exit 1; }
+          echo "$node offers $allocatable GPU(s)"
+          EOF
+          } | cp_vm exec
+
+      - name: Verify GPU visibility and CUDA after the offline join
+        timeout-minutes: 50
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          {
+            printf 'cd ~/k2s\nbash .github/scripts/linux-cluster-gpu-workloads.sh %q %q %q offline\n' \
+              "$GPU_NODE_NAME" "$GPU_COUNT" "$GPU_CUDA_SAMPLE_IMAGE"
+          } | cp_vm exec
+
+      - name: Stop and start the GPU worker with k2s stop/start --node
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          {
+            printf 'node=%q\ngpu_count=%q\n' "$GPU_NODE_NAME" "$GPU_COUNT"
+            cat <<'EOF'
+          cd ~/k2s
+          kube() { sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl "$@"; }
+          sudo ./k2s stop --node "$node" --output
+          for attempt in $(seq 1 36); do
+            ready="$(kube get node "$node" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}')"
+            if [ "$ready" != True ]; then break; fi
+            sleep 5
+          done
+          test "$ready" != True || { echo "::error::$node is still Ready 3 minutes after k2s stop --node"; exit 1; }
+          sudo ./k2s start --node "$node" --output
+          kube wait --for=condition=Ready "node/$node" --timeout=900s
+          # The device plugin registers the GPUs again after the restart of the kubelet.
+          allocatable=0
+          for attempt in $(seq 1 60); do
+            allocatable="$(kube get node "$node" -o json | jq -r '.status.allocatable["nvidia.com/gpu"] // "0"')"
+            if [ "$allocatable" = "$gpu_count" ]; then break; fi
+            sleep 5
+          done
+          test "$allocatable" = "$gpu_count" || { echo "::error::after the restart $node offers $allocatable GPU(s), expected $gpu_count"; exit 1; }
+          EOF
+          } | cp_vm exec
+
+      - name: Re-enable the addon for the named node with time-slicing (2 replicas per GPU)
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          {
+            printf 'node=%q\nexpected=%q\n' "$GPU_NODE_NAME" "$((GPU_COUNT * 2))"
+            cat <<'EOF'
+          cd ~/k2s
+          kube() { sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl "$@"; }
+          sudo ./k2s addons disable gpu-node --output
+          # --node prepares a worker that is not a GPU node (yet): without its labels the node counts as unprepared, so
+          # the addon has to set them again (the toolkit and the CRI-O drop-in exist already and are kept).
+          kube label node "$node" gpu- accelerator- gpu-platform-
+          sudo ./k2s addons enable gpu-node --node "$node" --time-slices 2 --output
+          kube get node "$node" -o json | jq -e '.metadata.labels | .["gpu"] == "true" and .["accelerator"] == "nvidia" and .["gpu-platform"] == "bare-metal"' >/dev/null             || { echo "::error::gpu-node --node did not restore the GPU labels of $node"; exit 1; }
+          allocatable=0
+          for attempt in $(seq 1 60); do
+            allocatable="$(kube get node "$node" -o json | jq -r '.status.allocatable["nvidia.com/gpu"] // "0"')"
+            if [ "$allocatable" = "$expected" ]; then break; fi
+            sleep 5
+          done
+          test "$allocatable" = "$expected" || { echo "::error::time-slicing offers $allocatable GPU slot(s), expected $expected"; exit 1; }
+          EOF
+          } | cp_vm exec
+
+      - name: Remove the offline-added GPU worker
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          {
+            printf 'node=%q\n' "$GPU_NODE_NAME"
+            cat <<'EOF'
+          cd ~/k2s
+          sudo ./k2s node remove --name "$node" --output
+          if sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl get node "$node" >/dev/null 2>&1; then
+            echo "::error::$node is still part of the cluster"; exit 1
+          fi
+          if sudo jq -e --arg name "$node" '.nodes // [] | any(.Name == $name)' /var/lib/k2s/cluster.json >/dev/null; then
+            echo "::error::$node is still in /var/lib/k2s/cluster.json"; exit 1
+          fi
+          EOF
+          } | cp_vm exec
+
+      - name: Check the runner is cleaned up
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          gpu_check_worker_cleaned
+
+      - name: Re-add the GPU worker online
+        timeout-minutes: 120
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          {
+            printf 'node=%q\nworker_ip=%q\nworker_user=%q\nexpected=%q\n' "$GPU_NODE_NAME" "$GPU_HOST_IP" "$(id -un)" "$((GPU_COUNT * 2))"
+            cat <<'EOF'
+          cd ~/k2s
+          kube() { sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl "$@"; }
+          sudo ./k2s node add --ip-addr "$worker_ip" --username "$worker_user" --output
+          kube wait --for=condition=Ready "node/$node" --timeout=900s
+          labels="$(kube get node "$node" -o json | jq -c .metadata.labels)"
+          echo "$labels" | jq -e '.["gpu"] == "true" and .["accelerator"] == "nvidia" and .["gpu-platform"] == "bare-metal"' >/dev/null \
+            || { echo "::error::GPU labels are missing after the online add: $labels"; exit 1; }
+          # The addon is still enabled (time-slicing), so the device plugin serves the re-added node again.
+          kube -n gpu-node rollout status daemonset/nvidia-device-plugin-baremetal --timeout=300s
+          allocatable=0
+          for attempt in $(seq 1 60); do
+            allocatable="$(kube get node "$node" -o json | jq -r '.status.allocatable["nvidia.com/gpu"] // "0"')"
+            if [ "$allocatable" = "$expected" ]; then break; fi
+            sleep 5
+          done
+          test "$allocatable" = "$expected" || { echo "::error::after the online add $node offers $allocatable GPU slot(s), expected $expected"; exit 1; }
+          EOF
+          } | cp_vm exec
+
+      - name: Verify GPU visibility and CUDA after the online join
+        timeout-minutes: 40
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          {
+            printf 'cd ~/k2s\nbash .github/scripts/linux-cluster-gpu-workloads.sh %q %q %q online\n' \
+              "$GPU_NODE_NAME" "$GPU_COUNT" "$GPU_CUDA_SAMPLE_IMAGE"
+          } | cp_vm exec
+
+      - name: Remove the online-added GPU worker
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          {
+            printf 'node=%q\n' "$GPU_NODE_NAME"
+            cat <<'EOF'
+          cd ~/k2s
+          sudo ./k2s node remove --name "$node" --output
+          if sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl get node "$node" >/dev/null 2>&1; then
+            echo "::error::$node is still part of the cluster"; exit 1
+          fi
+          sudo ./k2s addons disable gpu-node --output
+          EOF
+          } | cp_vm exec
+
+      - name: Check the runner is cleaned up
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          gpu_check_worker_cleaned
+
+      - name: Remove the worker if the run failed before it did
+        if: ${{ always() && steps.preflight.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          set -uo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          # Leaves the runner usable for the next run: a node that is still joined blocks the preflight.
+          if [ -f "$CP_VM_DIR/qemu.pid" ] && { [ -d /var/lib/k2s-gpu ] || command -v kubelet >/dev/null 2>&1; }; then
+            echo "The runner still carries worker content; removing the node."
+            {
+              printf 'node=%q\n' "$(gpu_node_name)"
+              cat <<'EOF'
+          cd ~/k2s
+          sudo ./k2s node remove --name "$node" --output
+          EOF
+            } | cp_vm exec || true
+          fi
+
+      - name: Collect diagnostics (control plane and runner)
+        if: ${{ always() }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          set -uo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          out="$RUNNER_TEMP/k2s-results-export"
+          mkdir -p "$out"
+          cp_vm exec <<'EOF' || true
+          set -uo pipefail
+          sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl get nodes -o wide --show-labels > ~/cluster-nodes.txt 2>&1
+          sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl get pods -A -o wide > ~/cluster-pods.txt 2>&1
+          sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl get events -A --sort-by=.lastTimestamp > ~/cluster-events.txt 2>&1
+          sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl -n gpu-node logs -l 'k8s-app in (nvidia-device-plugin,nvidia-device-plugin-baremetal)' --tail=200 > ~/gpu-device-plugin.log 2>&1
+          sudo cat /var/log/k2s.log > ~/k2s.log 2>/dev/null || true
+          EOF
+          cp_vm pull '~/cluster-*.txt' "$out" || true
+          cp_vm pull '~/gpu-device-plugin.log' "$out" || true
+          cp_vm pull '~/k2s.log' "$out" || true
+          cp "$CP_VM_DIR/console.log" "$out/control-plane-console.log" 2>/dev/null || true
+          {
+            echo '--- nvidia-smi -L'; nvidia-smi -L 2>&1
+            echo '--- crio config (nvidia)'; sudo crio config 2>&1 | grep -A4 'runtimes.nvidia'
+            echo '--- NVIDIA drop-in'; sudo cat /etc/crio/crio.conf.d/99-nvidia-gpu.conf 2>&1
+            echo '--- CDI'; ls -la /etc/cdi /var/run/cdi 2>&1
+            echo '--- k2s-gpu state'; ls -la /var/lib/k2s-gpu 2>&1
+          } > "$out/runner-gpu-state.txt" 2>&1 || true
+          sudo journalctl -u crio -u kubelet --no-pager -n 400 > "$out/runner-crio-kubelet.log" 2>&1 || true
+
+      - name: Restore the runner (key, guest, bridge, firewall rules)
+        if: ${{ always() && steps.preflight.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          set -uo pipefail
+          source .github/scripts/linux-cluster-gpu-env.sh
+          if [ -f ~/.ssh/authorized_keys ]; then
+            sed -i '/ k2s-ci-gpu-e2e$/d' ~/.ssh/authorized_keys
+          fi
+          gpu_host_network_cleanup
+
+      - name: Upload diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: linux-cluster-node-gpu-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.run || 1 }}
+          path: ${{ runner.temp }}/k2s-results-export/
+          if-no-files-found: warn
+          retention-days: 7

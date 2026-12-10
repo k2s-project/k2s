@@ -92,6 +92,9 @@ func (p *linuxAddonProvider) Enable(cfg AddonEnableConfig) error {
 	if cfg.Name == "ingress" {
 		return p.enableIngress(cfg)
 	}
+	if cfg.Name == gpuNodeAddonName {
+		return p.enableGpuNode(cfg)
+	}
 
 	manifestsDir := filepath.Join(p.installDir, "addons", cfg.Name, "manifests")
 	if _, err := os.Stat(manifestsDir); err != nil {
@@ -454,6 +457,9 @@ func (p *linuxAddonProvider) Disable(cfg AddonDisableConfig) error {
 	}
 	if cfg.Name == "ingress" {
 		return p.disableIngress(cfg)
+	}
+	if cfg.Name == gpuNodeAddonName {
+		return p.disableGpuNode(cfg)
 	}
 
 	manifestsDir := filepath.Join(p.installDir, "addons", cfg.Name, "manifests")

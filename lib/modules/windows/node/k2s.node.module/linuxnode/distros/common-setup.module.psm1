@@ -6,7 +6,8 @@
 $infraModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\k2s.infra.module.psm1"
 $provisioningModule = "$PSScriptRoot\..\baseimage\provisioning.module.psm1"
 $vmModule = "$PSScriptRoot\..\vm\vm.module.psm1"
-Import-Module $infraModule, $provisioningModule, $vmModule
+$webhookAuthModule = "$PSScriptRoot\clusterip-webhook-auth.module.psm1"
+Import-Module $infraModule, $provisioningModule, $vmModule, $webhookAuthModule
 
 $kubernetesVersion = Get-DefaultK8sVersion
 
@@ -496,6 +497,7 @@ Function Install-KubernetesArtifacts {
                         -IpAddress $IpAddress `
                         -UserPwd $UserPwd `
                         -Arguments @($SourcePath, $Proxy, $token, $isWsl, $noProxy, 'false') `
+                        -SecretArgumentIndex 2 `
                         -CleanupAfterExecution `
                         -Retries 2
 
@@ -811,7 +813,7 @@ function Set-CrioOfflineImageRetention {
     }
 }
 
-# Returns the image reference with the highest version tag per repository, e.g. kube-apiserver:v1.37.3 over v1.36.4.
+# Returns the image reference with the highest version tag per repository, e.g. kube-apiserver:v1.37.4 over v1.36.4.
 function Select-NewestImageRefs {
     param (
         [string[]] $ImageRefs
@@ -942,6 +944,12 @@ Function Install-Tools {
     &$executeRemoteCommand "if ! sudo sh -c 'command -v hwclock >/dev/null 2>&1 || [ -x /usr/sbin/hwclock ] || [ -x /sbin/hwclock ]'; then sudo DEBIAN_FRONTEND=noninteractive apt-get install -qq --yes util-linux util-linux-extra; fi 2>&1"
     Write-Log '[TimeSync] Verifying hwclock installation'
     &$executeRemoteCommand "if sudo sh -c 'command -v hwclock >/dev/null 2>&1 || [ -x /usr/sbin/hwclock ] || [ -x /sbin/hwclock ]'; then echo '[TimeSync] hwclock installed at:'; sudo sh -c 'command -v hwclock || ls -l /usr/sbin/hwclock /sbin/hwclock 2>/dev/null'; sudo hwclock --version; else echo '[TimeSync] hwclock not installed'; fi 2>&1"
+
+    # clusterip-webhook-auth.sh needs openssl on the control-plane node; it is installed explicitly so that the base
+    # image does not depend on another package pulling it in.
+    Write-Log '[Tools] Installing openssl for the webhook client authentication'
+    &$executeRemoteCommand 'sudo DEBIAN_FRONTEND=noninteractive apt-get install -qq --yes openssl 2>&1' -Retries 2 -RepairCmd 'sudo dpkg --configure -a; sudo apt --fix-broken install'
+    &$executeRemoteCommand 'command -v openssl && openssl version 2>&1'
     
     # Temporary fix for [master] not recognized in buildah 1.22.3, we comment the section as this is only specific to container engine
     # Issue is fixed in buildah 1.26 but exists in experimental stage
@@ -1222,7 +1230,7 @@ function Get-ClusterIPWebhookImages {
 
     Write-Log 'Get images used by clusterip-webhook'
 
-    &$executeRemoteCommand 'sudo crictl pull shsk2s.azurecr.io/clusterip-webhook:v1.3.13'
+    &$executeRemoteCommand 'sudo crictl pull shsk2s.azurecr.io/clusterip-webhook:v1.3.20'
 }
 
 function AddRegistryMirrors {
@@ -1424,17 +1432,34 @@ Function Deploy-ClusterIPWebhook {
         [string]$IpAddress = $(throw 'Argument missing: IpAddress'),
         [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
         [string]$UserName = $(throw 'Argument missing: UserName'),
-        [string]$UserPwd = '',
-        [ScriptBlock]$ExecuteRemoteCommand = $(throw 'Argument missing: ExecuteRemoteCommand')
+        [string]$UserPwd = ''
     )
+
+    # Fresh installation only. kube-apiserver authenticates to the webhook with a client certificate:
+    # manifests -> node Ready -> namespace/RBAC -> stage clusterip-webhook-auth.sh -> provision ->
+    # ensure-apiserver (kube-apiserver restart with bounded readiness wait) -> publish (client CA ConfigMap) ->
+    # MutatingWebhookConfiguration (before the Deployment: init-cert injects its caBundle) -> Deployment -> rollout ->
+    # verify. Every failure aborts the installation; nothing is rolled back automatically.
+    # clusterip-webhook-auth.module connects with StrictHostKeyChecking=yes against the known_hosts files of the Windows
+    # account and fails closed on a missing or changed host key. Known limitation (separate SSH host-authentication
+    # issue): during a fresh installation that entry is recorded by the earlier, unchecked SSH steps of the setup, so its
+    # origin is trust on first use; the strict check pins the key for the provisioning but does not attest it.
+    if (-not [string]::IsNullOrWhiteSpace($UserPwd)) {
+        throw '[ClusterIP-Webhook] Password-based remote execution is not supported for the webhook client authentication; it runs only with the SSH key of the control-plane node. Installation aborted.'
+    }
+    $remoteUser = "$UserName@$IpAddress"
+    $controlPlaneUser = Get-ControlPlaneRemoteUser
+    if ("$controlPlaneUser" -cne $remoteUser) {
+        throw "[ClusterIP-Webhook] The webhook client authentication is set up only on the K2s control-plane node '$controlPlaneUser', not on '$remoteUser'. Installation aborted."
+    }
 
     $manifestDir = (Resolve-Path "$PSScriptRoot\..\..\..\..\..\..\manifests\clusterip-webhook").Path
     $remoteDir = '/tmp/clusterip-webhook'
-    $remoteUserPwd = $UserPwd
+    $remoteTarget = @{ UserName = $UserName; IpAddress = $IpAddress }
 
     Write-Log '[ClusterIP-Webhook] Deploying clusterip-webhook components' -Console
 
-    &$ExecuteRemoteCommand "mkdir -p $remoteDir"
+    Invoke-ClusterIPWebhookRemoteCommand -Command "mkdir -p $remoteDir" @remoteTarget
 
     $manifestFiles = @(
         'namespace.yaml',
@@ -1446,42 +1471,364 @@ Function Deploy-ClusterIPWebhook {
     foreach ($file in $manifestFiles) {
         $localPath = Join-Path $manifestDir $file
         Write-Log "[ClusterIP-Webhook] Copying $file to master node"
-        if ([string]::IsNullOrWhiteSpace($remoteUserPwd)) {
-            Copy-ToRemoteComputerViaSshKey -Source $localPath -Target "$remoteDir/$file" -UserName $UserName -IpAddress $IpAddress
-        }
-        else {
-            Copy-ToRemoteComputerViaUserAndPwd -Source $localPath -Target "$remoteDir/$file" -UserName $UserName -UserPwd $remoteUserPwd -IpAddress $IpAddress
-        }
+        Copy-ToRemoteComputerViaSshKey -Source $localPath -Target "$remoteDir/$file" -UserName $UserName -IpAddress $IpAddress
     }
 
     Write-Log '[ClusterIP-Webhook] Waiting for node to be ready before deploying webhook'
-    &$ExecuteRemoteCommand 'kubectl wait --for=condition=Ready node --all --timeout=120s' -Retries 3
+    Invoke-ClusterIPWebhookRemoteCommand -Command 'kubectl wait --for=condition=Ready node --all --timeout=120s' -Retries 3 @remoteTarget
 
     Write-Log '[ClusterIP-Webhook] Applying namespace and RBAC'
-    &$ExecuteRemoteCommand "kubectl apply -f $remoteDir/namespace.yaml" -Retries 3
-    &$ExecuteRemoteCommand "kubectl apply -f $remoteDir/rbac.yaml" -Retries 3
+    Invoke-ClusterIPWebhookRemoteCommand -Command "kubectl apply -f $remoteDir/namespace.yaml" -Retries 3 @remoteTarget
+    Invoke-ClusterIPWebhookRemoteCommand -Command "kubectl apply -f $remoteDir/rbac.yaml" -Retries 3 @remoteTarget
 
-    # Only create webhook config if it doesn't exist yet.
-    # On upgrade, re-applying would reset the caBundle to empty, causing TLS
-    # errors until the init container re-patches it (race condition).
+    Write-Log '[ClusterIP-Webhook] Staging clusterip-webhook-auth.sh on the control-plane node'
+    try {
+        $stagedScript = Copy-ClusterIPWebhookAuthScript
+    }
+    catch {
+        throw "[ClusterIP-Webhook] Cannot stage clusterip-webhook-auth.sh on the control-plane node: $($_.Exception.Message) Installation aborted; no automatic rollback is performed."
+    }
+    Write-Log "[ClusterIP-Webhook] Staged clusterip-webhook-auth.sh as '$($stagedScript.RemotePath)' (SHA-256 $($stagedScript.Sha256))"
+
+    foreach ($command in @('provision', 'ensure-apiserver', 'publish')) {
+        Write-Log "[ClusterIP-Webhook] Running clusterip-webhook-auth.sh $command"
+        $result = Invoke-ClusterIPWebhookAuthCommand -Command $command
+        Assert-ClusterIPWebhookAuthResult -Result $result -Command $command
+    }
+
+    # Only create the webhook configuration if it does not exist yet: re-applying it would reset the caBundle that the
+    # init-cert container injects, causing TLS errors until init-cert patches it again.
     Write-Log '[ClusterIP-Webhook] Checking MutatingWebhookConfiguration'
-    &$ExecuteRemoteCommand 'kubectl get mutatingwebhookconfiguration k2s-webhook' -IgnoreErrors
-    if ($LASTEXITCODE -ne 0) {
-        Write-Log '[ClusterIP-Webhook] Creating MutatingWebhookConfiguration'
-        &$ExecuteRemoteCommand "kubectl apply -f $remoteDir/webhook-config.yaml" -Retries 3
-    } else {
+    $configurationQuery = Invoke-ClusterIPWebhookRemoteCommand -Command 'kubectl get mutatingwebhookconfiguration k2s-webhook --ignore-not-found -o name' -Retries 3 -PassThru @remoteTarget
+    if (Test-ClusterIPWebhookConfigurationListed -Output $configurationQuery.Output) {
         Write-Log '[ClusterIP-Webhook] MutatingWebhookConfiguration already exists — skipping to preserve caBundle'
+    }
+    else {
+        Write-Log '[ClusterIP-Webhook] Creating MutatingWebhookConfiguration'
+        Invoke-ClusterIPWebhookRemoteCommand -Command "kubectl apply -f $remoteDir/webhook-config.yaml" -Retries 3 @remoteTarget
     }
 
     Write-Log '[ClusterIP-Webhook] Applying Deployment and Service'
-    &$ExecuteRemoteCommand "kubectl apply -f $remoteDir/deployment.yaml" -Retries 3
+    Invoke-ClusterIPWebhookRemoteCommand -Command "kubectl apply -f $remoteDir/deployment.yaml" -Retries 3 @remoteTarget
 
     Write-Log '[ClusterIP-Webhook] Waiting for webhook deployment to be ready'
-    &$ExecuteRemoteCommand 'kubectl rollout status deployment/clusterip-webhook -n k2s-webhook --timeout=120s' -Retries 3
+    Invoke-ClusterIPWebhookRemoteCommand -Command 'kubectl rollout status deployment/clusterip-webhook -n k2s-webhook --timeout=120s' -Retries 3 @remoteTarget
 
-    &$ExecuteRemoteCommand "rm -rf $remoteDir" -IgnoreErrors
+    Write-Log '[ClusterIP-Webhook] Verifying the webhook client authentication'
+    $verification = Invoke-ClusterIPWebhookAuthCommand -Command 'verify'
+    Assert-ClusterIPWebhookVerifyResult -Result $verification
 
+    Invoke-ClusterIPWebhookRemoteCommand -Command "rm -rf $remoteDir" -IgnoreErrors @remoteTarget
+
+    Write-Log '[ClusterIP-Webhook] kube-apiserver authenticates to the webhook with a client certificate'
     Write-Log '[ClusterIP-Webhook] ClusterIP webhook deployed successfully' -Console
+}
+
+<#
+.SYNOPSIS
+Runs a command of the clusterip-webhook deployment on the control-plane node and fails if the command fails.
+.DESCRIPTION
+Uses only the SSH key of the control-plane node. Invoke-CmdOnVmViaSSHKey does not throw but reports Success; every
+result without Success = $true is a failure. With -IgnoreErrors a failure is only logged. -PassThru returns the result.
+#>
+function Invoke-ClusterIPWebhookRemoteCommand {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$Command,
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$UserName,
+        [Parameter(Mandatory = $true)]
+        [ValidateNotNullOrEmpty()]
+        [string]$IpAddress,
+        [uint16]$Retries = 0,
+        [switch]$IgnoreErrors,
+        [switch]$PassThru
+    )
+
+    $result = Invoke-CmdOnVmViaSSHKey -CmdToExecute $Command -UserName $UserName -IpAddress $IpAddress -Retries $Retries -IgnoreErrors:$IgnoreErrors
+    $output = @()
+    if ($null -ne $result -and $null -ne $result.Output) {
+        $output = @($result.Output | ForEach-Object { "$_" })
+        $output | Write-Log
+    }
+    $succeeded = ($null -ne $result) -and ($result.Success -is [bool]) -and $result.Success
+    if (-not $succeeded) {
+        $exitCode = 'none'
+        if ($null -ne $result -and $null -ne $result.ExitCode) {
+            $exitCode = $result.ExitCode
+        }
+        $message = "[ClusterIP-Webhook] Remote command failed on '$UserName@$IpAddress' (exit code: $exitCode): $Command"
+        $tail = @($output | Select-Object -Last 20)
+        if ($tail.Count -gt 0) {
+            $message += "`nOutput (last $($tail.Count) lines):`n$($tail -join "`n")"
+        }
+        if ($IgnoreErrors) {
+            Write-Log "$message`nIgnored."
+        }
+        else {
+            throw $message
+        }
+    }
+    if ($PassThru) {
+        return $result
+    }
+}
+
+# Whether the output of 'kubectl get mutatingwebhookconfiguration k2s-webhook --ignore-not-found -o name' lists the
+# configuration. stderr is merged into the output, so other lines (warnings) are allowed.
+function Test-ClusterIPWebhookConfigurationListed {
+    param(
+        [Parameter(Mandatory = $false)]
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]]$Output
+    )
+    foreach ($entry in @($Output)) {
+        foreach ($line in ("$entry" -split "`r?`n")) {
+            if ($line.Trim() -ceq 'mutatingwebhookconfiguration.admissionregistration.k8s.io/k2s-webhook') {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
+# Runs one command of clusterip-webhook-auth.sh. Invoke-ClusterIPWebhookAuth reports every outcome of a started run
+# in its result; an exception means the outcome is unknown. -Operation names the K2s operation in error messages
+# (installation, update, certificate renewal). -InstallationPath selects the K2s installation that provides the script.
+function Invoke-ClusterIPWebhookAuthCommand {
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('provision', 'ensure-apiserver', 'publish', 'verify', 'renew', IgnoreCase = $false)]
+        [string]$Command,
+        [switch]$Force,
+        [string]$InstallationPath = '',
+        [ValidateSet('Installation', 'Update', 'Certificate renewal', IgnoreCase = $false)]
+        [string]$Operation = 'Installation'
+    )
+    $arguments = @{ Command = $Command }
+    if ($Force) {
+        $arguments.Force = $true
+    }
+    if (-not [string]::IsNullOrWhiteSpace($InstallationPath)) {
+        $arguments.InstallationPath = $InstallationPath
+    }
+    try {
+        return Invoke-ClusterIPWebhookAuth @arguments
+    }
+    catch {
+        throw "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command could not be run to completion: $($_.Exception.Message) Its outcome is unknown. Do NOT rerun the $($Operation.ToLowerInvariant()) before the control-plane node has been inspected (/var/lib/k2s/webhook-auth/runs). $Operation aborted; no automatic rollback is performed."
+    }
+}
+
+function Format-ClusterIPWebhookAuthValue {
+    param([AllowNull()]$Value)
+    if ($null -eq $Value -or "$Value" -eq '') {
+        return '<none>'
+    }
+    return "$Value"
+}
+
+# Diagnostic details of a result of Invoke-ClusterIPWebhookAuth: never contains key material.
+function Get-ClusterIPWebhookAuthResultDetail {
+    param([Parameter(Mandatory = $true)]$Result)
+    $lines = @(
+        "  Status: $(Format-ClusterIPWebhookAuthValue $Result.Status) ($(Format-ClusterIPWebhookAuthValue $Result.Reason))",
+        "  Exit code: $(Format-ClusterIPWebhookAuthValue $Result.ExitCode)",
+        "  Attempt: $(Format-ClusterIPWebhookAuthValue $Result.Attempt)",
+        "  RunId: $(Format-ClusterIPWebhookAuthValue $Result.RunId)",
+        "  RemotePid: $(Format-ClusterIPWebhookAuthValue $Result.RemotePid)",
+        "  RunDirectory: $(Format-ClusterIPWebhookAuthValue $Result.RunDirectory)",
+        "  RemoteProcessState: $(Format-ClusterIPWebhookAuthValue $Result.RemoteProcessState)",
+        "  Message: $(Format-ClusterIPWebhookAuthValue $Result.Message)"
+    )
+    $previous = $Result.PreviousAttempt
+    if ($null -ne $previous) {
+        $lines += "  Previous attempt: $(Format-ClusterIPWebhookAuthValue $previous.Status) ($(Format-ClusterIPWebhookAuthValue $previous.Reason)), exit code $(Format-ClusterIPWebhookAuthValue $previous.ExitCode), RunId $(Format-ClusterIPWebhookAuthValue $previous.RunId)"
+    }
+    $tail = @($Result.LogTail | Where-Object { -not [string]::IsNullOrEmpty("$_") })
+    if ($tail.Count -gt 0) {
+        $lines += '  Log tail:'
+        $lines += @($tail | ForEach-Object { "    $_" })
+    }
+    else {
+        $lines += '  Log tail: <none>'
+    }
+    return ($lines -join "`n")
+}
+
+<#
+.SYNOPSIS
+Accepts only a confirmed success of a clusterip-webhook-auth.sh command; every other outcome aborts the operation.
+.DESCRIPTION
+Succeeded requires Succeeded = $true and the success marker. Every other status throws with a status-specific message
+and the run details. Nothing is retried or rolled back here. -Operation names the aborted K2s operation (installation,
+update or certificate renewal).
+#>
+function Assert-ClusterIPWebhookAuthResult {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowNull()]
+        $Result,
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('provision', 'ensure-apiserver', 'publish', 'verify', 'renew', IgnoreCase = $false)]
+        [string]$Command,
+        [ValidateSet('Installation', 'Update', 'Certificate renewal', IgnoreCase = $false)]
+        [string]$Operation = 'Installation'
+    )
+
+    $abort = "$Operation aborted; no automatic rollback is performed."
+    $operationName = $Operation.ToLowerInvariant()
+    if ($null -eq $Result -or @($Result).Count -ne 1) {
+        throw "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command returned no single result; its outcome is unknown. Do NOT rerun the $operationName before the control-plane node has been inspected (/var/lib/k2s/webhook-auth/runs). $abort"
+    }
+    if ("$($Result.Command)" -cne $Command) {
+        throw "[ClusterIP-Webhook] Expected the result of clusterip-webhook-auth.sh $Command, but got the result of '$($Result.Command)'. $abort"
+    }
+
+    $status = "$($Result.Status)"
+    if ($status -ceq 'Succeeded') {
+        if (($Result.Succeeded -is [bool]) -and $Result.Succeeded -and ($Result.MarkerFound -is [bool]) -and $Result.MarkerFound) {
+            foreach ($warning in @($Result.Warnings | Where-Object { -not [string]::IsNullOrEmpty("$_") })) {
+                Write-Log "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command reported: $warning"
+            }
+            $previous = $Result.PreviousAttempt
+            if ($null -ne $previous) {
+                Write-Log "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command succeeded only when repeated; the first attempt (run $(Format-ClusterIPWebhookAuthValue $previous.RunId)) ended with $(Format-ClusterIPWebhookAuthValue $previous.Status) ($(Format-ClusterIPWebhookAuthValue $previous.Reason)), exit code $(Format-ClusterIPWebhookAuthValue $previous.ExitCode)"
+            }
+            Write-Log "[ClusterIP-Webhook] clusterip-webhook-auth.sh $Command succeeded (run $(Format-ClusterIPWebhookAuthValue $Result.RunId))"
+            return
+        }
+        $status = 'Unknown'
+    }
+
+    $doNotRerun = "Do NOT rerun the $operationName or the command: the remote run may still be running or may have changed the node. Inspect the run directory on the control-plane node first."
+    switch -CaseSensitive ($status) {
+        'Failed' {
+            $message = "clusterip-webhook-auth.sh $Command failed."
+        }
+        'InvalidUsage' {
+            $message = "clusterip-webhook-auth.sh rejected the command '$Command' as invalid usage; the staged script and the installer do not match."
+        }
+        'Refused' {
+            $message = "clusterip-webhook-auth.sh $Command was refused: the kube-apiserver configuration on the control-plane node is custom or incomplete and was not changed."
+        }
+        'PrerequisiteMissing' {
+            $message = "clusterip-webhook-auth.sh $Command did not run: root rights or a required tool (such as openssl or kubectl) are missing on the control-plane node. Use a control-plane base image that contains openssl (rebuild the base image if it predates this release) and run the $operationName again."
+        }
+        'NotStarted' {
+            $message = "clusterip-webhook-auth.sh $Command did not start on the control-plane node."
+        }
+        'StagingFailed' {
+            $message = "clusterip-webhook-auth.sh could not be staged for $Command (SSH transport, host key or checksum)."
+        }
+        'Busy' {
+            $message = "clusterip-webhook-auth.sh $Command did not run: another run holds the lock on the control-plane node (run $(Format-ClusterIPWebhookAuthValue $Result.BusyRunId), PID $(Format-ClusterIPWebhookAuthValue $Result.BusyPid)). It is not retried; wait until that run has ended and inspect its result."
+        }
+        'Recovered' {
+            if ($Command -ceq 'renew') {
+                $message = "clusterip-webhook-auth.sh $Command failed (exit code 5): webhook client authentication did not work with the renewed client certificate. The previous client certificate was restored and verified; it stays in use until it expires."
+            }
+            else {
+                $message = "clusterip-webhook-auth.sh $Command failed (exit code 5): kube-apiserver did not become ready with the admission configuration. The original kube-apiserver manifest was restored and the recovery of kube-apiserver was confirmed. Webhook client authentication is NOT active."
+            }
+        }
+        'RecoveryUnconfirmed' {
+            if ($Command -ceq 'renew') {
+                $message = "clusterip-webhook-auth.sh $Command failed (exit code 6) and the restore of the previous client certificate could NOT be confirmed. Manual recovery is required: check webhook client authentication on the control-plane node now; the previous certificate is kept as /etc/kubernetes/k2s-webhook-auth-backup/client.crt."
+            }
+            else {
+                $message = "clusterip-webhook-auth.sh $Command failed (exit code 6) and the recovery of kube-apiserver could NOT be confirmed. Manual recovery is required: check kube-apiserver on the control-plane node now; if it does not start, restore the previous manifest with 'sudo cp -p /etc/kubernetes/k2s-webhook-auth-backup/kube-apiserver.yaml /etc/kubernetes/manifests/kube-apiserver.yaml' and wait until kube-apiserver is ready."
+            }
+        }
+        default {
+            $message = "The outcome of clusterip-webhook-auth.sh $Command is unknown (status '$status'). $doNotRerun"
+        }
+    }
+    throw "[ClusterIP-Webhook] $message $abort`n$(Get-ClusterIPWebhookAuthResultDetail -Result $Result)"
+}
+
+# Whether a verify result is an explicitly inconclusive verification whose run has exited: exit status 1, a complete
+# log whose last line is the inconclusive result and whose verification error names the inconclusive category.
+function Test-ClusterIPWebhookVerifyInconclusive {
+    param([AllowNull()]$Result)
+    if ($null -eq $Result -or @($Result).Count -ne 1) {
+        return $false
+    }
+    if ("$($Result.Command)" -cne 'verify' -or "$($Result.Status)" -cne 'Failed' -or "$($Result.Reason)" -cne 'CommandFailed' -or
+        "$($Result.RemoteProcessState)" -cne 'Exited' -or $null -eq $Result.ExitCode -or "$($Result.ExitCode)" -cne '1') {
+        return $false
+    }
+    if (-not (($Result.LogComplete -is [bool]) -and $Result.LogComplete)) {
+        return $false
+    }
+    $lines = @($Result.Log | ForEach-Object { "$_" } | Where-Object { $_ -ne '' })
+    if ($lines.Count -eq 0 -or $lines[-1] -cne 'K2S-WEBHOOK-AUTH-VERIFY:inconclusive') {
+        return $false
+    }
+    $prefix = '[ClusterIPWebhookAuth] ERROR: verification failed ('
+    $errorLine = $lines | Where-Object { $_.StartsWith($prefix, [System.StringComparison]::Ordinal) } | Select-Object -Last 1
+    return ($null -ne $errorLine) -and $errorLine.StartsWith("$($prefix)inconclusive): ", [System.StringComparison]::Ordinal)
+}
+
+<#
+.SYNOPSIS
+Accepts a verify result only if the verification succeeded, at most after one repetition of an inconclusive verification.
+.DESCRIPTION
+Invoke-ClusterIPWebhookAuth repeats a failed verify once by itself. The caller accepts that repetition only if the
+first verification was explicitly inconclusive and its run had exited; any other repeated failure (for example
+unauthenticated-accepted, admission-fail-open, webhook-unavailable or a TLS authentication failure) aborts the
+operation even if the repetition succeeded. A second inconclusive verification aborts as well.
+#>
+function Assert-ClusterIPWebhookVerifyResult {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowNull()]
+        $Result,
+        [ValidateSet('Installation', 'Update', 'Certificate renewal', IgnoreCase = $false)]
+        [string]$Operation = 'Installation'
+    )
+
+    $abort = "$Operation aborted; no automatic rollback is performed."
+    if ($null -ne $Result -and @($Result).Count -eq 1 -and $null -ne $Result.PreviousAttempt) {
+        $previous = $Result.PreviousAttempt
+        $repeatable = ("$($Result.Attempt)" -ceq '2') -and ("$($previous.Attempt)" -ceq '1') -and ($null -eq $previous.PreviousAttempt) -and
+            (Test-ClusterIPWebhookVerifyInconclusive -Result $previous)
+        if (-not $repeatable) {
+            throw ("[ClusterIP-Webhook] The webhook verification failed and was repeated, but only an explicitly inconclusive verification whose run has exited may be repeated; other verification failures are never retried. $abort`n" +
+                "First attempt:`n$(Get-ClusterIPWebhookAuthResultDetail -Result $previous)`nRepeated attempt:`n$(Get-ClusterIPWebhookAuthResultDetail -Result $Result)")
+        }
+        Write-Log "[ClusterIP-Webhook] The first verification (run $(Format-ClusterIPWebhookAuthValue $previous.RunId)) was inconclusive and has exited; it was repeated once (run $(Format-ClusterIPWebhookAuthValue $Result.RunId))"
+        if (Test-ClusterIPWebhookVerifyInconclusive -Result $Result) {
+            throw "[ClusterIP-Webhook] The webhook verification was inconclusive twice; it is not repeated again. $abort`n$(Get-ClusterIPWebhookAuthResultDetail -Result $Result)"
+        }
+    }
+    elseif (Test-ClusterIPWebhookVerifyInconclusive -Result $Result) {
+        throw "[ClusterIP-Webhook] The webhook verification was inconclusive and was not repeated. $abort`n$(Get-ClusterIPWebhookAuthResultDetail -Result $Result)"
+    }
+    Assert-ClusterIPWebhookAuthResult -Result $Result -Command 'verify' -Operation $Operation
+}
+
+<#
+.SYNOPSIS
+Whether a clusterip-webhook-auth.sh run may still be active on the control-plane node after a failed command.
+.DESCRIPTION
+Only the remote process states Exited, NotStarted and Vanished show that the run has ended or never started. Running,
+Undetermined, any other state and a missing result (Invoke-ClusterIPWebhookAuthCommand threw) mean that the run may
+still change kube-apiserver or its client credentials. Busy means that another run holds the lock and is still active.
+While this returns $true, the caller must not stop the control plane or roll back.
+#>
+function Test-ClusterIPWebhookAuthRunActive {
+    param([AllowNull()]$Result)
+    if ($null -eq $Result -or @($Result).Count -ne 1) {
+        return $true
+    }
+    if ("$($Result.Status)" -ceq 'Busy') {
+        return $true
+    }
+    return ("$($Result.RemoteProcessState)" -cnotin @('Exited', 'NotStarted', 'Vanished'))
 }
 
 function Set-K2sLinuxKubeletOverride {
@@ -1746,7 +2093,7 @@ failCgroupV1: false
 
 
     Write-Log 'Deploy ClusterIP mutating webhook'
-    Deploy-ClusterIPWebhook -IpAddress $IpAddress -UserName $UserName -UserPwd $UserPwd -ExecuteRemoteCommand $executeRemoteCommand
+    Deploy-ClusterIPWebhook -IpAddress $IpAddress -UserName $UserName -UserPwd $UserPwd
 
     Write-Log 'Run setup hook'
     &$Hook
@@ -2684,7 +3031,14 @@ function Invoke-RemoteScript {
         # Opt-in flag (currently used by the Ceph storage addon) that adds a start marker,
         # per-line output logging and an execution-duration line. Left off by default so all
         # other callers keep their original single 'Script output:' log line behavior.
-        [switch]$DetailedLogging
+        [switch]$DetailedLogging,
+
+        # Index of the argument in Arguments that holds a secret (e.g. a registry token). The secret is
+        # written to a file in a private directory on the remote computer and the script receives the
+        # path of that file instead, so the secret appears neither in logs nor in the remote process list.
+        # The directory is removed after the script has run, also when it fails.
+        [ValidateRange(-1, [int]::MaxValue)]
+        [int]$SecretArgumentIndex = -1
     )
     
     # Generate remote script path (always /tmp), using the original script filename
@@ -2692,6 +3046,10 @@ function Invoke-RemoteScript {
     
     if (!(Test-Path $LocalScriptPath)) {
         throw "Local script not found: $LocalScriptPath"
+    }
+
+    if ($SecretArgumentIndex -ge $Arguments.Count) {
+        throw "Secret argument index $SecretArgumentIndex is out of range for $($Arguments.Count) argument(s)"
     }
     
     Write-Log "Copying script to remote: $RemoteScriptPath"
@@ -2703,16 +3061,6 @@ function Invoke-RemoteScript {
     } else {
         Copy-ToRemoteComputerViaSshKey -Source $LocalScriptPath -Target $RemoteScriptPath -UserName $UserName -IpAddress $IpAddress
     }
-    
-    # Build command with arguments. Each argument is passed as a single-quoted shell word; embedded single
-    # quotes are written as '\'' so that no argument can terminate its quoting and inject shell code.
-    $argumentString = if ($Arguments.Count -gt 0) { 
-        ($Arguments | ForEach-Object { "'" + ([string]$_).Replace("'", "'\''") + "'" }) -join ' '
-    } else { 
-        "" 
-    }
-    
-    Write-Log "Executing remote script: $RemoteScriptPath $argumentString"
     
     # Make executable and run (supports both SSH key and password auth for command execution)
     $remoteUser = "$UserName@$IpAddress"
@@ -2743,39 +3091,85 @@ function Invoke-RemoteScript {
     # may have \r\n endings which cause bash to fail finding the interpreter in the shebang line.
     &$executeRemoteCommand "sed -i 's/\r//' $RemoteScriptPath" | Out-Null
 
-    if ($DetailedLogging) {
-        $scriptLeafName = Split-Path -Leaf $RemoteScriptPath
-        Write-Log "[RemoteScript:$scriptLeafName] Execution started"
-        $remoteExecStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $scriptArguments = @($Arguments)
+    $remoteSecretDirectory = $null
+    try {
+        if ($SecretArgumentIndex -ge 0) {
+            # The directory name is random and the directory is only accessible by the remote user.
+            $remoteSecretDirectory = "/tmp/k2s-secret-$([guid]::NewGuid().ToString('N'))"
+            $remoteSecretFile = "$remoteSecretDirectory/secret"
+            &$executeRemoteCommand "mkdir -p -m 700 $remoteSecretDirectory" | Out-Null
 
-        $result = &$executeRemoteCommand "chmod +x $RemoteScriptPath && $RemoteScriptPath $argumentString"
+            $localSecretFile = [System.IO.Path]::GetTempFileName()
+            try {
+                [System.IO.File]::WriteAllText($localSecretFile, $scriptArguments[$SecretArgumentIndex], [System.Text.UTF8Encoding]::new($false))
+                if (![string]::IsNullOrWhiteSpace($UserPwd)) {
+                    Copy-ToRemoteComputerViaUserAndPwd -Source $localSecretFile -Target $remoteSecretFile -IpAddress $IpAddress -UserName $UserName -UserPwd $UserPwd
+                } else {
+                    Copy-ToRemoteComputerViaSshKey -Source $localSecretFile -Target $remoteSecretFile -UserName $UserName -IpAddress $IpAddress
+                }
+            }
+            finally {
+                Remove-Item -Path $localSecretFile -Force -ErrorAction SilentlyContinue
+            }
 
-        $remoteExecStopwatch.Stop()
+            $scriptArguments[$SecretArgumentIndex] = $remoteSecretFile
+        }
 
-        # Log the captured remote output line-by-line so each line becomes its own timestamped log
-        # entry (far easier to read and correlate than the single bulk 'Script output:' line).
-        # NOTE: the remote command's stdout is only available after the script returns, so these
-        # timestamps reflect log-write time on the Windows host, not the instant each line was produced
-        # on the remote node. The '[RemoteScript:<name>] completed in <n>s' line below is therefore the
-        # authoritative measure of how long the remote step actually took.
-        $remoteOutputLines = ($result | Out-String) -split "`n" | ForEach-Object { $_.TrimEnd("`r") }
-        $hasRemoteOutput = $false
-        foreach ($remoteLine in $remoteOutputLines) {
-            if (-not [string]::IsNullOrWhiteSpace($remoteLine)) {
-                Write-Log "[RemoteScript:$scriptLeafName] $remoteLine"
-                $hasRemoteOutput = $true
+        # Build command with arguments. Each argument is passed as a single-quoted shell word; embedded single
+        # quotes are written as '\'' so that no argument can terminate its quoting and inject shell code.
+        $argumentString = if ($scriptArguments.Count -gt 0) {
+            ($scriptArguments | ForEach-Object { "'" + ([string]$_).Replace("'", "'\''") + "'" }) -join ' '
+        } else {
+            ""
+        }
+
+        Write-Log "Executing remote script: $RemoteScriptPath $argumentString"
+
+        if ($DetailedLogging) {
+            $scriptLeafName = Split-Path -Leaf $RemoteScriptPath
+            Write-Log "[RemoteScript:$scriptLeafName] Execution started"
+            $remoteExecStopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+            $result = &$executeRemoteCommand "chmod +x $RemoteScriptPath && $RemoteScriptPath $argumentString"
+
+            $remoteExecStopwatch.Stop()
+
+            # Log the captured remote output line-by-line so each line becomes its own timestamped log
+            # entry (far easier to read and correlate than the single bulk 'Script output:' line).
+            # NOTE: the remote command's stdout is only available after the script returns, so these
+            # timestamps reflect log-write time on the Windows host, not the instant each line was produced
+            # on the remote node. The '[RemoteScript:<name>] completed in <n>s' line below is therefore the
+            # authoritative measure of how long the remote step actually took.
+            $remoteOutputLines = ($result | Out-String) -split "`n" | ForEach-Object { $_.TrimEnd("`r") }
+            $hasRemoteOutput = $false
+            foreach ($remoteLine in $remoteOutputLines) {
+                if (-not [string]::IsNullOrWhiteSpace($remoteLine)) {
+                    Write-Log "[RemoteScript:$scriptLeafName] $remoteLine"
+                    $hasRemoteOutput = $true
+                }
+            }
+            if (-not $hasRemoteOutput) {
+                Write-Log "[RemoteScript:$scriptLeafName] (no output)"
+            }
+
+            Write-Log "[RemoteScript:$scriptLeafName] completed in $([math]::Round($remoteExecStopwatch.Elapsed.TotalSeconds, 1))s"
+        }
+        else {
+            $result = &$executeRemoteCommand "chmod +x $RemoteScriptPath && $RemoteScriptPath $argumentString"
+
+            Write-Log "Script output: $result"
+        }
+    }
+    finally {
+        if ($null -ne $remoteSecretDirectory) {
+            try {
+                &$executeRemoteCommand "rm -rf $remoteSecretDirectory" | Out-Null
+            }
+            catch {
+                Write-Log "[RemoteScript] Could not remove the secret directory '$remoteSecretDirectory' on '$IpAddress': $($_.Exception.Message)"
             }
         }
-        if (-not $hasRemoteOutput) {
-            Write-Log "[RemoteScript:$scriptLeafName] (no output)"
-        }
-
-        Write-Log "[RemoteScript:$scriptLeafName] completed in $([math]::Round($remoteExecStopwatch.Elapsed.TotalSeconds, 1))s"
-    }
-    else {
-        $result = &$executeRemoteCommand "chmod +x $RemoteScriptPath && $RemoteScriptPath $argumentString"
-
-        Write-Log "Script output: $result"
     }
     
     # Cleanup
@@ -2853,4 +3247,8 @@ Get-KubernetesPackageCachePath,
 Get-BuildahPackageCachePath,
 Get-CrioOfflineImageRetentionCommands,
 Set-CrioOfflineImageRetention,
-Export-SystemImageArchivesToWindowsHost
+Export-SystemImageArchivesToWindowsHost,
+Invoke-ClusterIPWebhookAuthCommand,
+Assert-ClusterIPWebhookAuthResult,
+Assert-ClusterIPWebhookVerifyResult,
+Test-ClusterIPWebhookAuthRunActive

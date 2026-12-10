@@ -30,7 +30,7 @@
     {
       "group": "https://github.com/AdguardTeam/dnsproxy",
       "name": "dnsproxy",
-      "version": "v0.86.0",
+      "version": "v0.87.1",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -47,7 +47,7 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/AdguardTeam/dnsproxy@v0.86.0",
+      "purl": "pkg:github/AdguardTeam/dnsproxy@v0.87.1",
       "type": "application"
     },
     {
@@ -74,9 +74,9 @@
       "type": "application"
     },
     {
-      "group": "https://dl.k8s.io/v1.37.3/bin/windows/amd64/kubelet.exe",
+      "group": "https://dl.k8s.io/v1.37.4/bin/windows/amd64/kubelet.exe",
       "name": "kubelet",
-      "version": "v1.37.3",
+      "version": "v1.37.4",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -93,13 +93,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/kubernetes/kubelet@v1.37.3",
+      "purl": "pkg:github/kubernetes/kubelet@v1.37.4",
       "type": "application"
     },
     {
-      "group": "https://dl.k8s.io/v1.37.3/bin/windows/amd64/kubeadm.exe",
+      "group": "https://dl.k8s.io/v1.37.4/bin/windows/amd64/kubeadm.exe",
       "name": "kubeadm",
-      "version": "v1.37.3",
+      "version": "v1.37.4",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -116,13 +116,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/kubernetes/kubeadm@v1.37.3",
+      "purl": "pkg:github/kubernetes/kubeadm@v1.37.4",
       "type": "application"
     },
     {
-      "group": "https://dl.k8s.io/v1.37.3/bin/windows/amd64/kube-proxy.exe",
+      "group": "https://dl.k8s.io/v1.37.4/bin/windows/amd64/kube-proxy.exe",
       "name": "kube-proxy",
-      "version": "v1.37.3",
+      "version": "v1.37.4",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -139,13 +139,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/kubernetes/kube-proxy@v1.37.3",
+      "purl": "pkg:github/kubernetes/kube-proxy@v1.37.4",
       "type": "application"
     },
     {
-      "group": "https://dl.k8s.io/v1.37.3/bin/windows/amd64/kubectl.exe",
+      "group": "https://dl.k8s.io/v1.37.4/bin/windows/amd64/kubectl.exe",
       "name": "kubectl",
-      "version": "v1.37.3",
+      "version": "v1.37.4",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -162,7 +162,7 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/kubernetes/kubectl@v1.37.3",
+      "purl": "pkg:github/kubernetes/kubectl@v1.37.4",
       "type": "application"
     },
     {
@@ -214,7 +214,7 @@
     {
       "group": "https://www.chiark.greenend.org.uk/~sgtatham/putty/releases/0.83.html",
       "name": "plink",
-      "version": "v0.86.0",
+      "version": "v0.87.1",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -231,13 +231,13 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:generic/plink@v0.86.0",
+      "purl": "pkg:generic/plink@v0.87.1",
       "type": "application"
     },
     {
       "group": "https://www.chiark.greenend.org.uk/~sgtatham/putty/releases/0.83.html",
       "name": "pscp",
-      "version": "v0.86.0",
+      "version": "v0.87.1",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -254,7 +254,7 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:generic/pscp@v0.86.0",
+      "purl": "pkg:generic/pscp@v0.87.1",
       "type": "application"
     },
     {
@@ -603,9 +603,9 @@
       "type": "application"
     },
     {
-      "group": "https://get.helm.sh/helm-v4.3.2-windows-amd64.zip",
+      "group": "https://get.helm.sh/helm-v4.3.3-windows-amd64.zip",
       "name": "helm",
-      "version": "v4.3.2",
+      "version": "v4.3.3",
       "description": "",
       "scope": "required",
       "licenses": [
@@ -622,7 +622,7 @@
           "value": "k2s:core:pkg:executables"
         }
       ],
-      "purl": "pkg:github/helm/helm@v4.3.2",
+      "purl": "pkg:github/helm/helm@v4.3.3",
       "type": "application"
     },
     {

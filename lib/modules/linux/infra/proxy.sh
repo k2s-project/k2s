@@ -65,7 +65,8 @@ k2s_proxy_service_write() {
   [[ ${K2S_LINUX_ONLY:-true} == true ]] && network_dependencies='After=network-online.target k2s-proxy-network.service
 Requires=k2s-proxy-network.service'
   mkdir -p /var/log/httpproxy
-  # The unit may contain proxy credentials.
+  # The unit may contain proxy credentials; an existing unit keeps its mode under redirection.
+  rm -f /etc/systemd/system/k2s-httpproxy.service || return 1
   (umask 077 && cat > /etc/systemd/system/k2s-httpproxy.service <<EOF
 [Unit]
 Description=K2s local HTTP proxy

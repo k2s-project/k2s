@@ -790,6 +790,9 @@ foreach (\$service in @('containerd', 'kubelet', 'kubeproxy', 'flanneld')) {
 if ('containerd' -in \$restart -and 'kubelet' -notin \$restart -and (Get-Service -Name kubelet -ErrorAction SilentlyContinue).Status -eq 'Running') {
     \$restart = @('kubelet') + \$restart
 }
+if ('kubelet' -in \$restart -and (Get-Service -Name kubeproxy -ErrorAction SilentlyContinue).Status -eq 'Running') {
+    \$restart = @('kubeproxy') + \$restart
+}
 foreach (\$service in \$restart) { Stop-Service -Name \$service -Force }
 [array]::Reverse(\$restart)
 foreach (\$service in \$restart) { Start-Service -Name \$service; Write-Log "[Proxy] Restarted service '\$service'" }

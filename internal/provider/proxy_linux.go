@@ -109,7 +109,9 @@ func (p *linuxProxyProvider) scriptPath() string {
 func (p *linuxProxyProvider) update(showOutput, linuxOnly bool, action string, values ...string) error {
 	args := []string{action, "--config-dir", p.configDir, fmt.Sprintf("--linux-only=%t", linuxOnly)}
 	if len(values) > 0 {
-		args = append(args, "--")
+		if action == "add-overrides" || action == "delete-overrides" {
+			args = append(args, "--")
+		}
 		args = append(args, values...)
 	}
 	return p.runScript(p.scriptPath(), showOutput, args...)

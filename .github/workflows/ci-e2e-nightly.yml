@@ -16,6 +16,10 @@
 # and 'Linux arm64 node (run N) / ...'. Keep these names in sync with ci/email/send-failed-workflow-email.ps1
 # in k2s-support.
 #
+# ci-e2e-linux-cluster-node-gpu.yml (Linux host with an NVIDIA GPU worker) is not part of the nightly: it needs a
+# self-hosted runner with an NVIDIA GPU, which is not available. It can be started manually; to include it
+# again, add a job like 'arm64' that calls it with 'nightly' and 'run' and gate it on the runner being available.
+#
 # Scheduled workflows only run from the default branch. GitHub cron has no time zone: 22:00 UTC is
 # 23:00 CET in winter and 00:00 CEST in summer.
 

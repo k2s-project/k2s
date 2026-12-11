@@ -263,12 +263,13 @@ func (r *linuxCertificateRenewal) renewKubeletCertificate() error {
 		return fmt.Errorf("failed to back up the kubelet kubeconfig: %w", err)
 	}
 
-	if err := r.replaceKubeletClientCertificates(backupDir); err != nil {
-		return err
-	}
-
+	// The previous kubelet.conf references the client certificates, so it is replaced before they are removed.
 	if err := writeLinuxFileAtomically(kubeletConfig, kubeletKubeconfig, -1, -1, r.chown); err != nil {
 		return fmt.Errorf("failed to write the kubelet kubeconfig: %w", err)
+	}
+
+	if err := r.replaceKubeletClientCertificates(backupDir); err != nil {
+		return err
 	}
 
 	r.console("Kubelet certificates renewed and kubelet configuration updated successfully.")

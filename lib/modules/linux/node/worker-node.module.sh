@@ -201,12 +201,19 @@ k2s_node_no_proxy() {
 
 # Copies the packages, the images, and the node-extension scripts to the worker staging directory.
 # Directories are streamed through tar, which keeps permissions and avoids one scp per file.
+#
+# With skip_gpu=true the GPU packages and images of a node package (--include-gpu) are left out; they are not needed on
+# a node without NVIDIA GPU. Needs node/gpu-worker.module.sh for that.
 k2s_node_copy_artifacts() {
-  local package_dir="$1" scripts_dir="$2"
+  local package_dir="$1" scripts_dir="$2" skip_gpu="${3:-false}"
+  local -a tar_excludes=()
+  if [[ $skip_gpu == true ]]; then
+    mapfile -t tar_excludes < <(k2s_node_gpu_package_excludes)
+  fi
   k2s_log INFO "Copying the node-extension scripts${package_dir:+ and the node package} to $K2S_NODE_IP."
   k2s_node_ssh "rm -rf $K2S_NODE_REMOTE_DIR && mkdir -p $K2S_NODE_REMOTE_DIR/packages/debian13/kubernetes $K2S_NODE_REMOTE_DIR/packages/debian13/buildah $K2S_NODE_REMOTE_DIR/images $K2S_NODE_REMOTE_DIR/scripts" || return 1
   if [[ -n $package_dir ]]; then
-    tar -C "$package_dir" -cf - packages images | k2s_node_ssh "tar -C $K2S_NODE_REMOTE_DIR -xf -" || return 1
+    tar -C "$package_dir" "${tar_excludes[@]}" -cf - packages images | k2s_node_ssh "tar -C $K2S_NODE_REMOTE_DIR -xf -" || return 1
   fi
   tar -C "$scripts_dir" -cf - . | k2s_node_ssh "tar -C $K2S_NODE_REMOTE_DIR/scripts -xf -" || return 1
 }
@@ -236,15 +243,25 @@ k2s_node_mask_proxy() {
 
 # Installs buildah first (the image import needs it), then the Kubernetes packages. The scripts are the
 # node-extension scripts of cfg/nodeextension/debian13: they only install packages the node does not have.
+# The registry token goes to the worker through stdin into a file that only the worker user can read, so
+# it never appears on a command line on either machine. The file is removed even if the copy or the
+# install fails, since a failed copy can leave part of the token behind.
 k2s_node_install_packages() {
-  local registry_token="$1" proxy="$2" no_proxy="$3"
+  local registry_token="$1" proxy="$2" no_proxy="$3" token_file="$K2S_NODE_REMOTE_DIR/registry-token" status=0
   k2s_log INFO "Installing buildah packages on $K2S_NODE_IP."
   k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-buildah-packages.sh $K2S_NODE_REMOTE_DIR/packages/debian13/buildah" 2>&1 | k2s_log_output \
     || { k2s_log ERROR "Installing the buildah packages failed on $K2S_NODE_IP."; return 1; }
   k2s_log INFO "Installing Kubernetes packages on $K2S_NODE_IP."
-  k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-k8s-packages.sh $K2S_NODE_REMOTE_DIR/packages/debian13/kubernetes $(printf '%q' "$proxy") '$registry_token' false $(printf '%q' "$no_proxy") false" 2>&1 \
-    | k2s_node_mask_proxy "$proxy" | k2s_log_output \
-    || { k2s_log ERROR "Installing the Kubernetes packages failed on $K2S_NODE_IP."; return 1; }
+  if printf '%s' "$registry_token" | k2s_node_ssh "umask 077 && cat > $token_file"; then
+    k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-k8s-packages.sh $K2S_NODE_REMOTE_DIR/packages/debian13/kubernetes $(printf '%q' "$proxy") $token_file false $(printf '%q' "$no_proxy") false" </dev/null 2>&1 \
+      | k2s_node_mask_proxy "$proxy" | k2s_log_output \
+      || { k2s_log ERROR "Installing the Kubernetes packages failed on $K2S_NODE_IP."; status=1; }
+  else
+    k2s_log ERROR "Could not copy the registry token to $K2S_NODE_IP."
+    status=1
+  fi
+  k2s_node_ssh "rm -f $token_file" </dev/null || k2s_log WARN "Could not remove the registry token file $token_file on $K2S_NODE_IP."
+  return "$status"
 }
 
 # Imports every image archive into the container storage that CRI-O uses.
@@ -481,9 +498,41 @@ rm -rf /etc/kubernetes /etc/cni /etc/crio /var/lib/crio/* /etc/crictl.yaml /etc/
   /etc/apt/apt.conf.d/90k2s-proxy /etc/apt/apt.conf.d/10sandbox-for-k2s \
   /etc/apt/sources.list.d/kubernetes.list /etc/apt/sources.list.d/cri-o.list \
   /usr/share/keyrings/kubernetes-apt-keyring.gpg /usr/share/keyrings/cri-o-apt-keyring.gpg || failed 'Removing the K2s files'
+# GPU support (see node/gpu-worker.module.sh): only packages recorded as K2s-owned before installation are purged.
+# Older state without a per-package ownership record is left untouched rather than risking removal of pre-existing
+# packages. The kernel driver is never touched, and a CDI spec that was there before the node was added stays.
+if [ -d /var/lib/k2s-gpu ]; then
+  if [ -f /var/lib/k2s-gpu/cdi-spec ]; then
+    rm -f /etc/cdi/nvidia.yaml || failed 'Removing the NVIDIA CDI specification'
+  fi
+  if [ -f /var/lib/k2s-gpu/toolkit-packages ]; then
+    toolkit_packages=()
+    while IFS= read -r package; do
+      case "$package" in
+        nvidia-container-toolkit|nvidia-container-runtime|nvidia-container-toolkit-base|libnvidia-container-tools|libnvidia-container1) ;;
+        *) continue ;;
+      esac
+      if dpkg -s "$package" >/dev/null 2>&1; then
+        toolkit_packages+=("$package")
+      fi
+    done < /var/lib/k2s-gpu/toolkit-packages
+    if [ "${#toolkit_packages[@]}" -gt 0 ]; then
+      DEBIAN_FRONTEND=noninteractive dpkg -P "${toolkit_packages[@]}" || failed 'Purging the NVIDIA container toolkit'
+    fi
+  fi
+  if [ -f /var/lib/k2s-gpu/apt-repository ]; then
+    rm -f /etc/apt/sources.list.d/nvidia-container-toolkit.list || failed 'Removing the NVIDIA apt repository'
+  fi
+  if [ -f /var/lib/k2s-gpu/apt-keyring ]; then
+    rm -f /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg || failed 'Removing the NVIDIA apt keyring'
+  fi
+fi
 sysctl --system >/dev/null
 DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y || failed 'apt-get --fix-broken install'
 systemctl daemon-reload
+if [ "$result" -eq 0 ] && [ -d /var/lib/k2s-gpu ]; then
+  rm -rf /var/lib/k2s-gpu || failed 'Removing the GPU state of K2s'
+fi
 exit "$result"
 SCRIPT
 }

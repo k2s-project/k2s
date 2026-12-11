@@ -167,7 +167,7 @@ Describe 'renew.ps1 result reporting' -Tag 'unit', 'ci', 'certificate' {
             }
             Should -Invoke Invoke-CmdOnControlPlaneViaSSHKey -Times 1 -Exactly -ParameterFilter { $CmdToExecute -ceq $script:WebhookQuery -and $IgnoreErrors }
             Should -Invoke Invoke-CertificateRenewalForControlPlanePods -Times 0 -Exactly
-            Should -Invoke Invoke-KubeConfigRefreshOnHost -Times 0 -Exactly
+            Should -Invoke Invoke-KubeConfigRefreshOnHost -Times 1 -Exactly
         }
 
         It 'renews the control-plane certificates first and passes -Force to the client certificate renewal when forced' {

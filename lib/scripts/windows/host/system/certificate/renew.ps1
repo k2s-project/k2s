@@ -307,8 +307,10 @@ function Invoke-CertificateRenewal {
                 Write-Log "Triggering forced certificate renewal." -Console
             }
             Invoke-CertificateRenewalInControlPlane
-            Invoke-KubeConfigRefreshOnHost
         }
+
+        # Refreshed on every run, since a retry after a failed refresh finds valid certificates.
+        Invoke-KubeConfigRefreshOnHost
 
         # Renew webhook certificate (restart deployment so init container generates fresh cert)
         if (Test-ClusterIPWebhookDeployed) {

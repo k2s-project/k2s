@@ -34,12 +34,21 @@ type certificateRenewalFixture struct {
 	kubeletStopped  bool
 	removedPods     []string
 	failingCommands []string
+	kubeadmConfig   string
 }
 
 const (
 	validCertificateExpiration   = `{"certificates":[{"name":"apiserver","expirationDate":"2027-12-08T00:00:00Z","residualTime":31536000,"missing":false}]}`
 	expiredCertificateExpiration = `{"certificates":[{"name":"apiserver","expirationDate":"2026-12-01T00:00:00Z","residualTime":0,"missing":false}]}`
 	missingCertificateExpiration = `{"certificates":[{"name":"apiserver","expirationDate":"0001-01-01T00:00:00Z","residualTime":31536000,"missing":true}]}`
+	adminKubeconfigFixture       = `apiVersion: v1
+kind: Config
+clusters:
+- name: kubernetes
+  cluster:
+    server: https://172.19.1.100:6443
+`
+	kubeletClientCertificateFixture = "kubelet-client-2026-01-01-00-00-00.pem"
 )
 
 var _ = Describe("Linux certificate renewal", Label("unit", "ci", "provider"), func() {
@@ -65,14 +74,24 @@ var _ = Describe("Linux certificate renewal", Label("unit", "ci", "provider"), f
 		Expect(f.commands).To(BeEmpty())
 	})
 
-	It("renews only the webhook certificates when the cluster certificates are valid", func() {
+	It("refreshes the kubeconfig and renews the webhook certificates when the cluster certificates are valid", func() {
 		f := newCertificateRenewalFixture(GinkgoT())
 
 		Expect(f.renewal.Run(false)).To(Succeed())
 
 		Expect(f.commands).ToNot(ContainElement("kubeadm certs renew all"))
 		Expect(f.webhookRenewals).To(Equal([]bool{false}))
-		Expect(readFixtureFile(f.homeDir, ".kube", "config")).To(Equal("old-user-config"))
+		Expect(readFixtureFile(f.homeDir, ".kube", "config")).To(Equal("merged-config"))
+		Expect(readFixtureFile(f.homeDir, ".kube", "config_backup")).To(Equal("old-user-config"))
+	})
+
+	It("keeps an up-to-date kubeconfig and its backup unchanged", func() {
+		f := newCertificateRenewalFixture(GinkgoT())
+		writeFixtureFile(GinkgoT(), "merged-config", f.homeDir, ".kube", "config")
+
+		Expect(f.renewal.Run(false)).To(Succeed())
+
+		Expect(filepath.Join(f.homeDir, ".kube", "config_backup")).ToNot(BeAnExistingFile())
 	})
 
 	DescribeTable("renews and reloads the cluster certificates",
@@ -84,12 +103,18 @@ var _ = Describe("Linux certificate renewal", Label("unit", "ci", "provider"), f
 
 			Expect(f.commands).To(ContainElements(
 				"kubeadm certs check-expiration -o json",
-				"kubeadm kubeconfig user --org system:nodes --client-name system:node:k2s-control-plane",
+				"kubeadm version -o short",
 				"kubeadm certs renew all",
 				"systemctl stop kubelet",
 				"systemctl start kubelet",
 				"KUBECONFIG="+filepath.Join(f.kubernetesDir, "admin.conf")+":"+filepath.Join(f.homeDir, ".kube", "config")+" kubectl config view --raw",
 			))
+			Expect(f.commands).To(ContainElement(MatchRegexp(`^kubeadm kubeconfig user --config \S+ --org system:nodes --client-name system:node:k2s-control-plane$`)))
+			Expect(f.kubeadmConfig).To(And(
+				ContainSubstring("kubernetesVersion: v1.37.4\n"),
+				ContainSubstring("certificatesDir: "+filepath.Join(f.kubernetesDir, "pki")+"\n"),
+				ContainSubstring("controlPlaneEndpoint: 172.19.1.100:6443\n"),
+			), "kubeadm needs no network access to look up the version or the API server address")
 			Expect(commandIndex(f.commands, "kubeadm certs renew all")).To(BeNumerically("<", commandIndex(f.commands, "systemctl stop kubelet")))
 			Expect(f.removedPods).To(Equal(linuxControlPlaneStaticPods), "the control-plane pods are removed while the kubelet is stopped")
 			Expect(readFixtureFile(f.kubernetesDir, "kubelet.conf")).To(Equal("new-kubelet-config"))
@@ -141,13 +166,17 @@ var _ = Describe("Linux certificate renewal", Label("unit", "ci", "provider"), f
 		Expect(err).To(MatchError(ContainSubstring("failed to start kubelet")))
 	})
 
-	It("renews the certificates again after an interrupted renewal removed the kubelet client certificates", func() {
+	It("renews the certificates again and keeps the backups after an interrupted renewal left a dangling kubelet client certificate link", func() {
 		f := newCertificateRenewalFixture(GinkgoT())
-		Expect(os.Remove(filepath.Join(f.kubeletPKIDir, "kubelet-client-current.pem"))).To(Succeed())
+		Expect(os.Remove(filepath.Join(f.kubeletPKIDir, kubeletClientCertificateFixture))).To(Succeed())
+		writeFixtureFile(GinkgoT(), "old-client-certificate", f.kubernetesDir, "backup", kubeletClientCertificateFixture)
 
 		Expect(f.renewal.Run(true)).To(Succeed())
 
 		Expect(readFixtureFile(f.kubernetesDir, "kubelet.conf")).To(Equal("new-kubelet-config"))
+		Expect(readFixtureFile(f.kubernetesDir, "backup", kubeletClientCertificateFixture)).To(Equal("old-client-certificate"))
+		_, err := os.Lstat(filepath.Join(f.kubeletPKIDir, "kubelet-client-current.pem"))
+		Expect(err).To(MatchError(os.ErrNotExist))
 	})
 
 	It("stops when the API server does not become ready", func() {
@@ -182,9 +211,10 @@ func newCertificateRenewalFixture(t GinkgoTInterface) *certificateRenewalFixture
 	}
 	configDir := filepath.Join(root, "var", "lib", "k2s")
 
-	writeFixtureFile(t, "admin-config", f.kubernetesDir, "admin.conf")
+	writeFixtureFile(t, adminKubeconfigFixture, f.kubernetesDir, "admin.conf")
 	writeFixtureFile(t, "old-kubelet-config", f.kubernetesDir, "kubelet.conf")
-	writeFixtureFile(t, "old-client-certificate", f.kubeletPKIDir, "kubelet-client-current.pem")
+	writeFixtureFile(t, "old-client-certificate", f.kubeletPKIDir, kubeletClientCertificateFixture)
+	Expect(os.Symlink(kubeletClientCertificateFixture, filepath.Join(f.kubeletPKIDir, "kubelet-client-current.pem"))).To(Succeed())
 	writeFixtureFile(t, "old-user-config", f.homeDir, ".kube", "config")
 	writeFixtureFile(t, `{"ControlPlaneNodeHostname":"K2S-Control-Plane"}`, configDir, "setup.json")
 
@@ -222,7 +252,12 @@ func (f *certificateRenewalFixture) run(env []string, name string, args ...strin
 	switch {
 	case command == "kubeadm certs check-expiration -o json":
 		return []byte(f.expiration), nil, nil
-	case strings.HasPrefix(command, "kubeadm kubeconfig user "):
+	case command == "kubeadm version -o short":
+		return []byte("v1.37.4\n"), nil, nil
+	case strings.HasPrefix(command, "kubeadm kubeconfig user --config "):
+		config, err := os.ReadFile(args[3])
+		Expect(err).ToNot(HaveOccurred())
+		f.kubeadmConfig = string(config)
 		return []byte("new-kubelet-config"), nil, nil
 	case command == "kubeadm certs renew all":
 		return []byte("certificates renewed"), nil, nil

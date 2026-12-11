@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
@@ -22,6 +23,7 @@ import (
 
 	kJson "github.com/k2s-project/k2s/internal/json"
 	"github.com/k2s-project/k2s/internal/output"
+	"github.com/k2s-project/k2s/internal/providers/kubeconfig"
 )
 
 type linuxCertificateRenewal struct {
@@ -59,6 +61,12 @@ const (
 	linuxCRIEndpoint             = "unix:///var/run/crio/crio.sock"
 	linuxAPIServerReadyTimeout   = 300 * time.Second
 	linuxAPIServerReadyInterval  = 10 * time.Second
+	linuxKubeadmConfigTemplate   = `apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+kubernetesVersion: %s
+certificatesDir: %s
+controlPlaneEndpoint: %s
+`
 )
 
 var linuxControlPlaneStaticPods = []string{"etcd", "kube-apiserver", "kube-controller-manager", "kube-scheduler"}
@@ -105,9 +113,11 @@ func (r *linuxCertificateRenewal) Run(force bool) error {
 		if err := r.renewControlPlaneCertificates(); err != nil {
 			return err
 		}
-		if err := r.refreshUserKubeconfig(); err != nil {
-			return err
-		}
+	}
+
+	// Refreshed on every run, since a retry after a failed refresh finds valid certificates.
+	if err := r.refreshUserKubeconfig(); err != nil {
+		return err
 	}
 
 	return r.renewWebhook(force)
@@ -187,9 +197,9 @@ func (r *linuxCertificateRenewal) renewKubeletCertificate() error {
 		return err
 	}
 
-	stdout, stderr, err := r.run(nil, "kubeadm", "kubeconfig", "user", "--org", "system:nodes", "--client-name", "system:node:"+nodeName)
+	kubeletKubeconfig, err := r.generateKubeletKubeconfig(nodeName)
 	if err != nil {
-		return linuxCommandError("failed to generate the kubelet kubeconfig", err, stdout, stderr)
+		return err
 	}
 
 	backupDir := filepath.Join(r.kubernetesDir, "backup")
@@ -206,7 +216,7 @@ func (r *linuxCertificateRenewal) renewKubeletCertificate() error {
 		return err
 	}
 
-	if err := writeLinuxFileAtomically(kubeletConfig, stdout, -1, -1, r.chown); err != nil {
+	if err := writeLinuxFileAtomically(kubeletConfig, kubeletKubeconfig, -1, -1, r.chown); err != nil {
 		return fmt.Errorf("failed to write the kubelet kubeconfig: %w", err)
 	}
 
@@ -214,28 +224,108 @@ func (r *linuxCertificateRenewal) renewKubeletCertificate() error {
 	return nil
 }
 
-func (r *linuxCertificateRenewal) replaceKubeletClientCertificates(backupDir string) error {
-	oldBackups, err := filepath.Glob(filepath.Join(backupDir, "kubelet-client*"))
+// generateKubeletKubeconfig passes a configuration, because kubeadm otherwise looks up the Kubernetes version online
+// and derives the API server address from the default route.
+func (r *linuxCertificateRenewal) generateKubeletKubeconfig(nodeName string) ([]byte, error) {
+	configPath, err := r.writeKubeadmConfig()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, path := range oldBackups {
-		if err := os.Remove(path); err != nil {
-			return fmt.Errorf("failed to remove the previous kubelet certificate backup '%s': %w", path, err)
-		}
+	defer os.Remove(configPath)
+
+	stdout, stderr, err := r.run(nil, "kubeadm", "kubeconfig", "user", "--config", configPath, "--org", "system:nodes", "--client-name", "system:node:"+nodeName)
+	if err != nil {
+		return nil, linuxCommandError("failed to generate the kubelet kubeconfig", err, stdout, stderr)
+	}
+	return stdout, nil
+}
+
+func (r *linuxCertificateRenewal) writeKubeadmConfig() (string, error) {
+	stdout, stderr, err := r.run(nil, "kubeadm", "version", "-o", "short")
+	if err != nil {
+		return "", linuxCommandError("failed to determine the kubeadm version", err, stdout, stderr)
+	}
+	version := strings.TrimSpace(string(stdout))
+	if version == "" {
+		return "", errors.New("failed to determine the kubeadm version: the output is empty")
 	}
 
+	endpoint, err := r.apiServerEndpoint()
+	if err != nil {
+		return "", err
+	}
+
+	file, err := os.CreateTemp("", "k2s-kubeadm-*.yaml")
+	if err != nil {
+		return "", fmt.Errorf("failed to create the kubeadm configuration: %w", err)
+	}
+	config := fmt.Sprintf(linuxKubeadmConfigTemplate, version, filepath.Join(r.kubernetesDir, "pki"), endpoint)
+	if _, err := file.WriteString(config); err != nil {
+		file.Close()
+		os.Remove(file.Name())
+		return "", fmt.Errorf("failed to write the kubeadm configuration: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		os.Remove(file.Name())
+		return "", fmt.Errorf("failed to write the kubeadm configuration: %w", err)
+	}
+	return file.Name(), nil
+}
+
+func (r *linuxCertificateRenewal) apiServerEndpoint() (string, error) {
+	config, err := kubeconfig.FromFile(r.adminKubeconfig())
+	if err != nil {
+		return "", err
+	}
+	if config == nil || len(config.Clusters) == 0 {
+		return "", fmt.Errorf("the kubeconfig '%s' contains no cluster", r.adminKubeconfig())
+	}
+	server, err := url.Parse(config.Clusters[0].Details.Server)
+	if err != nil || server.Hostname() == "" || server.Port() == "" {
+		return "", fmt.Errorf("the kubeconfig '%s' contains no API server address with host and port", r.adminKubeconfig())
+	}
+	return server.Host, nil
+}
+
+// replaceKubeletClientCertificates keeps the previous backups until the current certificates are backed up. A dangling
+// kubelet-client-current.pem symlink, left by an interrupted renewal, is removed without a backup.
+func (r *linuxCertificateRenewal) replaceKubeletClientCertificates(backupDir string) error {
 	certificates, err := filepath.Glob(filepath.Join(r.kubeletPKIDir, "kubelet-client*"))
 	if err != nil {
 		return err
 	}
+
+	backedUp := map[string]bool{}
 	for _, path := range certificates {
-		if err := copyLinuxFile(path, filepath.Join(backupDir, filepath.Base(path))); err != nil {
+		target := filepath.Join(backupDir, filepath.Base(path))
+		err := copyLinuxFile(path, target)
+		switch {
+		case err == nil:
+			backedUp[target] = true
+		case errors.Is(err, fs.ErrNotExist):
+			slog.Warn("[Certificates] Skipping the backup of a dangling kubelet client certificate link", "path", path)
+		default:
 			return fmt.Errorf("failed to back up the kubelet client certificate '%s': %w", path, err)
 		}
 	}
+
+	if len(backedUp) > 0 {
+		oldBackups, err := filepath.Glob(filepath.Join(backupDir, "kubelet-client*"))
+		if err != nil {
+			return err
+		}
+		for _, path := range oldBackups {
+			if backedUp[path] {
+				continue
+			}
+			if err := os.Remove(path); err != nil {
+				return fmt.Errorf("failed to remove the previous kubelet certificate backup '%s': %w", path, err)
+			}
+		}
+	}
+
 	for _, path := range certificates {
-		if err := os.Remove(path); err != nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("failed to remove the kubelet client certificate '%s': %w", path, err)
 		}
 	}
@@ -340,6 +430,10 @@ func (r *linuxCertificateRenewal) refreshUserKubeconfig() error {
 	}
 	if len(bytes.TrimSpace(merged)) == 0 {
 		return errors.New("failed to merge the kubeconfig: the result is empty")
+	}
+	if bytes.Equal(merged, original) {
+		slog.Info("[Certificates] The kubeconfig is up to date", "path", userConfig)
+		return nil
 	}
 
 	if original != nil {

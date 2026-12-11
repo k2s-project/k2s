@@ -689,9 +689,9 @@ k2s system check [flags]
 
 ### system certificate renew
 
-Renew Kubernetes certificates. The control plane must be running; the command does not start it. If `k2s start` fails because the certificates have expired, run this command afterwards. Without `--force`, the control-plane certificates are renewed only if one of them has expired. If a certificate is missing, the command fails without renewing any certificate, because `kubeadm certs renew` cannot create missing certificates. The ClusterIP webhook serving certificate is renewed on every run.
+Renew Kubernetes certificates. The control plane must be running; the command does not start it. If `k2s start` fails because the certificates have expired, run this command afterwards. Without `--force`, the control-plane certificates are renewed only if one of them has expired. If a certificate is missing, the command fails without renewing any certificate, because `kubeadm certs renew` cannot create missing certificates. The ClusterIP webhook serving certificate is renewed and the K2s entries in the user kubeconfig are refreshed on every run.
 
-On a *Linux* host, run the command with `sudo`. When the control-plane certificates are renewed, the command also renews the kubelet credentials, restarts the control-plane static pods, waits until the API server is ready and refreshes the invoking user's `~/.kube/config`.
+On a *Linux* host, run the command with `sudo`; it refreshes the invoking user's `~/.kube/config`. When the control-plane certificates are renewed, the command also renews the kubelet credentials, restarts the control-plane static pods and waits until the API server is ready.
 
 ```console
 k2s system certificate renew [flags]

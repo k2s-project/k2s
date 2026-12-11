@@ -80,6 +80,12 @@ type linuxDumper struct {
 	// resolves ~/.ssh/known_hosts from it and ignores $HOME (misc.c tilde_expand).
 	accountHome func() (string, error)
 
+	// Seams for opening the dump folder as the sudo user.
+	getenv      func(string) string
+	lookupHome  func(uid string) (string, error)
+	startOpener func(*exec.Cmd) (<-chan error, error)
+	openTimeout time.Duration
+
 	podConcurrency               int
 	commandTimeout               time.Duration
 	clusterInfoTimeout           time.Duration
@@ -114,6 +120,10 @@ func newLinuxDumper(installDir, configDir string, stdWriter output.StreamWriter)
 		lookPath:                     exec.LookPath,
 		isRoot:                       func() bool { return os.Geteuid() == 0 },
 		accountHome:                  dumpAccountHome,
+		getenv:                       os.Getenv,
+		lookupHome:                   lookupDumpUserHome,
+		startOpener:                  startDumpOpener,
+		openTimeout:                  dumpOpenTimeout,
 		podConcurrency:               dumpPodConcurrency,
 		commandTimeout:               dumpCommandTimeout,
 		clusterInfoTimeout:           dumpClusterInfoTimeout,
@@ -164,11 +174,12 @@ func (d *linuxDumper) run(ctx context.Context, cfg SystemDumpConfig) (string, er
 	if err != nil {
 		return "", fmt.Errorf("cannot create dump staging directory in %s: %w", targetDir, err)
 	}
-	defer func() {
+	removeStaging := func() {
 		if rmErr := os.RemoveAll(stagingDir); rmErr != nil {
 			slog.Warn("[Dump] Could not remove staging directory", "path", stagingDir, "error", rmErr)
 		}
-	}()
+	}
+	defer removeStaging()
 	d.stageDir = filepath.Join(stagingDir, dumpName)
 	for _, sub := range []string{"cluster", "config", "host", "logs", "networking", "node"} {
 		if err := os.MkdirAll(filepath.Join(d.stageDir, sub), 0o700); err != nil {
@@ -209,6 +220,7 @@ func (d *linuxDumper) run(ctx context.Context, cfg SystemDumpConfig) (string, er
 	if err := createDumpZip(stagingDir, dumpName, zipPath); err != nil {
 		return "", err
 	}
+	removeStaging()
 
 	d.info(fmt.Sprintf("Dump created at %s", zipPath))
 	slog.Info("[Dump] k2s system dump finished", "path", zipPath, "failures", len(failures))
@@ -218,7 +230,7 @@ func (d *linuxDumper) run(ctx context.Context, cfg SystemDumpConfig) (string, er
 	if cfg.SkipOpenDump {
 		d.info("Skipping opening the dump folder")
 	} else {
-		d.info(fmt.Sprintf("Opening the dump folder is not supported on Linux hosts; the dump is in %s", targetDir))
+		d.openDumpFolder(zipPath)
 	}
 	if d.stdWriter != nil {
 		d.stdWriter.Flush()

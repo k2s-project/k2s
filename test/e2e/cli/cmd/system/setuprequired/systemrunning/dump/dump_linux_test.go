@@ -16,7 +16,12 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-var dumpCreatedAt = regexp.MustCompile(`Dump created at (\S+\.zip)`)
+var (
+	dumpCreatedAt = regexp.MustCompile(`Dump created at (\S+\.zip)`)
+	// dumpOpenAttempt matches the line printed when the dump folder is opened or, for example
+	// on a headless host or without xdg-utils, the reason why it is not opened.
+	dumpOpenAttempt = regexp.MustCompile(`(Opening|Not opening) the dump folder: `)
+)
 
 var _ = Describe("system dump on a Linux host", Label("linux-only", "sanity"), func() {
 	It("creates a new zip with the Linux host diagnostics in the K2s log directory", func(ctx context.Context) {
@@ -36,6 +41,8 @@ var _ = Describe("system dump on a Linux host", Label("linux-only", "sanity"), f
 		Expect(info.Mode().IsRegular()).To(BeTrue())
 		Expect(info.Mode().Perm()).To(Equal(os.FileMode(0o600)))
 		Expect(listDumpEntries(logsDir, ".k2s-dump-staging-*")).To(BeEmpty(), "the staging directory must be removed")
+		Expect(output).To(ContainSubstring("Skipping opening the dump folder"))
+		Expect(output).ToNot(MatchRegexp(dumpOpenAttempt.String()), "--skip-open must not try to open the dump folder")
 
 		entries, errorsTxt := readLinuxDumpZip(zipPath)
 		GinkgoWriter.Printf("errors.txt of %s:\n%s\n", zipPath, errorsTxt)
@@ -60,6 +67,28 @@ var _ = Describe("system dump on a Linux host", Label("linux-only", "sanity"), f
 		Expect(entries).To(ContainElement(MatchRegexp(`^node/.+-processes\.txt$`)))
 		Expect(entries).ToNot(ContainElement(MatchRegexp(`(^|/)(id_[^/]+|[^/]+\.key|[^/]*kubeconfig[^/]*|(super-)?admin\.conf|proxy\.conf)$`)),
 			"the dump must not contain keys, kubeconfigs or proxy credentials")
+	})
+
+	// Opening the folder is best effort: on a headless host, without xdg-utils or when not run
+	// with sudo by a non-root user, the dump succeeds and prints why it is not opened.
+	It("succeeds without --skip-open whether or not the dump folder can be opened", func(ctx context.Context) {
+		logsDir := suite.LogsDir()
+		before := listDumpEntries(logsDir, "k2s-dump-*.zip")
+
+		output := suite.K2sCli().MustExec(ctx, "system", "dump")
+
+		match := dumpCreatedAt.FindStringSubmatch(output)
+		Expect(match).To(HaveLen(2), "the command must print the path of the created zip")
+		zipPath := match[1]
+		Expect(before).ToNot(ContainElement(zipPath), "the reported zip must be created by this run")
+		DeferCleanup(func() { Expect(os.Remove(zipPath)).To(Succeed()) })
+		info, err := os.Lstat(zipPath)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(info.Mode().IsRegular()).To(BeTrue())
+		Expect(info.Mode().Perm()).To(Equal(os.FileMode(0o600)))
+		Expect(listDumpEntries(logsDir, ".k2s-dump-staging-*")).To(BeEmpty(), "the staging directory must be removed")
+		Expect(output).To(MatchRegexp(dumpOpenAttempt.String()))
+		Expect(output).ToNot(ContainSubstring("Skipping opening the dump folder"))
 	})
 })
 

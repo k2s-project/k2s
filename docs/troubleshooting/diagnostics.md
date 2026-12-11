@@ -90,7 +90,25 @@ Each node that is skipped or has failing diagnostic steps is reported with one c
 
 Private keys, kubeconfigs, certificates, `proxy.conf`, and secret folders are not collected. Passwords, tokens, secrets, API keys, and credentials in the collected files are redacted, including JSON fields and environment variables whose names indicate a secret (for example `{"name":"DB_PASSWORD","value":"..."}`), regardless of the order of `name` and `value`. JSON files are redacted field by field; other text, and JSON that cannot be parsed, is redacted by patterns. Review the dump before sharing it.
 
-Linux hosts never open a file browser. Without `--skip-open`, the command prints the folder that contains the dump instead; with `--skip-open`, it only reports that opening was skipped.
+#### Opening the Dump Folder
+
+On Windows hosts, the dump folder is opened in File Explorer unless `--skip-open` is set. On Linux hosts, opening the folder is only a convenience and is best effort: the zip and its printed path never depend on it, and a folder that cannot be opened never makes the dump fail.
+
+Without `--skip-open`, a Linux host opens the folder that contains the zip with `xdg-open` if all of the following apply. Otherwise, after the zip path, the command prints `Not opening the dump folder: <reason>`:
+
+- `DISPLAY` or `WAYLAND_DISPLAY` is set. `sudo` keeps `DISPLAY` by default but drops `WAYLAND_DISPLAY`; Wayland desktops such as GNOME usually also set `DISPLAY` for Xwayland.
+- The command was started with `sudo` by a non-root user, so that `SUDO_UID` and `SUDO_GID` identify that user.
+- `xdg-open` is installed. It is part of the Debian package `xdg-utils`, which is not installed on every Debian 13 system (for example not on a server without a desktop). K2s never installs it, a desktop environment or a file manager.
+
+The folder is therefore not opened on a headless host, in an SSH session without X11 forwarding, when logged in as root, or when the command is started with `su`, `doas` or `pkexec`.
+
+`xdg-open` runs as the user who ran `sudo`, never as root: it runs without a shell, without the groups of root, in a new session, and with a minimal environment. That environment contains the display variables, `XDG_CURRENT_DESKTOP`, `LANG`, the user's name and home directory, and the runtime directory `/run/user/<uid>` and D-Bus session bus derived from the user ID. Whether a file manager actually opens depends on that user's desktop session; with SSH X11 forwarding it may open on the SSH client. The zip stays owned by root with permissions `0600`, so the file manager shows it, but reading it still requires root. To copy it for that user:
+
+```console
+sudo install -m 0600 -o "$USER" -g "$(id -gn)" <zip path> ~/
+```
+
+The command waits at most 10 seconds for `xdg-open`; a launcher that is still running after that is left running. If `xdg-open` cannot be started or fails, a warning shows the reason and the zip path, and the command still succeeds. With `--skip-open`, the command only reports that opening was skipped and does not check the display, the `sudo` user or `xdg-open`.
 
 ## Network Diagnostics Dump
 

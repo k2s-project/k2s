@@ -133,7 +133,7 @@ var _ = Describe("Linux system dump", Label("unit", "ci", "provider"), func() {
 		Expect(files[dumpTestDumpName+"/host/ip-addr.txt"]).To(HavePrefix("### ip address show\n"))
 		Expect(files[dumpTestDumpName+"/networking/nftables.txt"]).To(ContainSubstring("nft is not installed on this host"))
 		Expect(writer.stdout).To(ContainElement("Dump created at " + zipPath))
-		Expect(writer.stdout).To(ContainElement(ContainSubstring("Opening the dump folder is not supported on Linux hosts")))
+		Expect(writer.stdout).To(ContainElement("Not opening the dump folder: no graphical display is set (DISPLAY or WAYLAND_DISPLAY)"))
 	})
 
 	It("writes the zip with 0600 permissions and removes the staging directory", func() {
@@ -318,13 +318,25 @@ var _ = Describe("Linux system dump", Label("unit", "ci", "provider"), func() {
 		Expect(entries).To(BeEmpty())
 	})
 
-	It("requires root privileges", func() {
+	It("requires root privileges before it creates or collects anything", func() {
 		d.isRoot = func() bool { return false }
+		outputDir := filepath.Join(fx.target, "dump")
 
-		_, err := d.run(context.Background(), SystemDumpConfig{})
+		for _, cfg := range []SystemDumpConfig{{}, {OutputDir: outputDir}} {
+			zipPath, err := d.run(context.Background(), cfg)
 
-		Expect(err).To(MatchError(ContainSubstring("requires root privileges")))
+			Expect(err).To(MatchError(ContainSubstring("requires root privileges")))
+			Expect(zipPath).To(BeEmpty())
+		}
 		Expect(runner.calls).To(BeEmpty())
+		Expect(writer.stdout).To(BeEmpty())
+		Expect(writer.stderr).To(BeEmpty())
+		Expect(outputDir).ToNot(BeAnExistingFile())
+		for _, pattern := range []string{".k2s-dump-staging-*", "k2s-dump-*"} {
+			matches, err := filepath.Glob(filepath.Join(fx.logRoot, pattern))
+			Expect(err).ToNot(HaveOccurred())
+			Expect(matches).To(BeEmpty())
+		}
 	})
 
 	It("collects cluster-info, pods, events and pod logs across all namespaces", func() {
@@ -1191,6 +1203,16 @@ func (fx *dumpFixture) dumper(runner cmdRunner, writer *dumpFakeWriter) *linuxDu
 		return "/usr/bin/" + name, nil
 	}
 	d.isRoot = func() bool { return true }
+	// No display or sudo variables: the dump folder is never opened unless a spec sets up a desktop.
+	d.getenv = func(string) string { return "" }
+	d.lookupHome = func(uid string) (string, error) {
+		Fail("the home of the sudo user must not be looked up without a graphical display")
+		return "", nil
+	}
+	d.startOpener = func(cmd *exec.Cmd) (<-chan error, error) {
+		Fail("xdg-open must not be started without a graphical display: " + cmd.String())
+		return nil, nil
+	}
 	d.podConcurrency = 3
 	Expect(os.MkdirAll(fx.target, 0o755)).To(Succeed())
 	return d

@@ -671,7 +671,7 @@ k2s system dump [flags]
 
 | Flag | Short | Description |
 |------|-------|-------------|
-| `--skip-open` | `-S` | Do not open the dump folder afterwards (Linux hosts never open it) |
+| `--skip-open` | `-S` | Do not open the dump folder afterwards (best effort on Linux hosts, see [Opening the Dump Folder](../troubleshooting/diagnostics.md#opening-the-dump-folder)) |
 | `--node` | | Additional node name to collect diagnostics for (e.g. `worker-1`) |
 | `--nodes` | | Comma-separated additional node names to collect diagnostics for (takes precedence over `--node`) |
 

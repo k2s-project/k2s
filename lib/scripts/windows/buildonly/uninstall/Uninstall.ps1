@@ -30,6 +30,7 @@ Write-Log "Uninstalling $installationType setup"
 
 Uninstall-WinNode
 
+$uninstallFailure = $null
 try {
     $controlPlaneNodeParams = @{
         ShowLogs = $ShowLogs
@@ -39,12 +40,19 @@ try {
     & "$PSScriptRoot\..\..\..\control-plane\Uninstall.ps1" @controlPlaneNodeParams
 }
 catch {
-    Write-Log "Warning: Control-plane cleanup encountered an error: $($_.Exception.Message)" -Console
+    $uninstallFailure = $_.Exception.Message
+    Write-Log "Control-plane cleanup failed: $uninstallFailure" -Console
 }
 
 Remove-K2sHostsFromNoProxyEnvVar
 
-Write-Log "K2s $installationType setup uninstalled."
+if (-not $uninstallFailure) {
+    Write-Log "K2s $installationType setup uninstalled."
+}
 
 Save-k2sLogDirectory -RemoveVar
+
+if ($uninstallFailure) {
+    throw "K2s $installationType uninstall did not complete successfully: $uninstallFailure"
+}
 

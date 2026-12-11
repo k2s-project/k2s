@@ -66,3 +66,92 @@ Describe 'Start-ControlPlaneNodeOnNewVM KubeSwitch ordering' -Tag 'unit', 'ci', 
         }
     }
 }
+
+Describe 'Remove-ControlPlaneNodeOnNewVM' -Tag 'unit', 'ci', 'control-plane' {
+    BeforeEach {
+        InModuleScope $moduleName {
+            function script:Get-ConfigWslFlag { $false }
+            function script:Get-ConfigControlPlaneNodeHostname { 'kubemaster' }
+            function script:Get-VM { }
+            function script:Stop-VirtualMachine { param($VmName, [switch]$Wait) }
+            function script:Remove-VirtualMachine { param($VmName) }
+            function script:Clear-ProvisioningArtifacts {}
+            function script:Get-KubeBinPath { 'k2s\bin' }
+            function script:Get-KubemasterBaseFilePath { 'k2s\bin\Kubemaster-Base.vhdx' }
+            function script:Get-ControlPlaneOnWslRootfsFilePath { 'k2s\bin\Kubemaster-Base.rootfs.tar.gz' }
+            function script:Get-KubenodeBaseFileName { 'Kubenode-Base.vhdx' }
+            function script:Get-RootConfig {
+                [pscustomobject]@{
+                    supportedWorkerOS = @(
+                        [pscustomobject]@{ os = 'debian12'; cloudImage = [pscustomobject]@{ urlFile = 'debian-12-genericcloud-amd64.qcow2' } },
+                        [pscustomobject]@{ os = 'debian13'; cloudImage = [pscustomobject]@{ urlFile = 'debian-13-genericcloud-amd64.qcow2' } }
+                    )
+                }
+            }
+            function script:Get-ConfiguredIPControlPlane { '172.19.1.100' }
+            function script:Remove-SshKey { param($IpAddress) }
+            function script:Clear-WinNode { param($DeleteFilesForOfflineInstallation) }
+            function script:Reset-EnvVars {}
+
+            Mock Write-Log {}
+            Mock Get-VM { }
+            Mock Clear-ProvisioningArtifacts {}
+            Mock Test-Path { $true }
+            Mock Remove-Item {}
+            Mock Remove-SshKey {}
+            Mock Clear-WinNode {}
+            Mock Reset-EnvVars {}
+            Mock Get-Command { $null }
+        }
+    }
+
+    Context 'when offline installation files shall be deleted' {
+        It 'deletes the Linux cloud images of all supported distributions and the base images' {
+            InModuleScope $moduleName {
+                Remove-ControlPlaneNodeOnNewVM -DeleteFilesForOfflineInstallation -SkipHeaderDisplay
+
+                Should -Invoke Remove-Item -Times 1 -Exactly -ParameterFilter { $Path -like '*debian-12-genericcloud-amd64.qcow2' }
+                Should -Invoke Remove-Item -Times 1 -Exactly -ParameterFilter { $Path -like '*debian-13-genericcloud-amd64.qcow2' }
+                Should -Invoke Remove-Item -Times 1 -Exactly -ParameterFilter { $Path -like '*Kubemaster-Base.vhdx' }
+                Should -Invoke Remove-Item -Times 1 -Exactly -ParameterFilter { $Path -like '*Kubenode-Base.vhdx' }
+                Should -Invoke Clear-WinNode -Times 1 -Exactly -ParameterFilter { $DeleteFilesForOfflineInstallation -eq $true }
+            }
+        }
+
+        It 'does not delete the Linux cloud images when not requested' {
+            InModuleScope $moduleName {
+                Remove-ControlPlaneNodeOnNewVM -SkipHeaderDisplay
+
+                Should -Invoke Remove-Item -Times 0 -Exactly -ParameterFilter { $Path -like '*qcow2' }
+                Should -Invoke Clear-WinNode -Times 1 -Exactly
+            }
+        }
+    }
+
+    Context 'when a cleanup step fails' {
+        It 'still attempts all remaining steps and reports the failure' {
+            InModuleScope $moduleName {
+                Mock Remove-Item { if ($Path -like '*Kubemaster-Base.vhdx') { throw 'file is locked' } }
+                Mock Clear-ProvisioningArtifacts { throw 'provisioning cleanup failed' }
+
+                { Remove-ControlPlaneNodeOnNewVM -DeleteFilesForOfflineInstallation -SkipHeaderDisplay } | Should -Throw '*provisioning cleanup failed*file is locked*'
+
+                Should -Invoke Remove-Item -Times 1 -Exactly -ParameterFilter { $Path -like '*debian-13-genericcloud-amd64.qcow2' }
+                Should -Invoke Remove-SshKey -Times 1 -Exactly
+                Should -Invoke Clear-WinNode -Times 1 -Exactly
+                Should -Invoke Reset-EnvVars -Times 1 -Exactly
+            }
+        }
+
+        It 'does not report success' {
+            InModuleScope $moduleName {
+                Mock Clear-WinNode { throw 'clear failed' }
+
+                { Remove-ControlPlaneNodeOnNewVM -SkipHeaderDisplay } | Should -Throw '*clear failed*'
+
+                Should -Invoke Write-Log -Times 0 -Exactly -ParameterFilter { $Messages -eq 'Uninstalling K2s control plane done.' }
+                Should -Invoke Reset-EnvVars -Times 1 -Exactly
+            }
+        }
+    }
+}

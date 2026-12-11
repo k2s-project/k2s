@@ -30,14 +30,42 @@ Initialize-Logging -ShowLogs:$ShowLogs
 $installationPath = Get-KubePath
 Set-Location $installationPath
 
+$cleanupErrors = [System.Collections.Generic.List[string]]::new()
+
+# every cleanup step is attempted, even if an earlier one failed
+function Invoke-CleanupStep {
+    param(
+        [string] $Description,
+        [scriptblock] $Action
+    )
+    try {
+        & $Action
+    }
+    catch {
+        $message = "[Uninstall] Step '$Description' failed: $($_.Exception.Message)"
+        Write-Log $message -Console
+        $cleanupErrors.Add($message)
+    }
+}
+
 Write-Log 'Stop the control plane'
-& "$PSScriptRoot\Stop.ps1" -AdditionalHooksDir $AdditionalHooksDir -ShowLogs:$ShowLogs -SkipHeaderDisplay:$SkipHeaderDisplay
+Invoke-CleanupStep -Description 'Stop the control plane' -Action {
+    & "$PSScriptRoot\Stop.ps1" -AdditionalHooksDir $AdditionalHooksDir -ShowLogs:$ShowLogs -SkipHeaderDisplay:$SkipHeaderDisplay
+}
 
-Remove-WinHttpProxy
-Remove-WinDnsProxy
+Invoke-CleanupStep -Description 'Remove WinHttpProxy' -Action { Remove-WinHttpProxy }
+Invoke-CleanupStep -Description 'Remove WinDnsProxy' -Action { Remove-WinDnsProxy }
 
-$controlPlaneVMHostName = Get-ConfigControlPlaneNodeHostname
-Write-Log "Uninstalling $controlPlaneVMHostName VM" -Console
-Remove-ControlPlaneNodeOnNewVM -SkipPurge:$SkipPurge -AdditionalHooksDir $AdditionalHooksDir -SkipHeaderDisplay:$SkipHeaderDisplay -DeleteFilesForOfflineInstallation:$DeleteFilesForOfflineInstallation
+Invoke-CleanupStep -Description 'Remove control plane VM' -Action {
+    $controlPlaneVMHostName = Get-ConfigControlPlaneNodeHostname
+    Write-Log "Uninstalling $controlPlaneVMHostName VM" -Console
+    Remove-ControlPlaneNodeOnNewVM -SkipPurge:$SkipPurge -AdditionalHooksDir $AdditionalHooksDir -SkipHeaderDisplay:$SkipHeaderDisplay -DeleteFilesForOfflineInstallation:$DeleteFilesForOfflineInstallation
+}
 
-Remove-KubeNodeBaseImage -DeleteFilesForOfflineInstallation $DeleteFilesForOfflineInstallation
+Invoke-CleanupStep -Description 'Remove kube node base image' -Action {
+    Remove-KubeNodeBaseImage -DeleteFilesForOfflineInstallation $DeleteFilesForOfflineInstallation
+}
+
+if ($cleanupErrors.Count -gt 0) {
+    throw "Uninstalling the control plane completed with $($cleanupErrors.Count) error(s): $($cleanupErrors -join '; ')"
+}

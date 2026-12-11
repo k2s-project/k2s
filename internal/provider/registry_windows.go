@@ -14,5 +14,6 @@ func NewRegistry(cfg ProviderConfig) *Registry {
 		Node:    newWindowsNodeProvider(cfg),
 		System:  newWindowsSystemProvider(cfg),
 		Addon:   newWindowsAddonProvider(cfg),
+		Proxy:   newWindowsProxyProvider(cfg),
 	}
 }

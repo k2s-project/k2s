@@ -753,12 +753,63 @@ k2s_windows_worker_provision() {
   k2s_log INFO 'Managed Windows worker is reachable through SSH and joined to the Kubernetes cluster.'
 }
 
+# Propagates the host no-proxy list (comma-separated, e.g. from proxy.conf) to the Windows worker.
+# The worker always uses the host's k2s-httpproxy (http://<kubeSwitch>:8181), so only NO_PROXY of
+# its nssm services changes. Services whose environment changed are restarted if running.
+k2s_windows_worker_update_no_proxy() {
+  local no_proxy=$1 update_script entry pattern='^[][A-Za-z0-9*._:/-]+$'
+  local -a entries=()
+  IFS=',' read -r -a entries <<<"$no_proxy"
+  for entry in "${entries[@]}"; do
+    [[ -z $entry || $entry =~ $pattern ]] || { k2s_log ERROR "Invalid no-proxy entry: $entry"; return 2; }
+  done
+  update_script=$(mktemp)
+  cat > "$update_script" <<EOF
+Import-Module 'C:\\k2s\\lib\\modules\\windows\\infra\\k2s.infra.module\\k2s.infra.module.psm1' -Force
+Import-Module 'C:\\k2s\\lib\\modules\\windows\\node\\k2s.node.module\\k2s.node.module.psm1' -Force
+Initialize-Logging -ShowLogs
+\$ErrorActionPreference = 'Stop'
+
+\$hostNoProxy = '$no_proxy' -split ',' | ForEach-Object { \$_.Trim() } | Where-Object { \$_ }
+\$noProxy = (@(Get-K2sHosts) + @(\$hostNoProxy) | Select-Object -Unique) -join ','
+\$changed = @()
+foreach (\$service in @('containerd', 'kubelet', 'kubeproxy', 'flanneld')) {
+    \$key = "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\\$service\\Parameters"
+    if (!(Test-Path \$key)) { continue }
+    \$current = @((Get-ItemProperty -Path \$key -Name AppEnvironmentExtra -ErrorAction SilentlyContinue).AppEnvironmentExtra)
+    \$updated = @(\$current | Where-Object { \$_ -and \$_ -notmatch '^NO_PROXY=' }) + "NO_PROXY=\$noProxy"
+    if ((\$current -join "\`n") -ceq (\$updated -join "\`n")) { continue }
+    Set-ItemProperty -Path \$key -Name AppEnvironmentExtra -Value ([string[]]\$updated) -Type MultiString
+    Write-Log "[Proxy] Updated NO_PROXY of service '\$service'"
+    \$changed += \$service
+}
+
+# Only containerd and kubelet reach destinations outside the cluster; kube-proxy and flanneld
+# pick up the new environment at their next restart without disrupting pod networking now.
+\$restart = @(@('kubelet', 'containerd') | Where-Object { \$changed -contains \$_ -and (Get-Service -Name \$_ -ErrorAction SilentlyContinue).Status -eq 'Running' })
+if ('containerd' -in \$restart -and 'kubelet' -notin \$restart -and (Get-Service -Name kubelet -ErrorAction SilentlyContinue).Status -eq 'Running') {
+    \$restart = @('kubelet') + \$restart
+}
+if ('kubelet' -in \$restart -and (Get-Service -Name kubeproxy -ErrorAction SilentlyContinue).Status -eq 'Running') {
+    \$restart = @('kubeproxy') + \$restart
+}
+foreach (\$service in \$restart) { Stop-Service -Name \$service -Force }
+[array]::Reverse(\$restart)
+foreach (\$service in \$restart) { Start-Service -Name \$service; Write-Log "[Proxy] Restarted service '\$service'" }
+EOF
+  scp -i "$(k2s_ssh_private_key)" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$(k2s_windows_worker_known_hosts)" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$update_script" "remote@$(k2s_windows_worker_ip):C:/ProgramData/K2s/UpdateNoProxy.ps1"
+  local result=$?; rm -f "$update_script"; (( result == 0 )) || return "$result"
+  k2s_windows_worker_ssh 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\K2s\UpdateNoProxy.ps1'
+}
+
 k2s_windows_worker_start() {
   k2s_windows_worker_compact_recover_domain || return $?
   virsh net-start "$K2S_WINDOWS_WORKER_NETWORK" 2>/dev/null || true
   virsh start "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null || true
   k2s_windows_worker_wait_for_ssh || return $?
   k2s_windows_worker_sync_clock || return $?
+  # Applies proxy override changes made while the worker was stopped.
+  k2s_windows_worker_update_no_proxy "$(k2s_proxy_config_no_proxy)" || k2s_log WARN '[Proxy] Could not update the no-proxy list of the Windows worker.'
   k2s_windows_worker_start_node
 }
 k2s_windows_worker_stop() {

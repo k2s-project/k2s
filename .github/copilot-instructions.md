@@ -81,7 +81,7 @@ change. Native Linux install/start/stop/uninstall are Bash-owned through
 Go-native `k2s status` so its typed output contract is unchanged.
 
 Run `bash test/native-linux-layout.sh` on a Bash-capable host after modifying
-these paths. It rejects tracked legacy locations and active legacy references.
+these paths. It rejects tracked legacy locations, active legacy references, Linux Go code importing the PowerShell adapter, and local `pwsh` calls in native Linux scripts.
 
 ## 3. Go Code (CLI)
 
@@ -89,9 +89,10 @@ these paths. It rejects tracked legacy locations and active legacy references.
 - Structured logging via `log/slog` with the custom setup in `cmd/k2s/utils/logging`. Exit codes in `internal/cli` (`ExitCodeSuccess`, `ExitCodeFailure`).
 - **Provider architecture** (details in `docs/dev-guide/architecture.md`):
   - `provider.NewRegistry(...)` is created in `PersistentPreRunE` and exposed through `CmdContext`. Command handlers call `context.Providers().<Domain>.<Method>(config)`.
-  - Domains: `Cluster`, `Image`, `Node`, `System`, `Addon`. Interfaces live in `internal/provider/<domain>.go`.
+  - Domains: `Cluster`, `Image`, `Node`, `System`, `Addon`, `Proxy`. Interfaces live in `internal/provider/<domain>.go`.
   - **Never** use `runtime.GOOS` checks or build-tagged files in command handler code; put platform differences into `<domain>_windows.go` / `<domain>_linux.go`.
   - Windows implementations call PowerShell scripts via `powershell.ExecutePsWithStructuredResult` (`internal/providers/powershell`); scripts answer via `Send-ToCli`.
+  - **Never run PowerShell on a Linux host.** `*_linux.go` code must not import `internal/providers/powershell` and must not reach a PowerShell path; Linux implementations use Go or Bash scripts under `lib/scripts/linux/` / `lib/modules/linux/`. The only PowerShell on a Linux host setup runs *inside* the managed Windows worker VM, sent over SSH by `lib/modules/linux/node/windows-worker.sh` (that VM is a Windows node).
   - Linux lifecycle (install/start/stop/uninstall/reset) goes through `lifecycle.Execute` (`internal/linux/lifecycle`) to Bash scripts with a `0600` JSON `--operation-file`. Never put secrets into that file — scripts read credentials themselves. Status, addons, health checks, backup, and certificates are Go-native.
   - Unsupported operations return `provider.NotSupportedError(operation, reason)` (matches `provider.ErrNotSupported` via `errors.Is`).
   - Adding a domain or method: update the interface, both implementations, both `registry_*.go` factories, `internal/provider/README.md`, and `docs/dev-guide/architecture.md`.
@@ -120,6 +121,7 @@ these paths. It rejects tracked legacy locations and active legacy references.
 
 ## 5. Bash Conventions (Native Linux)
 
+- Native Linux automation is Bash only: never invoke `pwsh`/`powershell` on the Linux host. Remote commands for the Windows worker VM go through `k2s_windows_worker_ssh`.
 - Entry scripts in `lib/scripts/linux/debian/` use `#!/usr/bin/env bash`, `set -euo pipefail`, resolve `K2S_INSTALL_DIR` relative to the script, then `source` the needed modules from `lib/modules/linux/`.
 - Modules are include-guarded (`K2S_<NAME>_SH_LOADED`) and expose `k2s_`-prefixed functions. Reuse `common/logging.sh` (`k2s_log`, `k2s_log_command_failure`, …), `common/validation.sh` (`k2s_require_root`, `k2s_require_command`, …), `common/paths.sh`, and `common/command.sh` instead of ad-hoc code.
 - Worker-node join (`k2s node add` on Linux) runs `worker/bare-metal/Add.sh` with `lib/modules/linux/node/worker-node.module.sh`; it mirrors the Windows `worker-node.module.psm1` flow and requires an offline node package.

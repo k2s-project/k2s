@@ -210,7 +210,7 @@ In addition to the KubeMaster VM, you can add external Linux machines with NVIDI
     K2s does **not** install NVIDIA kernel drivers. Install them using your distribution's package manager or NVIDIA's official installer **before** running `k2s node add`.
 
 !!! note "Linux host (experimental)"
-    External GPU workers are supported on a Windows host only. On a Linux host, `k2s node add` does not configure GPU support yet; a node with an NVIDIA GPU joins as a regular worker.
+    External GPU workers are supported on a Linux host as well: `k2s node add` configures them like on a Windows host, and `k2s addons enable gpu-node` deploys the device plugin. The addon option `--node` prepares workers that are not yet GPU nodes. See [Linux host](#linux-host-experimental).
 
 ### Online Workflow (Internet Available)
 
@@ -225,7 +225,7 @@ k2s node add --ip-addr 192.168.1.50 --username admin
 1. Verifies NVIDIA drivers are functional (`nvidia-smi`)
 2. Downloads and installs NVIDIA Container Toolkit packages
 3. Configures CRI-O runtime with CDI (Container Device Interface) support
-4. Labels the node with `gpu=true` and `accelerator=nvidia`
+4. Labels the node with `gpu=true`, `accelerator=nvidia` and `gpu-platform=bare-metal` (see [Native NVIDIA driver and several GPUs](#native-nvidia-driver-and-several-gpus))
 
 If no NVIDIA GPU is detected (or a non-NVIDIA GPU like AMD/Intel is present), GPU configuration is skipped and the node joins as a regular worker.
 
@@ -262,6 +262,54 @@ GPU support is configured automatically if:
 
 !!! note "Without `--include-gpu`"
     If the node package was created **without** `--include-gpu`, GPU configuration will be skipped even if the target has an NVIDIA GPU. Create a new package with `--include-gpu` to enable GPU support.
+
+### Native NVIDIA driver and several GPUs
+
+An external worker uses the **native NVIDIA driver** of the machine (NVML is available). This differs from the KubeMaster VM, which reaches the GPU through GPU paravirtualization (`/dev/dxg`, no NVML), so K2s deploys a separate device plugin for each kind of node. The label `gpu-platform` tells them apart:
+
+| Node | Label `gpu-platform` | Device plugin DaemonSet |
+|------|----------------------|-------------------------|
+| External worker with a native NVIDIA driver | `bare-metal` | `nvidia-device-plugin-baremetal` |
+| KubeMaster VM, worker with `/dev/dxg` (GPU-PV) | `wsl` (or no label) | `nvidia-device-plugin` |
+
+The bare-metal device plugin
+
+- runs with the RuntimeClass `k2s-nvidia` (CRI-O runtime handler `nvidia`), so that the NVIDIA container runtime makes the driver libraries visible to it, and mounts the root file system of the node read-only to find them;
+- advertises **every GPU** of the machine as `nvidia.com/gpu`; with `--time-slices N` each GPU is offered `N` times (two GPUs and `--time-slices 2` result in `4` slots);
+- injects the GPUs into pods through CDI, so pods only declare `nvidia.com/gpu` and need no `runtimeClassName`.
+
+`k2s node add` prepares the node for this: it installs the NVIDIA Container Toolkit, enables CDI in CRI-O, defines the `nvidia` runtime handler in the drop-in `/etc/crio/crio.conf.d/99-nvidia-gpu.conf` and generates the CDI specification `/etc/cdi/nvidia.yaml`. The change to CRI-O is validated and rolled back if CRI-O does not start with it. If the GPU setup fails, the node is added without GPU support (a warning is logged) and no GPU labels are set.
+
+`k2s node remove` reverts what K2s added: the drop-in, a CDI specification and the Container Toolkit packages only if K2s created them (a toolkit that was installed before stays). The NVIDIA driver is never touched.
+
+!!! tip "Check which device plugin serves a node"
+    ```console
+    kubectl get nodes -L gpu,accelerator,gpu-platform
+    kubectl -n gpu-node get pods -o wide
+    kubectl get node <name> -o jsonpath='{.status.allocatable.nvidia\.com/gpu}'
+    ```
+
+### Relation to `--infra-node-selector`
+
+Addons such as `metrics` or `monitoring` can be pinned with `--infra-node-selector` to keep their central services (for example on the control plane) away from scale-out workers. The `gpu-node` addon does not take this option: it deploys only node agents (DaemonSets) that must run on the GPU nodes, and, like the node agents of the other addons, they are not moved by a selector. Which nodes run the device plugin is decided by the node labels (`gpu=true`, set by `k2s node add` or by `--node`).
+
+### Linux host (experimental)
+
+On a Linux host the control plane runs natively. `k2s addons enable gpu-node` applies the device plugin manifests with `kubectl` and waits until the labeled GPU nodes advertise `nvidia.com/gpu`; `k2s addons disable gpu-node` removes them. Add the GPU worker first (`k2s node add`), then enable the addon:
+
+```console
+k2s node add --ip-addr 192.168.1.50 --username admin --node-package debian13-gpu.zip
+k2s addons enable gpu-node
+k2s addons enable gpu-node --time-slices 2
+```
+
+The KubeMaster/WSL part of the addon does not exist on a Linux host. Without `--node` all nodes labeled `gpu=true` are served. With `--node` the named workers are prepared first, if they are not yet GPU nodes, and then served:
+
+```console
+k2s addons enable gpu-node --node gpu-worker-a,gpu-worker-b
+```
+
+For each named worker that does not have the labels `gpu=true` and `gpu-platform` the addon checks over SSH that the NVIDIA driver reports a GPU, installs the NVIDIA Container Toolkit, configures CRI-O (restarts it) and sets the labels, exactly the node-side steps of `k2s node add`. Use it for a worker that was added without GPU content (node package without `--include-gpu`, or the driver was installed later). The toolkit is downloaded from the NVIDIA apt repository, so the worker needs internet access; for an air-gapped worker create the node package with `--include-gpu` and add the worker with it. A worker that already is a GPU node is left as it is. The device plugin is deployed on all nodes labeled `gpu=true`, as on a Windows host; the time-slicing setting applies to all of them.
 
 ### Lifecycle Notes
 
@@ -300,9 +348,11 @@ This removes the Device Plugin and DCGM Exporter DaemonSets, uninstalls the NVID
 |------------|---------|
 | **DCGM-Exporter not deployed** | NVML is unavailable on the dxcore/D3D12 driver path used by both WSL2 and Hyper-V GPU-PV. Because K2s only supports GPU-PV, the DCGM-Exporter DaemonSet is **not deployed** (it would crash-loop). `nvidia-smi` works for basic UUID queries. CUDA workloads are unaffected. |
 | **`nvidia-smi` reports limited info** | Only UUID queries work reliably. Power draw, temperature, and utilization queries are not available via dxcore. |
-| **Single GPU only** | Only one physical GPU is exposed to the VM per K2s node. Multi-GPU passthrough is not supported. |
+| **Single GPU only (KubeMaster)** | Only one physical GPU is exposed to the KubeMaster VM. External workers with a native NVIDIA driver offer all of their GPUs. |
 | **Hyper-V requirement** | GPU-PV (Hyper-V path) requires Windows 10 version 20H1 (build 19041) or later and a GPU with a WDDM 2.9+ driver. |
-| **Linux host** | External GPU workers are not configured on a Linux host *(experimental)* yet. |
+| **Linux host** *(experimental)* | The KubeMaster/WSL setup does not exist; `--node` accepts worker nodes added with `k2s node add` only (the control plane of a Linux host is not prepared). See [Linux host](#linux-host-experimental). |
+| **Workers with MIG or vGPU** | Not covered; the device plugin is deployed with its default (non-MIG) configuration. |
+| **Device plugin of a bare-metal worker** | The pod runs unprivileged with the root file system mounted read-only. If a driver layout needs more, the cause is found in the pod log (`FAIL_ON_INIT_ERROR=true` makes NVML problems visible). |
 
 ---
 

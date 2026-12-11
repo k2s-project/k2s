@@ -56,7 +56,10 @@ function Assert-KserveOwnership {
         }
     }
     $crds = Invoke-KserveKubectl -Params (@('get', 'crd') + $script:KserveCrds + @('--ignore-not-found', '-o', 'json'))
-    $crdItems = @((($crds | ConvertFrom-Json -ErrorAction Stop).items))
+    $crdItems = @()
+    if ($crds) {
+        $crdItems = @((($crds | ConvertFrom-Json -ErrorAction Stop).items))
+    }
     foreach ($crd in $crdItems) {
         if ($crd.metadata.labels.'app.kubernetes.io/managed-by' -ne $script:KserveOwner) {
             throw "[KServe] CRD $($crd.metadata.name) is not owned by this addon. Refusing to take over another installation."

@@ -82,9 +82,6 @@ Initialize-Cni0Interface -VmName $controlPlaneVMHostName -WSL:$WSL
 Write-Log "[$logUseCase] Waiting for control-plane pods to be ready"
 Wait-ForControlPlanePodsReady
 
-# change loopback adapter to private network profile
-# Set-PrivateNetworkProfileForLoopbackAdapter
-
 $endTime = Get-Date
 $durationSeconds = Get-DurationInSeconds -StartTime $startTime -EndTime $endTime
 Write-Log "K2s start command finished, total duration: ${durationSeconds} seconds" -Console

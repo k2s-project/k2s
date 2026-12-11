@@ -123,6 +123,7 @@ these paths. It rejects tracked legacy locations and active legacy references.
 - Entry scripts in `lib/scripts/linux/debian/` use `#!/usr/bin/env bash`, `set -euo pipefail`, resolve `K2S_INSTALL_DIR` relative to the script, then `source` the needed modules from `lib/modules/linux/`.
 - Modules are include-guarded (`K2S_<NAME>_SH_LOADED`) and expose `k2s_`-prefixed functions. Reuse `common/logging.sh` (`k2s_log`, `k2s_log_command_failure`, …), `common/validation.sh` (`k2s_require_root`, `k2s_require_command`, …), `common/paths.sh`, and `common/command.sh` instead of ad-hoc code.
 - Worker-node join (`k2s node add` on Linux) runs `worker/bare-metal/Add.sh` with `lib/modules/linux/node/worker-node.module.sh`; it mirrors the Windows `worker-node.module.psm1` flow and requires an offline node package.
+- GPU workers: `worker/bare-metal/Add.sh` also uses `lib/modules/linux/node/gpu-worker.module.sh` (detects NVIDIA GPUs, installs the container toolkit, configures CRI-O through `cfg/nodeextension/debian13/scripts/configure-nvidia-crio.sh`, labels `gpu`/`accelerator`/`gpu-platform`). The Windows host sends the same CRI-O script from `gpu-worker.module.psm1`; keep both callers working when changing it. The `gpu-node` addon on a Linux host runs `host/addon/Enable-GpuNode.sh`/`Disable-GpuNode.sh` via `internal/provider/addon_gpu_node_linux.go`.
 - Lifecycle scripts are root-only and log to `/var/log/k2s.log` (`K2S_LOG_FILE`).
 - `host/` lifecycle entry points delegate to `linuxonly/`; do not create a second lifecycle implementation.
 
@@ -153,7 +154,7 @@ Each addon folder (`addons/<name>/`, optionally with implementation subfolders) 
 See `.github/workflows/`. Naming uses a category prefix (`build-`, `ci-`, `release-`, `repo-`) and the `name:` field mirrors it (e.g. `CI - Commitlint`).
 - `build-k2s-cli.yml`, `build-k2s-cli-pr.yml`, `build-vfprules-cli.yml` — Go builds.
 - `build-k2s-artifacts.yml` — offline package; `build-docs-next.yml` — MkDocs site.
-- `ci-unit-tests.yml` — unit tests; `ci-e2e-windows-cluster.yml`, `ci-e2e-linux-cluster.yml`, `ci-e2e-linux-cluster-node-arm64.yml`, `ci-arm64-*` — cluster/node integration.
+- `ci-unit-tests.yml` — unit tests; `ci-e2e-windows-cluster.yml`, `ci-e2e-linux-cluster.yml`, `ci-e2e-linux-cluster-node-arm64.yml`, `ci-e2e-linux-cluster-node-gpu.yml` (self-hosted NVIDIA runner, labels from repository variable `K2S_GPU_RUNNER_LABELS`), `ci-arm64-*` — cluster/node integration.
 - `ci-reuse-checks.yml` — SPDX/REUSE compliance; `ci-commitlint.yml` — conventional commits.
 - `release-version.yml`, `repo-*` — release and repository housekeeping.
 Mirror existing variables and caching patterns when modifying workflows.

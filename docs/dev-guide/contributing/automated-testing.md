@@ -413,6 +413,43 @@ The morning e-mail of the K2s CI (`ci/email` in `k2s-support`) reports the resul
 `Windows (run N)`, `Linux (run N)` and `Linux arm64 node (run N)`; keep these names unchanged or adapt the e-mail
 script together with them.
 
+### Linux host with an NVIDIA GPU worker
+
+`ci-e2e-linux-cluster-node-gpu.yml` tests the `gpu-node` addon with an external bare-metal amd64 worker. A GPU
+cannot be handed to a nested guest, so the worker is the **self-hosted runner itself** and only the control plane
+is a KVM guest on the runner's bridge (helper scripts: `.github/scripts/linux-cluster-gpu-env.sh`,
+`linux-cluster-vm.sh`). The workflow
+
+1. builds the amd64 node package with `--include-gpu` on a GitHub-hosted runner (Debian 13 container),
+2. installs K2s in the guest (`--linux-only`) and joins the runner with `k2s node add` from the package,
+3. checks the node labels (`gpu`, `accelerator`, `gpu-platform=bare-metal`), enables the addon, compares
+   `nvidia.com/gpu` with the number of GPUs from `nvidia-smi`, checks visibility inside pods with one and with all
+   GPUs, runs a CUDA vectorAdd sample, and exercises `k2s stop/start --node` and time-slicing,
+4. removes the node and verifies that the runner is restored (Kubernetes packages, CRI-O drop-in, CDI specification
+   and a toolkit installed by K2s are gone, the driver works), then repeats the add online, checks in-pod GPU
+   visibility and CUDA computation again, and removes it.
+
+Runner requirements: Debian 13, amd64, native NVIDIA driver, usable `/dev/kvm`, passwordless `sudo`, `sshd`,
+internet access, no Kubernetes or CRI-O installed (the preflight refuses a runner that is not clean). GitHub-hosted
+GPU runners are Ubuntu-based and therefore not usable. The runner labels come from the repository variable
+`K2S_GPU_RUNNER_LABELS` (JSON array, for example `["self-hosted","linux","x64","gpu"]`); without it a manual run
+waits for runners with those default labels. The workflow is **not** part of the nightly because no GPU runner is
+available; start it manually (`workflow_dispatch`). It already accepts the `workflow_call` inputs of the nightly, so
+adding a job to `ci-e2e-nightly.yml` is all that is needed once a runner exists.
+
+The runner must be disposable: joining it runs the node hardening, which masks the automatic APT timers, purges
+selected packages and prunes documentation, and neither node removal nor the workflow teardown reverts this. Reimage
+the runner after each run and set the repository variable `K2S_GPU_RUNNER_DISPOSABLE` to `true`; the preflight
+refuses to run otherwise.
+
+Set the repository variable `K2S_GPU_CUDA_SAMPLE_IMAGE` to a pullable amd64 NVIDIA vectorAdd sample image whose
+CUDA version, compiled GPU architectures and minimum driver are compatible with the runner's GPU and driver. Its
+default command must execute the sample, exit successfully and print `Test PASSED`. For example,
+`nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda11.7.1` is used by the existing GPU addon tests, but may not support
+newer GPUs or older drivers. The workflow deliberately has no universal default; select and verify an appropriate
+image for the runner. It also pulls `debian:trixie-slim` for the `nvidia-smi -L` visibility checks. "Offline join"
+refers to using the node package, not to disconnecting the runner from the network.
+
 ## Main Script: execute_all_tests.ps1
 The main entry point for automated testing is the script `execute_all_tests.ps1`, whether being executed locally or in CI/CD workflows. It is not mandatory, but recommended to use this script instead of running *Pester* or *Ginkgo* commands directly due to the following features of the `execute_all_tests.ps1` script:
 

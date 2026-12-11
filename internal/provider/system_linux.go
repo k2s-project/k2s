@@ -244,11 +244,7 @@ func (p *linuxSystemProvider) Restore(cfg SystemRestoreConfig) error {
 }
 
 func (p *linuxSystemProvider) CertificateRenew(cfg SystemCertRenewConfig) error {
-	slog.Info("[System] Renewing Kubernetes certificates")
-	if err := exec.Command("kubeadm", "certs", "renew", "all").Run(); err != nil {
-		return err
-	}
-	return p.renewWebhookCertificates(cfg.Force)
+	return newLinuxCertificateRenewal(p, cfg).Run(cfg.Force)
 }
 
 // renewWebhookCertificates renews the serving certificate of the clusterip-webhook by restarting its deployment (the

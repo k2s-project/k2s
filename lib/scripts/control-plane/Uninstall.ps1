@@ -39,7 +39,17 @@ function Invoke-CleanupStep {
         [scriptblock] $Action
     )
     try {
-        & $Action
+        # non-terminating errors are collected as well, so they cannot be reported as success
+        & $Action 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $message = "[Uninstall] Step '$Description' failed: $($_.Exception.Message)"
+                Write-Log $message -Console
+                $cleanupErrors.Add($message)
+            }
+            else {
+                $_
+            }
+        }
     }
     catch {
         $message = "[Uninstall] Step '$Description' failed: $($_.Exception.Message)"

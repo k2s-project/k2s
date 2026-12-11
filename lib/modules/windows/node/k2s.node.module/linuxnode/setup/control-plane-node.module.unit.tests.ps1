@@ -143,6 +143,16 @@ Describe 'Remove-ControlPlaneNodeOnNewVM' -Tag 'unit', 'ci', 'control-plane' {
             }
         }
 
+        It 'reports non-terminating errors as failure' {
+            InModuleScope $moduleName {
+                Mock Clear-ProvisioningArtifacts { Write-Error 'non-terminating failure' }
+
+                { Remove-ControlPlaneNodeOnNewVM -SkipHeaderDisplay } | Should -Throw '*non-terminating failure*'
+
+                Should -Invoke Reset-EnvVars -Times 1 -Exactly
+            }
+        }
+
         It 'does not report success' {
             InModuleScope $moduleName {
                 Mock Clear-WinNode { throw 'clear failed' }

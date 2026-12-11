@@ -554,7 +554,17 @@ function Invoke-UninstallCleanupStep {
     )
 
     try {
-        & $Action
+        # non-terminating errors are collected as well, so they cannot be reported as success
+        & $Action 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $message = "[Uninstall] Cleanup step '$Description' failed: $($_.Exception.Message)"
+                Write-Log $message -Console
+                $Errors.Add($message)
+            }
+            else {
+                $_
+            }
+        }
     }
     catch {
         $message = "[Uninstall] Cleanup step '$Description' failed: $($_.Exception.Message)"
@@ -581,20 +591,26 @@ function Remove-ControlPlaneNodeOnNewVM {
 
     $cleanupErrors = [System.Collections.Generic.List[string]]::new()
 
-    Invoke-UninstallCleanupStep -Description 'Remove control plane VM' -Errors $cleanupErrors -Action {
-        $WSL = Get-ConfigWslFlag
-        $VmName = Get-ConfigControlPlaneNodeHostname
+    $WSL = Get-ConfigWslFlag
+    $VmName = Get-ConfigControlPlaneNodeHostname
 
-        if ($WSL) {
-            try {
-                wsl --shutdown 2>&1 | Out-Null
-                wsl --unregister $VmName 2>&1 | Out-Null
-            }
-            catch {
-                Write-Log "[WSL] Warning while stopping/unregistering WSL VM '$VmName': $($_.Exception.Message)"
+    if ($WSL) {
+        # unregister is attempted even if shutdown failed
+        Invoke-UninstallCleanupStep -Description 'Shutdown WSL' -Errors $cleanupErrors -Action {
+            wsl --shutdown 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "'wsl --shutdown' failed with exit code $LASTEXITCODE"
             }
         }
-        else {
+        Invoke-UninstallCleanupStep -Description "Unregister WSL VM '$VmName'" -Errors $cleanupErrors -Action {
+            wsl --unregister $VmName 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "'wsl --unregister $VmName' failed with exit code $LASTEXITCODE"
+            }
+        }
+    }
+    else {
+        Invoke-UninstallCleanupStep -Description 'Remove control plane VM' -Errors $cleanupErrors -Action {
             $vm = Get-VM -ErrorAction SilentlyContinue | Where-Object Name -eq $VmName
             $vmCount = ($vm | Measure-Object).Count
             if ($vmCount -eq 0) {

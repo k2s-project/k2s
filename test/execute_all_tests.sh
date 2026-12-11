@@ -18,7 +18,9 @@ Options:
   --test-result-path PATH    Directory for Ginkgo reports.
   --tags TAGS                Comma-separated Ginkgo labels to include.
   --exclude-tags TAGS        Comma-separated Ginkgo labels to exclude.
-  --offline-mode             Skip tests requiring internet access.
+  --offline-mode             Run in offline mode: internet-dependent specs skip
+                             themselves at runtime via SYSTEM_OFFLINE_MODE,
+                             same as the Windows runner.
   --keep-resources-in-case-of-error
                              Kept for CI-service compatibility.
 EOF
@@ -137,7 +139,12 @@ else
   label_filter="acceptance"
 fi
 if [[ "$offline_mode" == true ]]; then
-  label_filter="($label_filter) && !internet-required"
+  # Align with the Windows runner (execute_all_tests.ps1): offline mode does
+  # not filter out 'internet-required' labelled suites, because the label is
+  # applied coarsely at suite level (e.g. the whole core suite). Instead the
+  # suites check SYSTEM_OFFLINE_MODE (exported above) at runtime and skip the
+  # individual internet-dependent specs via Skip("Offline-Mode").
+  echo "Offline mode: internet-dependent specs skip themselves at runtime via SYSTEM_OFFLINE_MODE"
 fi
 if [[ -n "$exclude_tags" ]]; then
   IFS=',' read -ra excluded <<< "$exclude_tags"

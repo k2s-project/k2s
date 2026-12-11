@@ -58,13 +58,20 @@ $controlPlaneParams = @{
     DeleteFilesForOfflineInstallation = $DeleteFilesForOfflineInstallation
     SkipHeaderDisplay                 = $SkipHeaderDisplay
 }
-& "$PSScriptRoot\..\..\..\control-plane\Uninstall.ps1" @controlPlaneParams
+$uninstallFailure = $null
+try {
+    & "$PSScriptRoot\..\..\..\control-plane\Uninstall.ps1" @controlPlaneParams
+}
+catch {
+    $uninstallFailure = $_.Exception.Message
+    Write-Log "Control-plane cleanup failed: $uninstallFailure" -Console
+}
 
 Remove-K2sHostsFromNoProxyEnvVar
 
 Invoke-AddonsHooks -HookType 'AfterUninstall'
 
-if (-not $SkipHeaderDisplay) {
+if (-not $SkipHeaderDisplay -and -not $uninstallFailure) {
     Write-Log 'K2s Linux-only uninstalled.'
 }
 
@@ -74,4 +81,8 @@ $env:PATH =
         [Environment]::GetEnvironmentVariable("Path", "User")
 
 Save-k2sLogDirectory -RemoveVar
+
+if ($uninstallFailure) {
+    throw "K2s Linux-only uninstall did not complete successfully: $uninstallFailure"
+}
 

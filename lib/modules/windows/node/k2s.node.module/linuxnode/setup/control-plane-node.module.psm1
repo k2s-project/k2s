@@ -531,6 +531,48 @@ function Stop-ControlPlaneNodeOnNewVM {
     }
 }
 
+function Get-LinuxImageFilePath {
+    $kubeBinPath = Get-KubeBinPath
+    $filePaths = @()
+    foreach ($entry in (Get-RootConfig).supportedWorkerOS) {
+        if ($entry.cloudImage -and $entry.cloudImage.urlFile) {
+            $filePaths += Join-Path $kubeBinPath $entry.cloudImage.urlFile
+        }
+    }
+    return $filePaths
+}
+
+function Invoke-UninstallCleanupStep {
+    Param(
+        [parameter(Mandatory = $true)]
+        [string] $Description,
+        [parameter(Mandatory = $true)]
+        [scriptblock] $Action,
+        [parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [System.Collections.Generic.List[string]] $Errors
+    )
+
+    try {
+        # non-terminating errors are collected as well, so they cannot be reported as success
+        & $Action 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                $message = "[Uninstall] Cleanup step '$Description' failed: $($_.Exception.Message)"
+                Write-Log $message -Console
+                $Errors.Add($message)
+            }
+            else {
+                $_
+            }
+        }
+    }
+    catch {
+        $message = "[Uninstall] Cleanup step '$Description' failed: $($_.Exception.Message)"
+        Write-Log $message -Console
+        $Errors.Add($message)
+    }
+}
+
 function Remove-ControlPlaneNodeOnNewVM {
     Param(
         [parameter(Mandatory = $false, HelpMessage = 'Do not purge all files')]
@@ -547,80 +589,108 @@ function Remove-ControlPlaneNodeOnNewVM {
         Write-Log 'Uninstalling K2s control plane'
     }
 
+    $cleanupErrors = [System.Collections.Generic.List[string]]::new()
+
     $WSL = Get-ConfigWslFlag
     $VmName = Get-ConfigControlPlaneNodeHostname
 
     if ($WSL) {
-        try {
+        # unregister is attempted even if shutdown failed
+        Invoke-UninstallCleanupStep -Description 'Shutdown WSL' -Errors $cleanupErrors -Action {
             wsl --shutdown 2>&1 | Out-Null
-            wsl --unregister $VmName 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "'wsl --shutdown' failed with exit code $LASTEXITCODE"
+            }
         }
-        catch {
-            Write-Log "[WSL] Warning while stopping/unregistering WSL VM '$VmName': $($_.Exception.Message)"
+        Invoke-UninstallCleanupStep -Description "Unregister WSL VM '$VmName'" -Errors $cleanupErrors -Action {
+            wsl --unregister $VmName 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "'wsl --unregister $VmName' failed with exit code $LASTEXITCODE"
+            }
         }
     }
     else {
-        $vm = Get-VM -ErrorAction SilentlyContinue | Where-Object Name -eq $VmName
-        $vmCount = ($vm | Measure-Object).Count
-        if ($vmCount -eq 0) {
-            Write-Log "VM '$VmName' not found in Hyper-V, skipping stop and removal." -Console
-        }
-        elseif ($vmCount -eq 1) {
-            Stop-VirtualMachine -VmName $VmName -Wait
-            Remove-VirtualMachine $VmName
-        }
-        else {
-            Write-Log "More than one VM found for name '$VmName' in Hyper-V, skipping automatic removal." -Console
+        Invoke-UninstallCleanupStep -Description 'Remove control plane VM' -Errors $cleanupErrors -Action {
+            $vm = Get-VM -ErrorAction SilentlyContinue | Where-Object Name -eq $VmName
+            $vmCount = ($vm | Measure-Object).Count
+            if ($vmCount -eq 0) {
+                Write-Log "VM '$VmName' not found in Hyper-V, skipping stop and removal." -Console
+            }
+            elseif ($vmCount -eq 1) {
+                Stop-VirtualMachine -VmName $VmName -Wait
+                Remove-VirtualMachine $VmName
+            }
+            else {
+                Write-Log "More than one VM found for name '$VmName' in Hyper-V, skipping automatic removal." -Console
+            }
         }
     }
 
     Write-Log 'Cleaning up' -Console
 
-    Clear-ProvisioningArtifacts
-
-    $linuxnodePath = "$(Get-KubeBinPath)\linuxnode"
-    Write-Log "Delete folder '$linuxnodePath' if existing"
-    if (Test-Path $linuxnodePath) {
-        Write-Log "Deleting folder '$linuxnodePath'"
-        Remove-Item -Path $linuxnodePath -Recurse -Force
+    Invoke-UninstallCleanupStep -Description 'Clear provisioning artifacts' -Errors $cleanupErrors -Action {
+        Clear-ProvisioningArtifacts
     }
-    
+
+    Invoke-UninstallCleanupStep -Description 'Delete linuxnode folder' -Errors $cleanupErrors -Action {
+        $linuxnodePath = "$(Get-KubeBinPath)\linuxnode"
+        Write-Log "Delete folder '$linuxnodePath' if existing"
+        if (Test-Path $linuxnodePath) {
+            Write-Log "Deleting folder '$linuxnodePath'"
+            Remove-Item -Path $linuxnodePath -Recurse -Force -ErrorAction Stop
+        }
+    }
+
     if ($DeleteFilesForOfflineInstallation) {
-        $kubemasterBaseFilePath = Get-KubemasterBaseFilePath
-        $kubemasterRootfsPath = Get-ControlPlaneOnWslRootfsFilePath
-        $kubenodeBaseFilePath = "$(Split-Path $kubemasterBaseFilePath)\$(Get-KubenodeBaseFileName)"
-        Write-Log "Delete file '$kubemasterBaseFilePath' if existing"
-        if (Test-Path $kubemasterBaseFilePath) {
-            Remove-Item $kubemasterBaseFilePath -Force
-        }
-        Write-Log "Delete file '$kubemasterRootfsPath' if existing"
-        if (Test-Path $kubemasterRootfsPath) {
-            Remove-Item $kubemasterRootfsPath -Force
-        }
-        Write-Log "Delete file '$kubenodeBaseFilePath' if existing"
-        if (Test-Path $kubenodeBaseFilePath) {
-            Remove-Item $kubenodeBaseFilePath -Force
-        }
-        $linuxImageFilePath = Get-LinuxImageFilePath
-        Write-Log "Delete file '$linuxImageFilePath' if existing"
-        if (Test-Path $linuxImageFilePath) {
-            Remove-Item $linuxImageFilePath -Force
+        Invoke-UninstallCleanupStep -Description 'Delete offline installation files' -Errors $cleanupErrors -Action {
+            $kubemasterBaseFilePath = Get-KubemasterBaseFilePath
+            $kubemasterRootfsPath = Get-ControlPlaneOnWslRootfsFilePath
+            $kubenodeBaseFilePath = "$(Split-Path $kubemasterBaseFilePath)\$(Get-KubenodeBaseFileName)"
+            $filesToDelete = @($kubemasterBaseFilePath, $kubemasterRootfsPath, $kubenodeBaseFilePath) + @(Get-LinuxImageFilePath)
+
+            foreach ($filePath in $filesToDelete) {
+                Write-Log "Delete file '$filePath' if existing"
+                if (Test-Path $filePath) {
+                    try {
+                        Remove-Item $filePath -Force -ErrorAction Stop
+                    }
+                    catch {
+                        $message = "[Uninstall] Deleting file '$filePath' failed: $($_.Exception.Message)"
+                        Write-Log $message -Console
+                        $cleanupErrors.Add($message)
+                    }
+                }
+            }
         }
     }
 
-    Write-Log 'Remove previous VM key from known_hosts file'
-    $ipControlPlane = Get-ConfiguredIPControlPlane
-    if (Get-Command 'ssh-keygen.exe' -ErrorAction SilentlyContinue) {
-        ssh-keygen.exe -R $ipControlPlane 2>&1 | % { "$_" } | Out-Null
+    Invoke-UninstallCleanupStep -Description 'Remove previous VM key from known_hosts file' -Errors $cleanupErrors -Action {
+        Write-Log 'Remove previous VM key from known_hosts file'
+        $ipControlPlane = Get-ConfiguredIPControlPlane
+        if (Get-Command 'ssh-keygen.exe' -ErrorAction SilentlyContinue) {
+            ssh-keygen.exe -R $ipControlPlane 2>&1 | % { "$_" } | Out-Null
+        }
     }
 
     if (!$SkipPurge) {
-        Remove-SshKey -IpAddress $ipControlPlane
+        Invoke-UninstallCleanupStep -Description 'Remove SSH key' -Errors $cleanupErrors -Action {
+            Remove-SshKey -IpAddress (Get-ConfiguredIPControlPlane)
+        }
     }
 
-    Clear-WinNode -DeleteFilesForOfflineInstallation $DeleteFilesForOfflineInstallation
+    Invoke-UninstallCleanupStep -Description 'Clear Windows node' -Errors $cleanupErrors -Action {
+        Clear-WinNode -DeleteFilesForOfflineInstallation $DeleteFilesForOfflineInstallation
+    }
 
-    Reset-EnvVars
+    Invoke-UninstallCleanupStep -Description 'Reset environment variables' -Errors $cleanupErrors -Action {
+        Reset-EnvVars
+    }
+
+    if ($cleanupErrors.Count -gt 0) {
+        $summary = "Uninstalling K2s control plane completed with $($cleanupErrors.Count) error(s): $($cleanupErrors -join '; ')"
+        Write-Log $summary -Console
+        throw $summary
+    }
 
     Write-Log 'Uninstalling K2s control plane done.'
 }

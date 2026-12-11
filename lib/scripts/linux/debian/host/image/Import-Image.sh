@@ -209,9 +209,9 @@ fi
 if [[ -n "$dir_path" ]]; then
   k2s_require_directory "$dir_path" || exit 1
   k2s_log INFO "Importing container images from directory $dir_path"
-  shopt -s nullglob
-  tar_files=("$dir_path"/*.tar)
-  shopt -u nullglob
+  # Enumerate recursively to match the Windows Import-Image.ps1 behavior;
+  # test-image packages nest their archives (e.g. images/linux/core/*.tar).
+  mapfile -t tar_files < <(find "$dir_path" -type f -name '*.tar' | sort)
   if [[ ${#tar_files[@]} -eq 0 ]]; then
     k2s_log WARN "No .tar files found in $dir_path"
   else

@@ -80,6 +80,7 @@ var _ = Describe("Linux certificate renewal", Label("unit", "ci", "provider"), f
 		Expect(f.renewal.Run(false)).To(Succeed())
 
 		Expect(f.commands).ToNot(ContainElement("kubeadm certs renew all"))
+		Expect(f.commands).ToNot(ContainElement("systemctl stop kubelet"))
 		Expect(f.webhookRenewals).To(Equal([]bool{false}))
 		Expect(readFixtureFile(f.homeDir, ".kube", "config")).To(Equal("merged-config"))
 		Expect(readFixtureFile(f.homeDir, ".kube", "config_backup")).To(Equal("old-user-config"))
@@ -124,6 +125,7 @@ var _ = Describe("Linux certificate renewal", Label("unit", "ci", "provider"), f
 			Expect(readFixtureFile(f.homeDir, ".kube", "config")).To(Equal("merged-config"))
 			Expect(readFixtureFile(f.homeDir, ".kube", "config_backup")).To(Equal("old-user-config"))
 			Expect(f.webhookRenewals).To(Equal([]bool{force}))
+			Expect(filepath.Join(f.kubernetesDir, "backup", linuxReloadPendingFile)).ToNot(BeAnExistingFile())
 		},
 		Entry("when forced", validCertificateExpiration, true),
 		Entry("when a certificate has expired", expiredCertificateExpiration, false),
@@ -154,6 +156,23 @@ var _ = Describe("Linux certificate renewal", Label("unit", "ci", "provider"), f
 		Expect(err).To(MatchError(ContainSubstring("failed to remove the control-plane pod 'etcd'")))
 		Expect(f.kubeletStopped).To(BeFalse())
 		Expect(f.webhookRenewals).To(BeEmpty())
+	})
+
+	It("reloads the renewed certificates on a retry without force after the control-plane pods could not be restarted", func() {
+		f := newCertificateRenewalFixture(GinkgoT())
+		f.failingCommands = []string{"crictl --runtime-endpoint " + linuxCRIEndpoint + " rmp pod-etcd"}
+		Expect(f.renewal.Run(true)).ToNot(Succeed())
+		f.failingCommands = nil
+		f.commands = nil
+		f.removedPods = nil
+
+		Expect(f.renewal.Run(false)).To(Succeed())
+
+		Expect(f.commands).ToNot(ContainElement("kubeadm certs renew all"))
+		Expect(f.removedPods).To(Equal(linuxControlPlaneStaticPods))
+		Expect(f.commands).To(ContainElement("kubectl --kubeconfig " + filepath.Join(f.kubernetesDir, "admin.conf") + " get --raw=/readyz --request-timeout=5s"))
+		Expect(filepath.Join(f.kubernetesDir, "backup", linuxReloadPendingFile)).ToNot(BeAnExistingFile())
+		Expect(f.webhookRenewals).To(Equal([]bool{false}))
 	})
 
 	It("reports both errors when the kubelet cannot be started again", func() {

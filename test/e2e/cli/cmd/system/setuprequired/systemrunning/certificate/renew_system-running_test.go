@@ -45,6 +45,8 @@ const (
 	expiredCertsOutput   = "The following certificates have expired"
 	checkExpirationCmd   = "sudo kubeadm certs check-expiration -o json"
 	kubeadmConfigMapPath = "{.data.ClusterConfiguration}"
+	adminClientCertCmd   = "sudo kubectl config view --raw --kubeconfig /etc/kubernetes/admin.conf -o jsonpath='{.users[0].user.client-certificate-data}'"
+	userClientCertPath   = `{.users[?(@.name=="kubernetes-admin")].user.client-certificate-data}`
 )
 
 var suite *framework.K2sTestSuite
@@ -80,6 +82,7 @@ var _ = Describe("'k2s system certificate renew'", Ordered, func() {
 		}
 		servedAfter := servedApiServerCertificate(ctx)
 		Expect(servedAfter.SerialNumber).ToNot(Equal(servedBefore.SerialNumber), "the API server must serve the renewed certificate")
+		expectUserKubeconfigHasRenewedCredentials(ctx)
 		suite.Cluster().ExpectClusterIsRunning(ctx)
 	}, SpecTimeout(specTimeout))
 
@@ -183,6 +186,19 @@ func servedApiServerCertificate(ctx context.Context) *x509.Certificate {
 	}).WithContext(ctx).WithTimeout(suite.TestStepTimeout()).WithPolling(suite.TestStepPollInterval()).Should(Succeed())
 	Expect(chain).ToNot(BeEmpty())
 	return chain[0]
+}
+
+// expectUserKubeconfigHasRenewedCredentials compares the client certificates, because the previous, still valid
+// certificate in the user's kubeconfig would also connect.
+func expectUserKubeconfigHasRenewedCredentials(ctx context.Context) {
+	renewed := strings.TrimSpace(execOnControlPlane(ctx, adminClientCertCmd))
+	Expect(renewed).ToNot(BeEmpty())
+
+	kubeconfigPath := userKubeconfigPath()
+	current := suite.Kubectl().MustExec(ctx, "--kubeconfig", kubeconfigPath, "config", "view", "--raw", "-o", "jsonpath="+userClientCertPath)
+	Expect(strings.TrimSpace(current)).To(Equal(renewed), "the kubeconfig '%s' must contain the renewed client certificate", kubeconfigPath)
+
+	suite.Kubectl().MustExec(ctx, "--kubeconfig", kubeconfigPath, "get", "nodes")
 }
 
 func waitUntil(ctx context.Context, deadline time.Time) {

@@ -38,6 +38,7 @@ BeforeAll {
             'Assert-CertificateExpiry',
             'Test-ControlPlaneAvailability',
             'Invoke-CertificateRenewalInControlPlane',
+            'Restart-ControlPlaneNode',
             'Invoke-WebhookClientCertificateRenewal',
             'Test-ClusterIPWebhookDeployed',
             'Invoke-CertificateRenewal')
@@ -75,6 +76,11 @@ BeforeAll {
     function Invoke-WebhookCertificateRenewal { }
     function Invoke-ClusterIPWebhookAuthCommand { param([string]$Command, [switch]$Force, [string]$InstallationPath, [string]$Operation) }
     function Invoke-CmdOnControlPlaneViaSSHKey { param([string]$CmdToExecute, [int]$Timeout, [switch]$IgnoreErrors, [switch]$NoLog) }
+    function Stop-VM { [CmdletBinding()] param([string]$Name, [switch]$Force) }
+    function Start-VM { [CmdletBinding()] param([string]$Name) }
+    function wsl { }
+    function Start-WSL { }
+    function Wait-ForSSHConnectionToLinuxVMViaSshKey { }
 
     $script:WebhookQuery = 'kubectl get deployment clusterip-webhook -n k2s-webhook --ignore-not-found -o name'
     $script:SuccessLog = @(
@@ -517,5 +523,40 @@ Describe 'renew.ps1 renewal steps' -Tag 'unit', 'ci', 'certificate' {
 
         $thrown.Exception.Message | Should -BeExactly 'kube-apiserver is not healthy after certificate renewal in time'
         $emitted.Count | Should -Be 0
+    }
+
+    It 'Restart-ControlPlaneNode throws and starts nothing when the control-plane VM cannot be stopped' {
+        $global:isWsl = $false
+        Mock Stop-VM { Write-Error 'The operation failed.' }
+        Mock Start-VM { }
+        Mock Wait-ForSSHConnectionToLinuxVMViaSshKey { }
+
+        { Restart-ControlPlaneNode } | Should -Throw 'The operation failed.'
+        Should -Invoke Start-VM -Times 0 -Exactly
+        Should -Invoke Wait-ForSSHConnectionToLinuxVMViaSshKey -Times 0 -Exactly
+    }
+
+    It 'Restart-ControlPlaneNode throws and starts nothing when WSL cannot be shut down' {
+        $global:isWsl = $true
+        Mock wsl { $global:LASTEXITCODE = 1 }
+        Mock Start-WSL { }
+        Mock Wait-ForSSHConnectionToLinuxVMViaSshKey { }
+
+        { Restart-ControlPlaneNode } | Should -Throw 'Failed to shut down WSL (exit code 1)*'
+        Should -Invoke Start-WSL -Times 0 -Exactly
+        Should -Invoke Wait-ForSSHConnectionToLinuxVMViaSshKey -Times 0 -Exactly
+    }
+
+    It 'Restart-ControlPlaneNode waits for the restarted control-plane VM' {
+        $global:isWsl = $false
+        Mock Stop-VM { }
+        Mock Start-VM { }
+        Mock Wait-ForSSHConnectionToLinuxVMViaSshKey { }
+
+        Restart-ControlPlaneNode
+
+        Should -Invoke Stop-VM -Times 1 -Exactly -ParameterFilter { $Name -ceq $global:controlPlaneVMHostName }
+        Should -Invoke Start-VM -Times 1 -Exactly
+        Should -Invoke Wait-ForSSHConnectionToLinuxVMViaSshKey -Times 1 -Exactly
     }
 }

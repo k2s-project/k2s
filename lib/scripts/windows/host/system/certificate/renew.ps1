@@ -115,12 +115,16 @@ function Send-ErrorToCli {
 
 function Restart-ControlPlaneNode {
     Write-Log "Restarting Control Plane Node" -Console
+    # A control plane that is not restarted keeps the previous certificates, so a failed restart must not be ignored.
     if ($global:isWsl) {
         wsl --shutdown
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to shut down WSL (exit code $LASTEXITCODE); the control plane still uses the previous certificates"
+        }
         Start-WSL
     } else {
-        Stop-VM -Name $global:controlPlaneVMHostName -Force -WarningAction SilentlyContinue
-        Start-VM -Name $global:controlPlaneVMHostName
+        Stop-VM -Name $global:controlPlaneVMHostName -Force -WarningAction SilentlyContinue -ErrorAction Stop
+        Start-VM -Name $global:controlPlaneVMHostName -ErrorAction Stop
     }
     Wait-ForSSHConnectionToLinuxVMViaSshKey
 }

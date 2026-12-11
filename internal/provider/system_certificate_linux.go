@@ -61,6 +61,7 @@ const (
 	linuxCRIEndpoint             = "unix:///var/run/crio/crio.sock"
 	linuxAPIServerReadyTimeout   = 300 * time.Second
 	linuxAPIServerReadyInterval  = 10 * time.Second
+	linuxReloadPendingFile       = "reload-pending"
 	linuxKubeadmConfigTemplate   = `apiVersion: kubeadm.k8s.io/v1beta4
 kind: ClusterConfiguration
 kubernetesVersion: %s
@@ -106,11 +107,22 @@ func (r *linuxCertificateRenewal) Run(force bool) error {
 		return err
 	}
 
-	if !certificatesValid || force {
+	reloadPending, err := r.reloadPending()
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case !certificatesValid || force:
 		if force {
 			r.console("Triggering forced certificate renewal.")
 		}
 		if err := r.renewControlPlaneCertificates(); err != nil {
+			return err
+		}
+	case reloadPending:
+		r.console("Completing the interrupted reload of the renewed certificates.")
+		if err := r.reloadControlPlane(); err != nil {
 			return err
 		}
 	}
@@ -170,7 +182,12 @@ func (r *linuxCertificateRenewal) certificatesValid() (bool, error) {
 	return true, nil
 }
 
+// renewControlPlaneCertificates marks the reload as pending first, so that a retry reloads the certificates that are
+// renewed on disk even though they are then valid.
 func (r *linuxCertificateRenewal) renewControlPlaneCertificates() error {
+	if err := r.markReloadPending(); err != nil {
+		return err
+	}
 	if err := r.renewKubeletCertificate(); err != nil {
 		return err
 	}
@@ -182,13 +199,50 @@ func (r *linuxCertificateRenewal) renewControlPlaneCertificates() error {
 	}
 	r.console("Certificates of control plane pods renewed...")
 
+	return r.reloadControlPlane()
+}
+
+func (r *linuxCertificateRenewal) reloadControlPlane() error {
 	if err := r.restartControlPlanePods(); err != nil {
 		return err
 	}
 	if err := r.waitForAPIServer(); err != nil {
 		return err
 	}
+	if err := os.Remove(r.reloadPendingPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("failed to remove the pending reload marker: %w", err)
+	}
 	return nil
+}
+
+func (r *linuxCertificateRenewal) markReloadPending() error {
+	if err := os.MkdirAll(r.backupDir(), 0o700); err != nil {
+		return fmt.Errorf("failed to create the certificate backup directory: %w", err)
+	}
+	if err := writeLinuxFileAtomically(r.reloadPendingPath(), nil, -1, -1, nil); err != nil {
+		return fmt.Errorf("failed to mark the reload as pending: %w", err)
+	}
+	return nil
+}
+
+func (r *linuxCertificateRenewal) reloadPending() (bool, error) {
+	_, err := os.Stat(r.reloadPendingPath())
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	default:
+		return false, fmt.Errorf("failed to check for a pending reload: %w", err)
+	}
+}
+
+func (r *linuxCertificateRenewal) reloadPendingPath() string {
+	return filepath.Join(r.backupDir(), linuxReloadPendingFile)
+}
+
+func (r *linuxCertificateRenewal) backupDir() string {
+	return filepath.Join(r.kubernetesDir, "backup")
 }
 
 func (r *linuxCertificateRenewal) renewKubeletCertificate() error {
@@ -202,10 +256,7 @@ func (r *linuxCertificateRenewal) renewKubeletCertificate() error {
 		return err
 	}
 
-	backupDir := filepath.Join(r.kubernetesDir, "backup")
-	if err := os.MkdirAll(backupDir, 0o700); err != nil {
-		return fmt.Errorf("failed to create the certificate backup directory: %w", err)
-	}
+	backupDir := r.backupDir()
 
 	kubeletConfig := filepath.Join(r.kubernetesDir, "kubelet.conf")
 	if err := copyLinuxFile(kubeletConfig, filepath.Join(backupDir, "kubelet.conf.bak")); err != nil {

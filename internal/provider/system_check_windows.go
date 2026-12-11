@@ -6,7 +6,6 @@
 package provider
 
 import (
-	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/healthcheck"
 	"github.com/k2s-project/k2s/internal/host"
 )
@@ -27,11 +26,9 @@ type windowsHealthCheckFuncs struct {
 }
 
 func windowsHealthChecks(cfg SystemCheckConfig, installDir, configDir string, funcs windowsHealthCheckFuncs) []healthcheck.Check {
-	isBuildOnly := cfg.SetupName == definitions.SetupNameBuildOnlyEnv
-
 	// An APIPA address breaks the creation of the 'cbr0' switch by flannel, which only runs with a Windows node.
 	apipaCheck := healthcheck.NewApipaCheck(funcs.networkInterfaces)
-	if cfg.LinuxOnly || isBuildOnly {
+	if cfg.LinuxOnly {
 		apipaCheck = healthcheck.NewSkippedCheck(apipaCheck, "not applicable, the setup has no Windows node")
 	}
 
@@ -44,9 +41,6 @@ func windowsHealthChecks(cfg SystemCheckConfig, installDir, configDir string, fu
 		KubeconfigPath: cfg.KubeconfigPath,
 		ClusterName:    cfg.ClusterName,
 	})
-	if isBuildOnly {
-		certificatesCheck = healthcheck.NewSkippedCheck(certificatesCheck, "not applicable, the build-only setup has no Kubernetes cluster")
-	}
 
 	return []healthcheck.Check{
 		healthcheck.NewDiskSpaceCheck([]string{host.SystemDrive(), installDir, configDir}, funcs.diskInfo),

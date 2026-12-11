@@ -16,23 +16,17 @@ import (
 	config_contracts "github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/core/config"
 	"github.com/k2s-project/k2s/internal/definitions"
-	"github.com/k2s-project/k2s/internal/effectiveconfig"
 	kos "github.com/k2s-project/k2s/internal/os"
 	"github.com/k2s-project/k2s/internal/provider"
-	"github.com/k2s-project/k2s/internal/providers/powershell"
 	"github.com/k2s-project/k2s/internal/version"
 
 	"github.com/spf13/cobra"
 
-	"github.com/k2s-project/k2s/cmd/k2s/cmd/install/buildonly"
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/install/common"
-	"github.com/k2s-project/k2s/cmd/k2s/cmd/install/core"
 
 	"github.com/k2s-project/k2s/cmd/k2s/utils/tz"
 
 	ic "github.com/k2s-project/k2s/cmd/k2s/cmd/install/config"
-
-	"github.com/k2s-project/k2s/internal/terminal"
 
 	cc "github.com/k2s-project/k2s/cmd/k2s/cmd/common"
 
@@ -82,6 +76,7 @@ var (
 	InstallCmd = &cobra.Command{
 		Use:     "install",
 		Short:   fmt.Sprintf("Installs '%s' K8s cluster on the host machine", kind),
+		Args:    cobra.NoArgs,
 		RunE:    install,
 		Example: example,
 	}
@@ -89,26 +84,6 @@ var (
 )
 
 func init() {
-	InstallCmd.AddCommand(buildonly.InstallCmd)
-
-	// Wire buildonly subcommand to the core.Installer (PS-based, Windows-only).
-	buildonly.Installer = &core.Installer{
-		InstallConfigAccess:      ic.NewInstallConfigAccess(),
-		Printer:                  terminal.NewTerminalPrinter(),
-		ExecutePsScript:          powershell.ExecutePs,
-		GetVersionFunc:           version.GetVersion,
-		GetPlatformFunc:          utils.Platform,
-		GetInstallDirFunc:        utils.InstallDir,
-		LoadConfigFunc:           config.ReadRuntimeConfig,
-		MarkSetupAsCorruptedFunc: config.MarkSetupAsCorrupted,
-		DeleteConfigFunc: func(configDir string) error {
-			return os.Remove(filepath.Join(configDir, definitions.K2sRuntimeConfigFileName))
-		},
-		StageEffectiveInstallConfigFunc: func(configDir string, content []byte) (core.EffectiveInstallConfigSnapshot, error) {
-			return effectiveconfig.Stage(configDir, content)
-		},
-	}
-
 	createTzHandleFunc = createTimezoneConfigHandle
 
 	bindFlags(InstallCmd)

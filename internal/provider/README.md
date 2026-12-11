@@ -50,6 +50,7 @@ provider/
 ├── system_check_*.go       # Read-only health checks (k2s system check)
 ├── addon_windows.go        # Windows: delegates to PowerShell scripts
 ├── addon_linux.go          # Linux: native kubectl
+├── addon_gpu_node_linux.go # Linux: gpu-node addon (Enable-GpuNode.sh / Disable-GpuNode.sh)
 ├── proxy_windows.go        # Windows: delegates to PowerShell scripts
 ├── proxy_linux.go          # Linux: reads proxy.conf in Go; changes via Bash (host/system/proxy/Update-Proxy.sh)
 ├── ps_result_windows.go    # Windows-only: local PS result types (avoids import cycle)

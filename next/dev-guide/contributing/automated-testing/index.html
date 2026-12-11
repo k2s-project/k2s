@@ -2456,6 +2456,17 @@ You're not viewing the latest release version.
 </li>
       
         <li class="md-nav__item">
+  <a href="#native-linux-host-execute_all_testssh" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native Linux Host: execute_all_tests.sh
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#automated-testing-with-pester" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3354,6 +3365,17 @@ You're not viewing the latest release version.
 </li>
       
         <li class="md-nav__item">
+  <a href="#native-linux-host-execute_all_testssh" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Native Linux Host: execute_all_tests.sh
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#automated-testing-with-pester" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3988,6 +4010,14 @@ refers to using the node package, not to disconnecting the runner from the netwo
 <p>Inspect the <a href="https://github.com/k2s-project/k2s/blob/main/test/execute_all_tests.ps1" target="_blank" rel="noopener">execute_all_tests.ps1</a> script for further parameter details and descriptions.<br/>
 See <a href="../tags-labels/#commonly-used-tags">Commonly Used Tags</a> for commonly used labels/tags.</p>
 </div>
+<h2 id="native-linux-host-execute_all_testssh">Native Linux Host: execute_all_tests.sh</h2>
+<p>On a native <em>Linux</em> host, <code>test/execute_all_tests.sh</code> runs the <em>Ginkgo</em> <abbr title="End-To-End">e2e</abbr> suites labelled <code>linux-host</code>, i.e. the suites verified on <em>Linux</em>. Without <code>--tags</code>, all of them run; <code>--tags</code> (any of the given labels) and <code>--exclude-tags</code> narrow the selection. To run a suite on <em>Linux</em> hosts, add the <code>linux-host</code> label to its <code>RunSpecs</code> call.</p>
+<p>Prerequisites: an installed <em>K2s</em> cluster, the <code>k2s</code> <abbr title="Command-Line Interface">CLI</abbr> built at the repository root (<code>./build.sh</code>), <code>kubectl</code>, and <em>Go</em> in <code>/usr/local/go</code>. Like <code>execute_all_tests.ps1</code>, the script does not start or stop the cluster; select suites that match its state, e.g. with the <code>system-running</code> or <code>system-stopped</code> label. Run the script as root, because several suites change the cluster:</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="go">sudo bash ./test/execute_all_tests.sh -v --tags system-running</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="go">sudo bash ./test/execute_all_tests.sh -v --tags sanity</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="go">sudo bash ./test/execute_all_tests.sh -v --tags system-running --exclude-tags invasive</span>
+</code></pre></div>
+<p>The script uses the kubeadm admin kubeconfig unless <code>KUBECONFIG</code> is set. The <em>Linux</em> cluster workflow runs it with <code>--tags sanity</code>. Run <code>bash ./test/execute_all_tests.sh --help</code> for all options.</p>
 <h2 id="automated-testing-with-pester">Automated Testing with Pester</h2>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
@@ -3999,12 +4029,12 @@ See <a href="../tags-labels/#commonly-used-tags">Commonly Used Tags</a> for comm
 <p><a href="https://github.com/pester/Pester" target="_blank" rel="noopener">Pester</a> comes pre-installed on Win 10 or later.</p>
 </div>
 <p>To check the installed version, run:
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nb">Import-Module</span> <span class="n">Pester</span> <span class="n">-Passthru</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nb">Import-Module</span> <span class="n">Pester</span> <span class="n">-Passthru</span>
 </code></pre></div></p>
 <p>This output will be similar to:
-<div class="highlight"><span class="filename">Output</span><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>ModuleType Version    Name    ExportedCommands
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>---------- -------    ----    ----------------
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>Script     3.4.0      Pester  {AfterAll, AfterEach, Assert-MockCalled, Assert-VerifiableMocks...}
+<div class="highlight"><span class="filename">Output</span><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>ModuleType Version    Name    ExportedCommands
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>---------- -------    ----    ----------------
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a>Script     3.4.0      Pester  {AfterAll, AfterEach, Assert-MockCalled, Assert-VerifiableMocks...}
 </code></pre></div></p>
 <div class="admonition tip">
 <p class="admonition-title">Tip</p>
@@ -4012,31 +4042,31 @@ See <a href="../tags-labels/#commonly-used-tags">Commonly Used Tags</a> for comm
 </div>
 <h3 id="update-pester">Update Pester</h3>
 <p>If Pester was not installed explicitly yet (i.e., the version shipped with Windows is installed), run:
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nb">Install-Module</span> <span class="n">Pester</span> <span class="n">-Force</span> <span class="n">-SkipPublisherCheck</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="nb">Install-Module</span> <span class="n">Pester</span> <span class="n">-Force</span> <span class="n">-SkipPublisherCheck</span>
 </code></pre></div></p>
 <p>For subsequent updates, run:
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="nb">Update-Module</span> <span class="n">-Name</span> <span class="n">Pester</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="nb">Update-Module</span> <span class="n">-Name</span> <span class="n">Pester</span>
 </code></pre></div></p>
 <h3 id="run-pester">Run Pester</h3>
 <p>To start test discovery and execution, run:
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="nb">Invoke-Pester</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">tests</span><span class="p">.</span><span class="n">ps1</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="nb">Invoke-Pester</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">tests</span><span class="p">.</span><span class="n">ps1</span>
 </code></pre></div></p>
 <div class="admonition info">
 <p class="admonition-title">Info</p>
 <p>Pester discovers test files via naming convention <strong>*.[T|t]ests.ps1</strong></p>
 </div>
 <p>To see detailed output, run:
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="nb">Invoke-Pester</span> <span class="n">-Output</span> <span class="n">Detailed</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="nb">Invoke-Pester</span> <span class="n">-Output</span> <span class="n">Detailed</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span>
 </code></pre></div>
 To include/exclude tests by tags, run:
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="nb">Invoke-Pester</span> <span class="n">-Tag</span> <span class="s2">"acceptance"</span> <span class="n">-ExcludeTag</span> <span class="s2">"slow"</span><span class="p">,</span> <span class="s2">"linuxOnly"</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="nb">Invoke-Pester</span> <span class="n">-Tag</span> <span class="s2">"acceptance"</span> <span class="n">-ExcludeTag</span> <span class="s2">"slow"</span><span class="p">,</span> <span class="s2">"linuxOnly"</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span>
 </code></pre></div></p>
 <h4 id="code-coverage">Code Coverage</h4>
 <p>To calculate the code coverage of a test run, additionally specify the file(s) under test:
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="nb">Invoke-Pester</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-CodeCoverage</span> <span class="p">.\&lt;</span><span class="n">file-under-test</span><span class="p">&gt;.</span><span class="n">ps1</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nb">Invoke-Pester</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-CodeCoverage</span> <span class="p">.\&lt;</span><span class="n">file-under-test</span><span class="p">&gt;.</span><span class="n">ps1</span>
 </code></pre></div></p>
 <p>To export the code coverage results as <a href="https://www.jacoco.org/" target="_blank" rel="noopener">JaCoCo</a> XML file, specify the output file:
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nb">Invoke-Pester</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-CodeCoverage</span> <span class="p">.\&lt;</span><span class="n">file-under-test</span><span class="p">&gt;.</span><span class="n">ps1</span> <span class="n">-CodeCoverageOutputFile</span> <span class="p">&lt;</span><span class="n">some</span> <span class="n">dir</span><span class="p">&gt;\</span><span class="n">coverage</span><span class="p">.</span><span class="n">xml</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="nb">Invoke-Pester</span> <span class="p">.\&lt;</span><span class="n">test</span> <span class="n">file</span><span class="p">&gt;.</span><span class="n">Tests</span><span class="p">.</span><span class="n">ps1</span> <span class="n">-CodeCoverage</span> <span class="p">.\&lt;</span><span class="n">file-under-test</span><span class="p">&gt;.</span><span class="n">ps1</span> <span class="n">-CodeCoverageOutputFile</span> <span class="p">&lt;</span><span class="n">some</span> <span class="n">dir</span><span class="p">&gt;\</span><span class="n">coverage</span><span class="p">.</span><span class="n">xml</span>
 </code></pre></div></p>
 <div class="admonition note">
 <p class="admonition-title">Note</p>
@@ -4045,32 +4075,32 @@ To include/exclude tests by tags, run:
 <h3 id="log-output-redirection">Log Output Redirection</h3>
 <p>When executing <em>K2s</em> scripts inside <em>Pester</em> test functions, it is recommended to execute these scripts in a separate <em>PowerShell</em> session, so that the called scripts still log to the <em>K2s</em> log files due to the current logging implementation.</p>
 <h4 id="dont">Don't</h4>
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="c"># ...</span>
-<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="nv">$enableScript</span> <span class="p">=</span> <span class="s2">"$PSScriptRoot\Enable.ps1"</span>
-<a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="c"># ...</span>
-<a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="n">It</span> <span class="s1">'does not log to log file :-('</span> <span class="p">{</span>
-<a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a>    <span class="nv">$output</span> <span class="p">=</span> <span class="p">$(&amp;</span><span class="nv">$enableScript</span> <span class="n">-ShowLogs</span><span class="p">)</span> <span class="p">*&gt;&amp;</span><span class="n">1</span> <span class="c"># output redirect, but no log file entries</span>
-<a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a>    <span class="c"># ...</span>
-<a id="__codelineno-15-7" name="__codelineno-15-7" href="#__codelineno-15-7"></a><span class="p">}</span>
-<a id="__codelineno-15-8" name="__codelineno-15-8" href="#__codelineno-15-8"></a><span class="c"># ...</span>
-</code></pre></div>
-<h4 id="do">Do</h4>
 <div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c"># ...</span>
 <a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="nv">$enableScript</span> <span class="p">=</span> <span class="s2">"$PSScriptRoot\Enable.ps1"</span>
 <a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="c"># ...</span>
-<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="n">It</span> <span class="s1">'logs to log file :-)'</span> <span class="p">{</span>
-<a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>    <span class="nv">$output</span> <span class="p">=</span> <span class="n">powershell</span> <span class="n">-Command</span> <span class="s2">"$enableScript -ShowLogs"</span> <span class="p">*&gt;&amp;</span><span class="n">1</span> <span class="c"># output redirect and log file entries</span>
+<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="n">It</span> <span class="s1">'does not log to log file :-('</span> <span class="p">{</span>
+<a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a>    <span class="nv">$output</span> <span class="p">=</span> <span class="p">$(&amp;</span><span class="nv">$enableScript</span> <span class="n">-ShowLogs</span><span class="p">)</span> <span class="p">*&gt;&amp;</span><span class="n">1</span> <span class="c"># output redirect, but no log file entries</span>
 <a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a>    <span class="c"># ...</span>
 <a id="__codelineno-16-7" name="__codelineno-16-7" href="#__codelineno-16-7"></a><span class="p">}</span>
 <a id="__codelineno-16-8" name="__codelineno-16-8" href="#__codelineno-16-8"></a><span class="c"># ...</span>
 </code></pre></div>
+<h4 id="do">Do</h4>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c"># ...</span>
+<a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="nv">$enableScript</span> <span class="p">=</span> <span class="s2">"$PSScriptRoot\Enable.ps1"</span>
+<a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="c"># ...</span>
+<a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="n">It</span> <span class="s1">'logs to log file :-)'</span> <span class="p">{</span>
+<a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a>    <span class="nv">$output</span> <span class="p">=</span> <span class="n">powershell</span> <span class="n">-Command</span> <span class="s2">"$enableScript -ShowLogs"</span> <span class="p">*&gt;&amp;</span><span class="n">1</span> <span class="c"># output redirect and log file entries</span>
+<a id="__codelineno-17-6" name="__codelineno-17-6" href="#__codelineno-17-6"></a>    <span class="c"># ...</span>
+<a id="__codelineno-17-7" name="__codelineno-17-7" href="#__codelineno-17-7"></a><span class="p">}</span>
+<a id="__codelineno-17-8" name="__codelineno-17-8" href="#__codelineno-17-8"></a><span class="c"># ...</span>
+</code></pre></div>
 <h3 id="suppress-code-analysis">Suppress Code Analysis</h3>
 <p><em>Pester</em> requires a certain test code structure that can lead to code analyzer warnings, e.g. in this case:
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="n">BeforeAll</span> <span class="p">{</span>
-<a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>    <span class="nv">$module</span> <span class="p">=</span> <span class="s2">"$PSScriptRoot\setupinfo.module.psm1"</span>
-<a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a>
-<a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a>    <span class="nv">$moduleName</span> <span class="p">=</span> <span class="p">(</span><span class="nb">Import-Module</span> <span class="nv">$module</span> <span class="n">-PassThru</span> <span class="n">-Force</span><span class="p">).</span><span class="n">Name</span>
-<a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a><span class="p">}</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="n">BeforeAll</span> <span class="p">{</span>
+<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>    <span class="nv">$module</span> <span class="p">=</span> <span class="s2">"$PSScriptRoot\setupinfo.module.psm1"</span>
+<a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>
+<a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a>    <span class="nv">$moduleName</span> <span class="p">=</span> <span class="p">(</span><span class="nb">Import-Module</span> <span class="nv">$module</span> <span class="n">-PassThru</span> <span class="n">-Force</span><span class="p">).</span><span class="n">Name</span>
+<a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a><span class="p">}</span>
 </code></pre></div>
 The analyzer would complain:</p>
 <div class="admonition quote">
@@ -4078,19 +4108,19 @@ The analyzer would complain:</p>
 <p>The variable 'moduleName' is assigned but never used. <em>PSScriptAnalyzer(PSUseDeclaredVarsMoreThanAssignments)</em></p>
 </div>
 <p>To mitigate this, suppress this warning like the following:
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="n">BeforeAll</span> <span class="p">{</span>
-<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>    <span class="nv">$module</span> <span class="p">=</span> <span class="s2">"$PSScriptRoot\setupinfo.module.psm1"</span>
-<a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a>
-<a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a>    <span class="p">[</span><span class="n">Diagnostics</span><span class="p">.</span><span class="n">CodeAnalysis</span><span class="p">.</span><span class="n">SuppressMessageAttribute</span><span class="p">(</span><span class="s1">'UseDeclaredVarsMoreThanAssignments'</span><span class="p">,</span> <span class="s1">''</span><span class="p">,</span> <span class="n">Justification</span> <span class="p">=</span> <span class="s1">'Pester Test'</span><span class="p">)]</span>
-<a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a>    <span class="nv">$moduleName</span> <span class="p">=</span> <span class="p">(</span><span class="nb">Import-Module</span> <span class="nv">$module</span> <span class="n">-PassThru</span> <span class="n">-Force</span><span class="p">).</span><span class="n">Name</span>
-<a id="__codelineno-18-6" name="__codelineno-18-6" href="#__codelineno-18-6"></a><span class="p">}</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="n">BeforeAll</span> <span class="p">{</span>
+<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>    <span class="nv">$module</span> <span class="p">=</span> <span class="s2">"$PSScriptRoot\setupinfo.module.psm1"</span>
+<a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>
+<a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a>    <span class="p">[</span><span class="n">Diagnostics</span><span class="p">.</span><span class="n">CodeAnalysis</span><span class="p">.</span><span class="n">SuppressMessageAttribute</span><span class="p">(</span><span class="s1">'UseDeclaredVarsMoreThanAssignments'</span><span class="p">,</span> <span class="s1">''</span><span class="p">,</span> <span class="n">Justification</span> <span class="p">=</span> <span class="s1">'Pester Test'</span><span class="p">)]</span>
+<a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a>    <span class="nv">$moduleName</span> <span class="p">=</span> <span class="p">(</span><span class="nb">Import-Module</span> <span class="nv">$module</span> <span class="n">-PassThru</span> <span class="n">-Force</span><span class="p">).</span><span class="n">Name</span>
+<a id="__codelineno-19-6" name="__codelineno-19-6" href="#__codelineno-19-6"></a><span class="p">}</span>
 </code></pre></div></p>
 <h2 id="automated-testing-with-ginkgogomega">Automated Testing with Ginkgo/Gomega</h2>
 <h3 id="log-output-redirection_1">Log Output Redirection</h3>
 <p>For diagnostic logging, <em>k2s</em> <abbr title="Command-Line Interface">CLI</abbr> uses <a href="https://pkg.go.dev/log/slog" target="_blank" rel="noopener">slog</a>. To redirect the log output to <em>Ginkgo</em>, set the <em>Ginkgo</em> logger as follows (<em>Ginkgo</em> uses <a href="https://github.com/go-logr/logr/" target="_blank" rel="noopener">logr</a> internally):
-<div class="highlight"><span class="filename">Go</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="kd">var</span><span class="w"> </span><span class="nx">_</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">BeforeSuite</span><span class="p">(</span><span class="kd">func</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
-<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="w">    </span><span class="nx">slog</span><span class="p">.</span><span class="nx">SetDefault</span><span class="p">(</span><span class="nx">slog</span><span class="p">.</span><span class="nx">New</span><span class="p">(</span><span class="nx">logr</span><span class="p">.</span><span class="nx">ToSlogHandler</span><span class="p">(</span><span class="nx">GinkgoLogr</span><span class="p">)))</span>
-<a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="p">})</span>
+<div class="highlight"><span class="filename">Go</span><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="kd">var</span><span class="w"> </span><span class="nx">_</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="nx">BeforeSuite</span><span class="p">(</span><span class="kd">func</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="w">    </span><span class="nx">slog</span><span class="p">.</span><span class="nx">SetDefault</span><span class="p">(</span><span class="nx">slog</span><span class="p">.</span><span class="nx">New</span><span class="p">(</span><span class="nx">logr</span><span class="p">.</span><span class="nx">ToSlogHandler</span><span class="p">(</span><span class="nx">GinkgoLogr</span><span class="p">)))</span>
+<a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a><span class="p">})</span>
 </code></pre></div></p>
 <p>This enables control over <em>slog</em> output, i.e. the output can be enabled when running <em>Ginkgo</em> in verbose mode (<code>ginkog -v</code>) and be omitted in non-verbose mode.</p>
 <h3 id="k2s-acceptance-testing"><em>K2s</em> Acceptance Testing</h3>
@@ -4111,11 +4141,11 @@ The analyzer would complain:</p>
 <ul>
 <li><a href="#main-script-execute_all_testsps1">Main Script: execute_all_tests.ps1</a> - Recommended, provides most flexibility</li>
 <li>Running <em>Ginkgo</em>:
-    <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="go">ginkgo &lt;dir-with-test-specs&gt;</span>
+    <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="go">ginkgo &lt;dir-with-test-specs&gt;</span>
 </code></pre></div></li>
 <li>Running <code>go test</code>:
-    <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="go">cd &lt;dir-with-test-specs&gt;</span>
-<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="go">go test </span>
+    <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="go">cd &lt;dir-with-test-specs&gt;</span>
+<a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a><span class="go">go test </span>
 </code></pre></div></li>
 </ul>
 <div class="admonition tip">

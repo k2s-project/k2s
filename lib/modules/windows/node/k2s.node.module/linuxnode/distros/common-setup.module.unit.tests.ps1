@@ -717,3 +717,38 @@ Describe 'Export-SystemImageArchivesToWindowsHost' -Tag 'unit', 'ci' {
         @(Get-ChildItem -Path $target -File -ErrorAction SilentlyContinue).Count | Should -Be 0
     }
 }
+
+Describe 'Install-Tools' -Tag 'unit', 'ci', 'provisioning' {
+    It 'never puts the registry credential into a command or a log message' {
+        InModuleScope $moduleName {
+            $script:logMessages = @()
+            $script:commands = @()
+            $script:copiedContent = $null
+            Mock Write-Log { $script:logMessages += "$($Messages -join ' ')" }
+            Mock Get-RegistryToken { 'super-secret-token' }
+            Mock Get-BuildahDebPackagesPath { '/tmp/buildah' }
+            Mock Get-BuildahDebPackagesFromInternet {}
+            Mock Install-BuildahDebPackages {}
+            Mock Set-CrioOfflineImageRetention {}
+            Mock Install-CliToolsOnKubeMaster {}
+            Mock Assert-ProvisioningCommandResult {}
+            Mock Invoke-CmdOnControlPlaneViaUserAndPwd {
+                $script:commands += $CmdToExecute
+                [pscustomobject]@{ Success = $true; Output = '' }
+            }
+            Mock Copy-ToRemoteComputerViaUserAndPwd {
+                $script:copiedContent = Get-Content -Path $Source -Raw
+                $script:copiedTarget = $Target
+            }
+
+            Install-Tools -UserName 'remote' -UserPwd 'pwd' -IpAddress '172.19.1.101'
+
+            $script:copiedContent | Should -Match 'super-secret-token'
+            $script:copiedTarget | Should -BeLike '/tmp/k2s-secret-*/auth.json'
+            ($script:commands -join "`n") | Should -Not -Match 'super-secret-token'
+            ($script:logMessages -join "`n") | Should -Not -Match 'super-secret-token'
+            $script:commands | Should -Contain "sudo install -m 600 -D $($script:copiedTarget) /root/.config/containers/auth.json"
+            ($script:commands | Where-Object { $_ -like 'rm -rf /tmp/k2s-secret-*' }) | Should -Not -BeNullOrEmpty
+        }
+    }
+}

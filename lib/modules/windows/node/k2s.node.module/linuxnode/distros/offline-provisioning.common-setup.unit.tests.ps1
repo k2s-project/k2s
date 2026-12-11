@@ -25,6 +25,7 @@ BeforeAll {
     function Get-IsValidIPv4Address { param($Address) $true }
     function Write-Log { param([Parameter(ValueFromPipeline)]$Message) process {} }
     function Invoke-CmdOnControlPlaneViaUserAndPwd { param($CmdToExecute, $RemoteUser, $RemoteUserPwd, [switch]$IgnoreErrors, $RepairCmd, $Retries) }
+    function Copy-ToRemoteComputerViaUserAndPwd { param($Source, $Target, $IpAddress, $UserName, $UserPwd) }
     function Get-BuildahDebPackagesPath { param($UserName) '/packages/buildah' }
     function Get-BuildahDebPackagesFromInternet { param($UserName, $UserPwd, $IpAddress, $TargetPath) }
     function Install-BuildahDebPackages { param($UserName, $UserPwd, $IpAddress, $SourcePath) }
@@ -42,6 +43,7 @@ Describe 'Offline base-image provisioning' -Tag 'unit', 'ci', 'offline' {
             $script:commands.Add($CmdToExecute)
             [pscustomobject]@{ Success = $true; Output = 'ok' }
         }
+        Mock Copy-ToRemoteComputerViaUserAndPwd {}
         Mock Get-BuildahDebPackagesFromInternet {}
         Mock Install-BuildahDebPackages {}
         Mock Install-CliToolsOnKubeMaster {}

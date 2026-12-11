@@ -26,6 +26,8 @@ BeforeAll {
 
         Mock -ModuleName $moduleName Copy-ToControlPlaneViaSSHKey { $script:copyTargets.Add([string]$Target) }
         Mock -ModuleName $moduleName Copy-ToRemoteComputerViaSshKey { $script:copyTargets.Add([string]$Target) }
+        # the Buildah imports are those of a CRI-O node, whatever the cluster of the test machine runs
+        Mock -ModuleName $moduleName Get-ConfigLinuxContainerRuntime { 'crio' }
         $commandMock = {
             $script:rawCommands.Add([string]$CmdToExecute)
             $command = ([string]$CmdToExecute) -replace $script:remotePathPattern, '<archive>'
@@ -168,6 +170,7 @@ Describe 'Image import helpers' -Tag 'unit', 'ci', 'image' {
 
     It 'reports a failed Linux remote import using the result Success property and attempts cleanup' {
         InModuleScope $moduleName {
+            Mock Get-ConfigLinuxContainerRuntime { 'crio' }
             Mock Copy-ToRemoteComputerViaSshKey {}
             $script:remoteCommandCount = 0
             Mock Invoke-CmdOnVmViaSSHKey {
@@ -193,6 +196,7 @@ Describe 'Image import helpers' -Tag 'unit', 'ci', 'image' {
 
     It 'reports Linux copy exceptions, skips import, and still attempts remote cleanup' {
         InModuleScope $moduleName {
+            Mock Get-ConfigLinuxContainerRuntime { 'crio' }
             Mock Copy-ToRemoteComputerViaSshKey { throw 'copy failed' }
             Mock Invoke-CmdOnVmViaSSHKey {
                 [PSCustomObject]@{ Success = $true; Output = '' }

@@ -29,12 +29,16 @@ required_files=(
   "lib/modules/linux/infra/ssh.sh"
   "lib/modules/linux/networking/dns.sh"
   "lib/modules/linux/node/packages.sh"
+  "lib/modules/linux/node/runtime.sh"
+  "lib/modules/linux/node/containerd.sh"
   "lib/modules/linux/node/windows-worker.sh"
   "lib/modules/linux/common/paths.sh"
   "lib/modules/linux/common/validation.sh"
   "lib/modules/linux/cluster/lifecycle.sh"
   "cfg/nodeextension/debian13/scripts/download-k8s-packages.sh"
   "cfg/nodeextension/debian13/scripts/install-k8s-packages.sh"
+  "cfg/nodeextension/debian13/scripts/download-containerd-artifacts.sh"
+  "cfg/nodeextension/debian13/scripts/install-containerd-artifacts.sh"
 )
 
 for relative_path in "${required_files[@]}"; do

@@ -16,6 +16,7 @@ BeforeAll {
 
     function Invoke-CmdOnControlPlaneViaSSHKey { param($CmdToExecute, [switch]$NoLog, [switch]$IgnoreErrors) }
     function Write-Log { param($Message) }
+    function Get-ConfigLinuxContainerRuntime { 'crio' }
 }
 
 Describe 'Forced Linux image removal' -Tag 'unit', 'ci', 'image' {

@@ -14,9 +14,10 @@ if [[ -n ${K2S_WORKER_NODE_MODULE_LOADED:-} ]]; then
 fi
 readonly K2S_WORKER_NODE_MODULE_LOADED=1
 
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
+
 readonly K2S_NODE_REMOTE_DIR='/tmp/k2s-node'
 readonly K2S_NODE_KUBECONFIG='/etc/kubernetes/admin.conf'
-readonly K2S_NODE_CRI_SOCKET='unix:///run/crio/crio.sock'
 # Must match the nodeScriptExit* constants in internal/provider/node_linux.go.
 readonly K2S_NODE_EXIT_NOT_SUPPORTED=3
 readonly K2S_NODE_EXIT_ALREADY_EXISTS=4
@@ -225,6 +226,12 @@ k2s_node_download_packages() {
   k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/download-k8s-packages.sh $packages_dir/kubernetes $(printf '%q %q' "$k8s_version" "$proxy") && sudo bash $K2S_NODE_REMOTE_DIR/scripts/download-buildah-packages.sh $packages_dir/buildah $(printf '%q' "$proxy")" 2>&1 \
     | k2s_node_mask_proxy "$proxy" | k2s_log_output \
     || { k2s_log ERROR "Downloading the packages failed on $K2S_NODE_IP."; return 1; }
+  if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    k2s_log INFO "Downloading containerd runtime artifacts on $K2S_NODE_IP."
+    k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/download-containerd-artifacts.sh $packages_dir/containerd $(printf '%q' "$proxy")" 2>&1 \
+      | k2s_node_mask_proxy "$proxy" | k2s_log_output \
+      || { k2s_log ERROR "Downloading the containerd artifacts failed on $K2S_NODE_IP."; return 1; }
+  fi
 }
 
 # Masks the credentials of a proxy URL in the output passed through.
@@ -241,13 +248,15 @@ k2s_node_mask_proxy() {
   done
 }
 
-# Installs buildah first (the image import needs it), then the Kubernetes packages. The scripts are the
-# node-extension scripts of cfg/nodeextension/debian13: they only install packages the node does not have.
+# Installs buildah first (the CRI-O image import needs it), then the Kubernetes packages. The scripts are
+# the node-extension scripts of cfg/nodeextension/debian13: they only install packages the node does not have.
 # The registry token goes to the worker through stdin into a file that only the worker user can read, so
 # it never appears on a command line on either machine. The file is removed even if the copy or the
 # install fails, since a failed copy can leave part of the token behind.
+# A containerd cluster additionally gets the containerd runtime; it takes over the registry credential of
+# the Kubernetes packages, so it comes last.
 k2s_node_install_packages() {
-  local registry_token="$1" proxy="$2" no_proxy="$3" token_file="$K2S_NODE_REMOTE_DIR/registry-token" status=0
+  local registry_token="$1" proxy="${2:-}" no_proxy="${3:-}" token_file="$K2S_NODE_REMOTE_DIR/registry-token" status=0
   k2s_log INFO "Installing buildah packages on $K2S_NODE_IP."
   k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-buildah-packages.sh $K2S_NODE_REMOTE_DIR/packages/debian13/buildah" 2>&1 | k2s_log_output \
     || { k2s_log ERROR "Installing the buildah packages failed on $K2S_NODE_IP."; return 1; }
@@ -261,15 +270,33 @@ k2s_node_install_packages() {
     status=1
   fi
   k2s_node_ssh "rm -f $token_file" </dev/null || k2s_log WARN "Could not remove the registry token file $token_file on $K2S_NODE_IP."
-  return "$status"
+  (( status == 0 )) || return "$status"
+  if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    k2s_log INFO "Installing the containerd runtime on $K2S_NODE_IP."
+    k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-containerd-artifacts.sh $K2S_NODE_REMOTE_DIR/packages/debian13/containerd" 2>&1 | k2s_log_output \
+      || { k2s_log ERROR "Installing the containerd runtime failed on $K2S_NODE_IP."; return 1; }
+  fi
 }
 
-# Imports every image archive into the container storage that CRI-O uses.
+# Makes the runtime of the cluster the only active one on the worker. The steps are those of this
+# host's runtime module, which is run on the worker for that.
+k2s_node_select_runtime() {
+  local runtime
+  runtime="$(k2s_runtime_name)"
+  k2s_log INFO "Selecting the container runtime '$runtime' on $K2S_NODE_IP."
+  {
+    printf 'set -euo pipefail\nk2s_log() { shift; printf "%%s\\n" "$*" >&2; }\nK2S_LINUX_RUNTIME=%q\n' "$runtime"
+    cat "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
+    printf 'k2s_runtime_select\n'
+  } | k2s_node_ssh 'sudo bash -s' || { k2s_log ERROR "Could not select the container runtime '$runtime' on $K2S_NODE_IP."; return 1; }
+}
+
+# Imports every image archive into the image store of the cluster's container runtime.
 k2s_node_import_images() {
   local archive count=0
   while IFS= read -r archive; do
     k2s_log INFO "Importing image $(basename "$archive")."
-    k2s_node_ssh "sudo buildah pull oci-archive:$archive" </dev/null >/dev/null || { k2s_log ERROR "Could not import $(basename "$archive") on $K2S_NODE_IP."; return 1; }
+    k2s_node_ssh "sudo $(k2s_runtime_image_import_command "$archive")" </dev/null >/dev/null || { k2s_log ERROR "Could not import $(basename "$archive") on $K2S_NODE_IP."; return 1; }
     count=$((count + 1))
   done < <(k2s_node_ssh "ls $K2S_NODE_REMOTE_DIR/images/*.tar")
   [[ $count -gt 0 ]] || { k2s_log ERROR "No image archives were found in the node package."; return 1; }
@@ -285,16 +312,30 @@ k2s_node_harden() {
 
 # Same drop-ins as Add-LinuxWorkerNodeRegistryMirrors on a Windows host.
 k2s_node_configure_registry_mirrors() {
-  local mirrors registry mirror
+  local mirrors registry mirror runtime service
+  runtime="$(k2s_runtime_name)"
+  service="$(k2s_runtime_service "$runtime")" || return 1
   mirrors=$(k2s_crio_mirror_registries) || return 1
   [[ -n $mirrors ]] || return 0
+  if [[ "$runtime" == containerd ]]; then
+    k2s_log INFO "Configuring containerd registry mirrors on $K2S_NODE_IP."
+    while read -r registry mirror; do
+      local server="https://$registry"
+      [[ "$registry" == 'docker.io' ]] && server='https://registry-1.docker.io'
+      k2s_node_ssh "sudo mkdir -p $(printf %q "/etc/containerd/certs.d/$registry")" || return 1
+      printf 'server = "%s"\n\n[host."https://%s"]\n  capabilities = ["pull", "resolve"]\n  skip_verify = true\n\n[host."%s"]\n  capabilities = ["pull", "resolve"]\n' \
+        "$server" "$mirror" "$server" \
+        | k2s_node_ssh "sudo tee $(printf %q "/etc/containerd/certs.d/$registry/hosts.toml") >/dev/null" || return 1
+    done <<< "$mirrors"
+    return 0
+  fi
   k2s_log INFO "Configuring CRI-O registry mirrors on $K2S_NODE_IP."
   k2s_node_ssh 'sudo mkdir -p /etc/containers/registries.conf.d' || return 1
   while read -r registry mirror; do
     k2s_crio_mirror_dropin "$registry" "$mirror" \
       | k2s_node_ssh "sudo tee $(printf %q "/etc/containers/registries.conf.d/${registry//:/}.conf") >/dev/null" || return 1
   done <<< "$mirrors"
-  k2s_node_ssh 'sudo systemctl restart crio' || { k2s_log ERROR "Could not restart CRI-O on $K2S_NODE_IP."; return 1; }
+  k2s_node_ssh "sudo systemctl restart $service" || { k2s_log ERROR "Could not restart $service on $K2S_NODE_IP."; return 1; }
 }
 
 # Same k2s-routes.service as Add-PersistentLinuxWorkerNodeRoutes on a Windows host.
@@ -345,7 +386,7 @@ discovery:
     caCertHashes:
       - $quoted_hash
 nodeRegistration:
-  criSocket: $K2S_NODE_CRI_SOCKET
+  criSocket: $(k2s_runtime_cri_socket)
   kubeletExtraArgs:
     - name: node-ip
       value: $quoted_node_ip
@@ -414,22 +455,24 @@ k2s_node_wait_reachable() {
 
 # Like Start-LinuxWorkerNodeServices on a Windows host; the routes service exists on host-gw clusters only.
 k2s_node_start_services() {
-  k2s_log INFO "Starting CRI-O and kubelet on $K2S_NODE_IP."
-  k2s_node_ssh 'if systemctl cat k2s-routes.service >/dev/null 2>&1; then sudo systemctl restart k2s-routes.service; fi && sudo systemctl start crio kubelet' 2>&1 | k2s_log_output \
-    || { k2s_log ERROR "Could not start CRI-O and kubelet on $K2S_NODE_IP."; return 1; }
+  local service
+  service="$(k2s_runtime_service)" || return 1
+  k2s_log INFO "Starting $service and kubelet on $K2S_NODE_IP."
+  k2s_node_ssh "if systemctl cat k2s-routes.service >/dev/null 2>&1; then sudo systemctl restart k2s-routes.service; fi && sudo systemctl start $service kubelet" 2>&1 | k2s_log_output \
+    || { k2s_log ERROR "Could not start $service and kubelet on $K2S_NODE_IP."; return 1; }
 }
 
-# Pods keep running after CRI-O stops (see k2s_crio_stop_pods in node/crio.sh), so they are stopped in between.
+# Pods keep running after the container runtime stops, so they are stopped in between.
 k2s_node_stop_services() {
-  k2s_log INFO "Stopping kubelet, pods and CRI-O on $K2S_NODE_IP."
-  k2s_node_ssh 'sudo bash -s' <<EOF 2>&1 | k2s_log_output \
-    || { k2s_log ERROR "Could not stop kubelet, pods and CRI-O on $K2S_NODE_IP."; return 1; }
-set -euo pipefail
-$(declare -f k2s_crictl k2s_crio_stop_pods)
-systemctl stop kubelet
-k2s_crio_stop_pods
-systemctl stop crio
-EOF
+  local runtime
+  runtime="$(k2s_runtime_name)"
+  k2s_log INFO "Stopping kubelet, pods and $runtime on $K2S_NODE_IP."
+  {
+    printf 'set -euo pipefail\nk2s_log() { shift; printf "%%s\\n" "$*" >&2; }\nK2S_LINUX_RUNTIME=%q\n' "$runtime"
+    cat "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
+    printf 'systemctl stop kubelet\nk2s_runtime_stop\n'
+  } | k2s_node_ssh 'sudo bash -s' 2>&1 | k2s_log_output \
+    || { k2s_log ERROR "Could not stop kubelet, pods and $runtime on $K2S_NODE_IP."; return 1; }
 }
 
 k2s_node_remove_staging() {
@@ -441,9 +484,10 @@ k2s_node_hostname() {
 }
 
 k2s_node_collect_diagnostics() {
-  local node_name="$1"
+  local node_name="$1" service
+  service="$(k2s_runtime_service)" || service='crio'
   k2s_log INFO "Collecting diagnostics of $node_name ($K2S_NODE_IP) into $K2S_LOG_FILE."
-  k2s_node_ssh 'sudo journalctl -u kubelet -u crio --no-pager -n 200' 2>&1 | k2s_log_output || true
+  k2s_node_ssh "sudo journalctl -u kubelet -u $service --no-pager -n 200" 2>&1 | k2s_log_output || true
   KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl describe node "$node_name" 2>&1 | k2s_log_output || true
 }
 
@@ -464,21 +508,29 @@ k2s_node_remove_from_cluster() {
 
 # Best effort, like Remove-LinuxNode and Remove-KubernetesArtifacts on a Windows host; fails if a required step failed.
 k2s_node_reset() {
-  local switch_cidr pod_cidr
+  local switch_cidr pod_cidr runtime_service cri_socket
   switch_cidr=$(jq -er '.smallsetup.masterNetworkCIDR' "$K2S_INSTALL_DIR/cfg/config.json") || return 1
   pod_cidr=$(jq -er '.smallsetup.podNetworkCIDR' "$K2S_INSTALL_DIR/cfg/config.json") || return 1
+  runtime_service="$(k2s_runtime_service)" || return 1
+  cri_socket="$(k2s_runtime_cri_socket)" || return 1
   k2s_log INFO "Removing Kubernetes from $K2S_NODE_IP."
-  k2s_node_ssh "sudo bash -s -- $(printf '%q %q' "$switch_cidr" "$pod_cidr")" <<'SCRIPT' 2>&1 | k2s_log_output
+  k2s_node_ssh "sudo bash -s -- $(printf '%q %q %q %q' "$switch_cidr" "$pod_cidr" "$runtime_service" "$cri_socket")" <<'SCRIPT' 2>&1 | k2s_log_output
 switch_cidr=$1
 pod_cidr=$2
+runtime_service=$3
+cri_socket=$4
 result=0
 failed() { echo "[NodeReset] $1 failed." >&2; result=1; }
 if systemctl cat k2s-routes.service >/dev/null 2>&1; then
   systemctl disable --now k2s-routes.service
 fi
 rm -f /etc/systemd/system/k2s-routes.service
-kubeadm reset --force || failed 'kubeadm reset'
-systemctl disable --now kubelet crio
+kubeadm reset --force --cri-socket "$cri_socket" || failed 'kubeadm reset'
+systemctl disable --now kubelet "$runtime_service"
+if grep -qs '^# Managed by K2s' /etc/containerd/config.toml 2>/dev/null; then
+  systemctl disable --now buildkit 2>/dev/null || true
+  rm -rf /etc/containerd /etc/buildkit /var/lib/containerd/* /etc/systemd/system/containerd.service.d /etc/systemd/system/buildkit.service.d
+fi
 for cidr in "$switch_cidr" "$pod_cidr"; do
   ip -4 route show root "$cidr" | grep -v 'proto kernel' | while read -r route; do ip route delete $route; done
 done

@@ -34,9 +34,17 @@ import (
 )
 
 const (
-	defaultLinuxRegistriesDir = "/etc/containers/registries.conf.d"
-	defaultContainersAuthFile = "/root/.config/containers/auth.json"
+	// linuxRuntimeEnvVar tells a script the container runtime of the cluster, see lib/modules/linux/node/runtime.sh.
+	linuxRuntimeEnvVar             = "K2S_LINUX_RUNTIME"
+	defaultLinuxRegistriesDir      = "/etc/containers/registries.conf.d"
+	defaultContainerdRegistriesDir = "/etc/containerd/certs.d"
+	defaultContainerdConfigFile    = "/etc/containerd/config.toml"
+	defaultBuildKitConfigFile      = "/etc/buildkit/buildkitd.toml"
+	defaultContainersAuthDir       = "/root/.config/containers"
+	defaultContainersAuthFile      = "/root/.config/containers/auth.json"
 )
+
+var containerdRegistryNameRegex = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?(:[0-9]{1,5})?$`)
 
 type linuxImageProvider struct {
 	installDir string
@@ -45,12 +53,13 @@ type linuxImageProvider struct {
 	winWorker  *winWorkerClient
 
 	// Optional hooks for unit testing; nil uses production defaults.
-	localRunner       cmdRunner
-	runScriptFn       func(script string, showOutput bool, args ...string) error
-	linuxImagesFn     func(nodeName string) ([]ContainerImage, error)
-	httpClient        *http.Client
-	registriesDir     string
-	authFilePath      string
+	localRunner             cmdRunner
+	runScriptFn             func(script string, showOutput bool, args ...string) error
+	linuxImagesFn           func(nodeName string) ([]ContainerImage, error)
+	httpClient              *http.Client
+	registriesDir           string
+	containerdRegistriesDir string
+	authFilePath            string
 	clusterActiveFn   func(ctx context.Context) bool
 	stdinReader       io.Reader
 	confirmFn         func(prompt string) bool
@@ -101,6 +110,13 @@ func (p *linuxImageProvider) effectiveRegistriesDir() string {
 	return defaultLinuxRegistriesDir
 }
 
+func (p *linuxImageProvider) effectiveContainerdRegistriesDir() string {
+	if p.containerdRegistriesDir != "" {
+		return p.containerdRegistriesDir
+	}
+	return defaultContainerdRegistriesDir
+}
+
 func (p *linuxImageProvider) effectiveAuthFilePath() string {
 	if p.authFilePath != "" {
 		return p.authFilePath
@@ -142,6 +158,7 @@ func (p *linuxImageProvider) runScript(script string, showOutput bool, args ...s
 	capture := &capturingStreamWriter{delegate: p.stdWriter}
 	err := bash.NewScript(script).
 		WithArgs(args...).
+		WithEnv(linuxRuntimeEnvVar, linuxContainerRuntime(p.configDir)).
 		WithShowLogs(showOutput).
 		WithStdWriter(capture).
 		Exec()
@@ -176,6 +193,42 @@ func (p *linuxImageProvider) runLocalCmd(ctx context.Context, showOutput bool, n
 		return out, fmt.Errorf("%s failed: %w", name, err)
 	}
 	return out, nil
+}
+
+// linuxContainerRuntime returns the container runtime of the Linux nodes from the setup of the cluster.
+// A setup without a recorded runtime predates the runtime selection and runs CRI-O.
+func linuxContainerRuntime(configDir string) string {
+	if configDir == "" {
+		configDir = host.K2sConfigDir()
+	}
+	cfgMap, err := kJson.FromFile[map[string]any](filepath.Join(configDir, definitions.K2sRuntimeConfigFileName))
+	if err == nil {
+		if runtime, ok := (*cfgMap)["LinuxContainerRuntime"].(string); ok && runtime != "" {
+			return runtime
+		}
+	}
+	return definitions.LegacyLinuxRuntime
+}
+
+func (p *linuxImageProvider) usesContainerd() bool {
+	return linuxContainerRuntime(p.configDir) == definitions.LinuxRuntimeContainerd
+}
+
+func (p *linuxImageProvider) linuxRuntimeServiceName() string {
+	if p.usesContainerd() {
+		return "containerd"
+	}
+	return "crio"
+}
+
+// usesBuildah reports whether Buildah works on the image store of this node. That is the store of
+// CRI-O; a containerd node can carry Buildah as well, but does not use that store.
+func (p *linuxImageProvider) usesBuildah() bool {
+	if p.usesContainerd() {
+		return false
+	}
+	_, err := exec.LookPath("buildah")
+	return err == nil
 }
 
 func (p *linuxImageProvider) scriptPath(script string) string {
@@ -378,7 +431,7 @@ func (p *linuxImageProvider) removeLinuxImage(ctx context.Context, cfg ImageRemo
 		return p.runScript(script, cfg.ShowOutput, args...)
 	}
 
-	if _, err := exec.LookPath("buildah"); err == nil {
+	if p.usesBuildah() {
 		args := []string{"rmi"}
 		if cfg.Force {
 			args = append(args, "--force")
@@ -785,17 +838,18 @@ func (p *linuxImageProvider) Repair(cfg ImageRepairConfig) error {
 		linuxNodes = []clusterNode{{Name: getNodeName(), OS: "linux", IsLocal: true}}
 	}
 
+	runtimeSvc := p.linuxRuntimeServiceName()
 	for _, node := range linuxNodes {
 		if node.IsLocal {
-			if _, err := p.runLocalCmd(ctx, false, "systemctl", "is-active", "--quiet", "crio"); err != nil {
-				issues = append(issues, fmt.Sprintf("Linux CRI-O service is not active: %v", err))
+			if _, err := p.runLocalCmd(ctx, false, "systemctl", "is-active", "--quiet", runtimeSvc); err != nil {
+				issues = append(issues, fmt.Sprintf("Linux %s service is not active: %v", runtimeSvc, err))
 			}
 			if _, err := p.runLocalCmd(ctx, false, "crictl", "images"); err != nil {
 				issues = append(issues, fmt.Sprintf("Linux crictl images check failed: %v", err))
 			}
 		} else {
-			if _, err := p.worker().runLinuxNodeCmd(ctx, node, "sudo systemctl is-active --quiet crio", nil, false); err != nil {
-				issues = append(issues, fmt.Sprintf("Linux worker %q CRI-O service is not active: %v", node.Name, err))
+			if _, err := p.worker().runLinuxNodeCmd(ctx, node, fmt.Sprintf("sudo systemctl is-active --quiet %s", runtimeSvc), nil, false); err != nil {
+				issues = append(issues, fmt.Sprintf("Linux worker %q %s service is not active: %v", node.Name, runtimeSvc, err))
 			}
 			if _, err := p.worker().runLinuxNodeCmd(ctx, node, "sudo crictl images", nil, false); err != nil {
 				issues = append(issues, fmt.Sprintf("Linux worker %q crictl images check failed: %v", node.Name, err))
@@ -852,7 +906,7 @@ func (p *linuxImageProvider) cleanLinuxImages(ctx context.Context, cfg ImageClea
 	}
 
 	baseline := p.loadK8sBaselineImages()
-	if _, err := exec.LookPath("buildah"); err == nil {
+	if p.usesBuildah() {
 		buildahImages, err := listBuildahImages(getNodeName())
 		if err == nil {
 			cleaned := make(map[string]bool)
@@ -1160,7 +1214,7 @@ func (p *linuxImageProvider) getLinuxImages(nodeName string) ([]ContainerImage, 
 	if p.linuxImagesFn != nil {
 		return p.linuxImagesFn(nodeName)
 	}
-	return listLinuxImages(nodeName)
+	return listLinuxImages(nodeName, p.usesBuildah())
 }
 
 func shSingleQuote(s string) string {
@@ -1258,7 +1312,16 @@ func (p *linuxImageProvider) importRemoteLinuxImage(ctx context.Context, node cl
 			cleanup()
 			return fmt.Errorf("transferring %q to Linux node %q: %w", tarFile, node.Name, err)
 		}
-		cmd := fmt.Sprintf("sudo buildah pull %s", shSingleQuote(transport+remoteTar))
+		var cmd string
+		if p.usesContainerd() {
+			// Match k2s_runtime_image_import_command (--local --sync-fs + sync) and remove any records registered before a failing unpack.
+			cmd = fmt.Sprintf(
+				`before=$(sudo ctr -n k8s.io images ls -q 2>/dev/null || true); if ! sudo ctr -n k8s.io images import --local --sync-fs %s; then after=$(sudo ctr -n k8s.io images ls -q 2>/dev/null || true); for n in $after; do printf '%%s\n' "$before" | grep -Fxq "$n" || sudo ctr -n k8s.io images rm "$n" >/dev/null 2>&1 || true; done; exit 1; fi && sudo sync`,
+				shSingleQuote(remoteTar),
+			)
+		} else {
+			cmd = fmt.Sprintf("sudo buildah pull %s", shSingleQuote(transport+remoteTar))
+		}
 		_, err = p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput)
 		cleanup()
 		if err != nil {
@@ -1296,8 +1359,25 @@ func (p *linuxImageProvider) exportRemoteLinuxImage(ctx context.Context, node cl
 	}()
 
 	remoteTar := remoteDir + "/export.tar"
-	cmd := fmt.Sprintf("sudo buildah push %s %s && sudo chmod 644 %s",
-		shSingleQuote(ref), shSingleQuote(format+":"+remoteTar), shSingleQuote(remoteTar))
+	var cmd string
+	if p.usesContainerd() {
+		exportRef := cfg.ImageName
+		if exportRef == "" {
+			resolveCmd := fmt.Sprintf("sudo crictl inspecti %s 2>/dev/null | jq -r '.status.repoTags[0] // empty'", shSingleQuote(ref))
+			if resolved, rErr := p.worker().runLinuxNodeCmd(ctx, node, resolveCmd, nil, false); rErr == nil && strings.TrimSpace(resolved) != "" {
+				exportRef = strings.TrimSpace(resolved)
+			} else {
+				exportRef = ref
+			}
+		}
+		cmd = fmt.Sprintf(
+			`img=%s; if ! sudo ctr -n k8s.io images check "name==$img" 2>/dev/null | grep -q '[[:space:]]complete[[:space:]]'; then digest=$(sudo ctr -n k8s.io images ls "name==$img" 2>/dev/null | awk 'NR==2 { print $3 }'); [ -n "$digest" ] && sudo DOCKER_CONFIG=%s nerdctl -n k8s.io pull --unpack=false -q "${img%%:*}@$digest" >/dev/null 2>&1 || true; fi; sudo ctr -n k8s.io images export --platform "linux/$(dpkg --print-architecture)" %s "$img" && sudo chmod 644 %s`,
+			shSingleQuote(exportRef), defaultContainersAuthDir, shSingleQuote(remoteTar), shSingleQuote(remoteTar),
+		)
+	} else {
+		cmd = fmt.Sprintf("sudo buildah push %s %s && sudo chmod 644 %s",
+			shSingleQuote(ref), shSingleQuote(format+":"+remoteTar), shSingleQuote(remoteTar))
+	}
 	if _, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput); err != nil {
 		return fmt.Errorf("exporting image %q on Linux node %q: %w", ref, node.Name, err)
 	}
@@ -1319,7 +1399,12 @@ func (p *linuxImageProvider) tagRemoteLinuxImage(ctx context.Context, node clust
 	if target == "" {
 		target = cfg.ImageName
 	}
-	cmd := fmt.Sprintf("sudo buildah tag %s %s", shSingleQuote(ref), shSingleQuote(target))
+	var cmd string
+	if p.usesContainerd() {
+		cmd = fmt.Sprintf("sudo DOCKER_CONFIG=%s nerdctl -n k8s.io tag %s %s", defaultContainersAuthDir, shSingleQuote(ref), shSingleQuote(target))
+	} else {
+		cmd = fmt.Sprintf("sudo buildah tag %s %s", shSingleQuote(ref), shSingleQuote(target))
+	}
 	_, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput)
 	return err
 }
@@ -1329,7 +1414,12 @@ func (p *linuxImageProvider) pushRemoteLinuxImage(ctx context.Context, node clus
 	if ref == "" {
 		ref = cfg.ImageName
 	}
-	cmd := fmt.Sprintf("sudo buildah push %s", shSingleQuote(ref))
+	var cmd string
+	if p.usesContainerd() {
+		cmd = fmt.Sprintf("sudo DOCKER_CONFIG=%s nerdctl -n k8s.io push -q %s", defaultContainersAuthDir, shSingleQuote(ref))
+	} else {
+		cmd = fmt.Sprintf("sudo buildah push %s", shSingleQuote(ref))
+	}
 	_, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput)
 	return err
 }
@@ -1380,6 +1470,9 @@ func (p *linuxImageProvider) cleanRemoteLinuxImages(ctx context.Context, node cl
 }
 
 func (p *linuxImageProvider) addRemoteLinuxRegistry(ctx context.Context, node clusterNode, cfg ImageRegistryAddConfig) error {
+	if p.usesContainerd() {
+		return p.addRemoteLinuxContainerdRegistry(ctx, node, cfg)
+	}
 	insecure := cfg.SkipVerify || cfg.PlainHttp
 	dropInPath := defaultLinuxRegistriesDir + "/" + remoteRegistryDropInFileName(cfg.RegistryName)
 	dropInContent := fmt.Sprintf("[[registry]]\nlocation = %q\ninsecure = %t\n", cfg.RegistryName, insecure)
@@ -1406,7 +1499,71 @@ func (p *linuxImageProvider) addRemoteLinuxRegistry(ctx context.Context, node cl
 	return err
 }
 
+func (p *linuxImageProvider) addRemoteLinuxContainerdRegistry(ctx context.Context, node clusterNode, cfg ImageRegistryAddConfig) error {
+	if !containerdRegistryNameRegex.MatchString(cfg.RegistryName) {
+		return fmt.Errorf("invalid registry name %q: containerd needs a host name with an optional port", cfg.RegistryName)
+	}
+	scheme := "https"
+	if cfg.PlainHttp {
+		scheme = "http"
+	}
+	skipVerify := cfg.SkipVerify || cfg.PlainHttp
+	regDir := defaultContainerdRegistriesDir + "/" + cfg.RegistryName
+	hostsPath := regDir + "/hosts.toml"
+	hostsContent := fmt.Sprintf("[host.\"%s://%s\"]\n  capabilities = [\"pull\", \"resolve\", \"push\"]\n  skip_verify = %t\n  plain_http = %t\n",
+		scheme, cfg.RegistryName, skipVerify, cfg.PlainHttp)
+	pattern := strings.ReplaceAll(cfg.RegistryName, ".", "[.]")
+	bkBlock := fmt.Sprintf("\n# K2s registry %s begin\n[registry.\"%s\"]\n  http = %t\n  insecure = %t\n# K2s registry %s end\n",
+		cfg.RegistryName, cfg.RegistryName, cfg.PlainHttp, skipVerify, cfg.RegistryName)
+
+	writeCmd := fmt.Sprintf(
+		"sudo mkdir -p %s && printf '%%s' %s | sudo tee %s >/dev/null && sudo chmod 644 %s && if [ -f %s ]; then sudo sed -i '/^# K2s registry %s begin$/,/^# K2s registry %s end$/d' %s && printf '%%s' %s | sudo tee -a %s >/dev/null && sudo systemctl try-restart buildkit; fi",
+		shSingleQuote(regDir), shSingleQuote(hostsContent), shSingleQuote(hostsPath), shSingleQuote(hostsPath),
+		defaultBuildKitConfigFile, pattern, pattern, defaultBuildKitConfigFile, shSingleQuote(bkBlock), defaultBuildKitConfigFile,
+	)
+	if _, err := p.worker().runLinuxNodeCmd(ctx, node, writeCmd, nil, cfg.ShowOutput); err != nil {
+		return err
+	}
+
+	if cfg.Username != "" {
+		insecureFlag := ""
+		if skipVerify {
+			insecureFlag = "--insecure-registry"
+		}
+		// Read password from stdin and pass registry/user as positional args so neither password nor shell-special chars enter the script body.
+		const authScript = `IFS= read -r pw; user=$1; reg=$2; pat=$3; flag=$4; ` +
+			`if [ -r /etc/systemd/system/containerd.service.d/http-proxy.conf ]; then while IFS= read -r a; do export "$a"; done < <(sed -n "s/^Environment=.\\(.*\\).$/\\1/p" /etc/systemd/system/containerd.service.d/http-proxy.conf | grep -iE "^(https?|no)_proxy=" || true); fi; ` +
+			`printf "%s" "$pw" | DOCKER_CONFIG=/root/.config/containers nerdctl -n k8s.io ${flag:+$flag} login -u "$user" --password-stdin "$reg"; ` +
+			`sed -i "/^# K2s registry auth ${pat} begin$/,/^# K2s registry auth ${pat} end$/d" /etc/containerd/config.toml; ` +
+			`if ! grep -q "registry[.]configs[.].${pat}.[.]auth" /etc/containerd/config.toml; then ` +
+			`auth=$(printf "%s:%s" "$user" "$pw" | base64 | tr -d "\n"); ` +
+			`printf "\n# K2s registry auth %s begin\n[plugins.\"io.containerd.grpc.v1.cri\".registry.configs.\"%s\".auth]\n  auth = \"%s\"\n# K2s registry auth %s end\n" "$reg" "$reg" "$auth" "$reg" >> /etc/containerd/config.toml; ` +
+			`systemctl restart containerd; fi`
+		authCmd := fmt.Sprintf("sudo bash -euo pipefail -c %s _ %s %s %s %s",
+			shSingleQuote(authScript), shSingleQuote(cfg.Username), shSingleQuote(cfg.RegistryName), shSingleQuote(pattern), shSingleQuote(insecureFlag))
+		if _, err := p.worker().runLinuxNodeCmd(ctx, node, authCmd, strings.NewReader(cfg.Password+"\n"), cfg.ShowOutput); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (p *linuxImageProvider) removeRemoteLinuxRegistry(ctx context.Context, node clusterNode, cfg ImageRegistryRemoveConfig) error {
+	if p.usesContainerd() {
+		if !containerdRegistryNameRegex.MatchString(cfg.RegistryName) {
+			return fmt.Errorf("invalid registry name %q: containerd needs a host name with an optional port", cfg.RegistryName)
+		}
+		regDir := defaultContainerdRegistriesDir + "/" + cfg.RegistryName
+		pattern := strings.ReplaceAll(cfg.RegistryName, ".", "[.]")
+		cmd := fmt.Sprintf(
+			`sudo rm -rf %s && (sudo DOCKER_CONFIG=%s nerdctl -n k8s.io logout %s >/dev/null 2>&1 || true) && if [ -f %s ]; then sudo sed -i '/^# K2s registry %s begin$/,/^# K2s registry %s end$/d' %s && sudo systemctl try-restart buildkit; fi && if [ -f %s ] && sudo grep -qs '^# K2s registry auth %s begin$' %s; then sudo sed -i '/^# K2s registry auth %s begin$/,/^# K2s registry auth %s end$/d' %s && sudo systemctl restart containerd; fi`,
+			shSingleQuote(regDir), defaultContainersAuthDir, shSingleQuote(cfg.RegistryName),
+			defaultBuildKitConfigFile, pattern, pattern, defaultBuildKitConfigFile,
+			defaultContainerdConfigFile, pattern, defaultContainerdConfigFile, pattern, pattern, defaultContainerdConfigFile,
+		)
+		_, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, cfg.ShowOutput)
+		return err
+	}
 	dropInPath := defaultLinuxRegistriesDir + "/" + remoteRegistryDropInFileName(cfg.RegistryName)
 	legacyPath := defaultLinuxRegistriesDir + "/" + strings.ReplaceAll(cfg.RegistryName, ":", "") + ".conf"
 	cmd := fmt.Sprintf("sudo rm -f %s %s && (sudo buildah logout %s >/dev/null 2>&1 || true) && sudo systemctl restart crio",
@@ -1416,6 +1573,20 @@ func (p *linuxImageProvider) removeRemoteLinuxRegistry(ctx context.Context, node
 }
 
 func (p *linuxImageProvider) listRemoteLinuxRegistries(ctx context.Context, node clusterNode) ([]string, error) {
+	if p.usesContainerd() {
+		cmd := fmt.Sprintf(`for f in %s/*/hosts.toml; do [ -f "$f" ] || continue; basename "$(dirname "$f")"; done`, defaultContainerdRegistriesDir)
+		out, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, false)
+		if err != nil {
+			return nil, err
+		}
+		var registries []string
+		for _, line := range strings.Split(out, "\n") {
+			if name := strings.TrimSpace(line); name != "" {
+				registries = append(registries, name)
+			}
+		}
+		return registries, nil
+	}
 	cmd := fmt.Sprintf("for f in %s/*.conf; do [ -f \"$f\" ] || continue; b=$(basename \"$f\"); case \"$b\" in 00-*|crio.conf|shortnames.conf) continue;; esac; cat \"$f\"; printf '\\n'; done",
 		defaultLinuxRegistriesDir)
 	out, err := p.worker().runLinuxNodeCmd(ctx, node, cmd, nil, false)
@@ -1524,7 +1695,9 @@ func imageMatchesFilter(img ContainerImage, imageID, imageName string) bool {
 	return false
 }
 
-func listLinuxImages(nodeName string) ([]ContainerImage, error) {
+// listLinuxImages lists the images of the local node: with crictl the images of its container runtime,
+// and with Buildah, if it works on the image store of the node, also the images that it built.
+func listLinuxImages(nodeName string, withBuildah bool) ([]ContainerImage, error) {
 	if nodeName == "" {
 		nodeName = getNodeName()
 	}
@@ -1551,7 +1724,7 @@ func listLinuxImages(nodeName string) ([]ContainerImage, error) {
 	}
 
 	var buildahErr, crictlErr error
-	if _, err := exec.LookPath("buildah"); err == nil {
+	if withBuildah {
 		bImages, err := listBuildahImages(nodeName)
 		if err == nil {
 			addImages(bImages)
@@ -1840,6 +2013,26 @@ func isK8sImage(repo string) bool {
 }
 
 func (p *linuxImageProvider) listLinuxRegistries() ([]string, error) {
+	if p.usesContainerd() {
+		regDir := p.effectiveContainerdRegistriesDir()
+		entries, err := os.ReadDir(regDir)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		var registries []string
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(regDir, entry.Name(), "hosts.toml")); err == nil {
+				registries = append(registries, entry.Name())
+			}
+		}
+		return registries, nil
+	}
 	regDir := p.effectiveRegistriesDir()
 	entries, err := os.ReadDir(regDir)
 	if err != nil {

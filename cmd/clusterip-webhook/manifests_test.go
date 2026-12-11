@@ -132,7 +132,7 @@ var _ = Describe("webhook manifests", func() {
 
 		script, err := os.ReadFile(filepath.FromSlash(imagePullScript))
 		Expect(err).NotTo(HaveOccurred())
-		pulled := regexp.MustCompile(`crictl pull (\S*/clusterip-webhook:[^\s']+)`).FindAllStringSubmatch(string(script), -1)
+		pulled := regexp.MustCompile(`crictl pull (\S*/clusterip-webhook:[^\s'"]+)`).FindAllStringSubmatch(string(script), -1)
 		Expect(pulled).To(HaveLen(1))
 		Expect(pulled[0][1]).To(Equal(webhook.Image))
 	})

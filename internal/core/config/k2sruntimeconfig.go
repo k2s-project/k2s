@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText:  © 2025 The K2s Authors
+// SPDX-FileCopyrightText:  © 2026 The K2s Authors
 // SPDX-License-Identifier: Apache-2.0
 
 package config
@@ -24,6 +24,7 @@ type config struct {
 	Corrupted                bool                 `json:"Corrupted"`
 	ClusterName              string               `json:"ClusterName"`
 	WslEnabled               bool                 `json:"WSL"`
+	LinuxContainerRuntime    string               `json:"LinuxContainerRuntime,omitempty"`
 	EnabledAddons            []addon              `json:"EnabledAddons"`
 }
 
@@ -52,7 +53,8 @@ func ReadRuntimeConfig(configDir string) (*contracts.K2sRuntimeConfig, error) {
 
 	controlPlaneConfig := contracts.NewK2sControlPlaneConfig(config.ControlPlaneNodeHostname)
 	clusterConfig := contracts.NewK2sClusterConfig(config.ClusterName, config.Registries, controlPlaneConfig, mapAddons(config.EnabledAddons))
-	installConfig := contracts.NewK2sInstallConfig(config.SetupName, config.LinuxOnly, config.Version, config.Corrupted, config.WslEnabled)
+	installConfig := contracts.NewK2sInstallConfig(config.SetupName, config.LinuxOnly, config.Version, config.Corrupted, config.WslEnabled).
+		WithLinuxContainerRuntime(config.LinuxContainerRuntime)
 
 	k2sRuntimeConfig := contracts.NewK2sRuntimeConfig(clusterConfig, installConfig, controlPlaneConfig)
 

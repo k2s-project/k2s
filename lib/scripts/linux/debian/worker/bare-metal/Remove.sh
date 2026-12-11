@@ -15,6 +15,7 @@ export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/infra/ssh.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh"
 
 node_name=''
@@ -40,6 +41,7 @@ done
 for tool in ssh ssh-keygen jq kubectl; do
   command -v "$tool" >/dev/null 2>&1 || { k2s_log ERROR "Required command is not available: $tool"; exit 1; }
 done
+k2s_runtime_load "$config_dir" || exit 1
 
 node_name="${node_name,,}"
 cluster_config="$config_dir/cluster.json"

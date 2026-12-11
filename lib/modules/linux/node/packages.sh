@@ -45,8 +45,11 @@ k2s_packages_install() {
   "$K2S_INSTALL_DIR/lib/scripts/linux/debian/linuxonly/ProvisionPackages.sh" download "$K2S_CONFIG_DIR/packages" "$version" "http://$gateway:8181" || return 1
   "$K2S_INSTALL_DIR/lib/scripts/linux/debian/linuxonly/ProvisionPackages.sh" install "$K2S_CONFIG_DIR/packages" "http://$gateway:8181" "$K2S_INSTALL_DIR/bin/registry.dat" false "$K2S_NO_PROXY" true || return 1
   command -v kubeadm kubectl crictl crio buildah >/dev/null || return 1
-  systemctl enable --now crio || return 1
-  crictl --runtime-endpoint unix:///var/run/crio/crio.sock version || return 1
+  if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    command -v containerd ctr nerdctl runc buildkitd >/dev/null || return 1
+  fi
+  # the packages bring CRI-O in any case; only the runtime of the cluster stays active
+  k2s_runtime_select || return 1
   [[ $(kubeadm version -o short) == "$K2S_VERSION" ]] || return 1
   mkdir -p /var/log/kubelet /etc/systemd/system/kubelet.service.d
   printf '[Service]\nStandardOutput=append:/var/log/kubelet/kubelet.log\nStandardError=append:/var/log/kubelet/kubelet.log\n' > /etc/systemd/system/kubelet.service.d/20-k2s-logging.conf

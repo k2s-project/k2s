@@ -168,7 +168,7 @@ func expectMonitoringImageOnLinuxWorkers(ctx context.Context) {
 
 	for _, worker := range linuxWorkers {
 		command := fmt.Sprintf("sudo crictl images --output json | grep -Fq -- '%s'", strings.ReplaceAll(nodeExporterImage, "'", "'\\''"))
-		GinkgoWriter.Printf("Checking CRI-O image %q on Linux worker %q (%s)\n", nodeExporterImage, worker.Name, internalIP(worker))
+		GinkgoWriter.Printf("Checking image %q in the container runtime of Linux worker %q (%s)\n", nodeExporterImage, worker.Name, internalIP(worker))
 		suite.K2sCli().MustExec(ctx, "node", "exec", "-i", internalIP(worker), "-u", linuxWorkerUsername(worker), "-c", command, "-o")
 	}
 }

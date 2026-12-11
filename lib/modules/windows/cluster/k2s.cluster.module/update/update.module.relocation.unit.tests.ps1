@@ -202,6 +202,27 @@ Describe 'PerformClusterUpdate stopped-cluster preflight' -Tag 'unit', 'ci', 'up
 			Should -Invoke Write-Log -Times 1 -ParameterFilter { $Messages -like '*requires a running cluster*' }
 		}
 	}
+
+	It 'rejects a cluster whose Linux nodes run containerd before reading the manifest or changing the installation' {
+		InModuleScope $moduleName -Parameters @{ root = $TestDrive } {
+			function Get-SetupInfo {}
+			function Get-RunningState {}
+			function Get-ConfigLinuxContainerRuntime {}
+			Mock Test-Path { $true }
+			Mock Get-SetupConfigFilePath { Join-Path $root 'setup.json' }
+			Mock Get-SetupInfo { @{ Name = 'k2s' } }
+			Mock Get-RunningState { @{ IsRunning = $true } }
+			Mock Get-ConfigLinuxContainerRuntime { 'containerd' }
+			Mock Get-Content { throw 'Must not read the manifest' }
+			Mock Set-K2sInstallationHome { throw 'Must not relocate' }
+
+			PerformClusterUpdate | Should -BeFalse
+
+			Should -Invoke Get-Content -Times 0 -Exactly
+			Should -Invoke Set-K2sInstallationHome -Times 0 -Exactly
+			Should -Invoke Write-Log -Times 1 -ParameterFilter { $Messages -like "*cannot update a cluster whose Linux nodes run 'containerd'*" }
+		}
+	}
 }
 
 Describe 'Get-DeltaTargetKubernetesVersion' -Tag 'unit', 'ci', 'update' {

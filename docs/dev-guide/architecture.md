@@ -40,6 +40,8 @@ A single Windows machine runs the CLI, PowerShell modules, and a Linux VM as the
 
 On Windows, the CLI delegates platform operations to PowerShell scripts under `lib/scripts/windows/` which use the modules under `lib/modules/windows/`.
 
+The diagrams show the default container runtime of the Linux nodes. `k2s install --linux-runtime containerd` selects containerd with nerdctl and BuildKit instead (see [Linux Container Runtime](#linux-container-runtime)).
+
 ### Linux Host (Inverted Setup, Experimental)
 
 A Debian 13 Linux machine runs the CLI natively, hosts the Kubernetes control plane directly, and can provision a Windows VM as an optional worker node:
@@ -68,10 +70,10 @@ A Debian 13 Linux machine runs the CLI natively, hosts the Kubernetes control pl
 
 On Linux, the CLI is a native Go binary with **no PowerShell dependency**:
 
-- **Cluster lifecycle** (install, start, stop, uninstall, system reset) is dispatched by the Go provider through `internal/linux/lifecycle` to root-only Bash entry scripts in `lib/scripts/linux/debian/linuxonly/`. These scripts source the Bash modules in `lib/modules/linux/`, which run `kubeadm`, configure CRI-O, and provision the Windows worker VM via `virsh`/libvirt with OVMF UEFI firmware and VirtIO drivers.
+- **Cluster lifecycle** (install, start, stop, uninstall, system reset) is dispatched by the Go provider through `internal/linux/lifecycle` to root-only Bash entry scripts in `lib/scripts/linux/debian/linuxonly/`. These scripts source the Bash modules in `lib/modules/linux/`, which run `kubeadm`, set up the selected container runtime, and provision the Windows worker VM via `virsh`/libvirt with OVMF UEFI firmware and VirtIO drivers.
 - **Cluster status** (`k2s status`) stays Go-native (kubectl-based) to preserve its typed output contract.
 - **Worker node join** (`k2s node add`) runs `lib/scripts/linux/debian/worker/bare-metal/Add.sh`, offline from a node package (`--node-package`) or online (the node downloads its packages); `k2s node remove`, `k2s start` and `k2s stop` run `Remove.sh`, `Start.sh` and `Stop.sh` next to it for added nodes.
-- **Image operations** dispatch to Bash scripts in `lib/scripts/linux/debian/host/image/` (CRI-O tooling and Buildah).
+- **Image operations** dispatch to Bash scripts in `lib/scripts/linux/debian/host/image/`, which use the tools of the cluster's container runtime (`nerdctl`, `ctr` and `crictl` with containerd; Buildah and `crictl` with CRI-O).
 - **Addons, health checks, system backup/restore, and certificate operations** are implemented in Go.
 
 Linux host support is experimental: the Linux provider registry prints an `[EXPERIMENTAL]` warning on every CLI invocation. See [Linux Host Capability Status](#linux-host-capability-status) for operations that are not yet available.
@@ -79,7 +81,7 @@ Linux host support is experimental: the Linux provider registry prints an `[EXPE
 ### Key Design Decisions
 
 - **Flannel CNI with host-gateway mode** — routes pod traffic directly through host routing tables for maximum performance and simplicity. A VXLAN backend template is also available.
-- **Mixed OS support** — Windows containers run on the Windows node via containerd; Linux containers run on the Linux node via CRI-O.
+- **Mixed OS support** — Windows containers run on the Windows node via containerd; Linux containers run on the Linux nodes via CRI-O, or via containerd when selected at installation.
 - **Offline-first** — all dependencies are bundled or downloadable as offline packages. No runtime network fetches unless explicitly triggered.
 - **Single-binary CLI** — `k2s` is the only user-facing tool; all operations route through it.
 - **Dual-platform host support** — the same CLI source is built for each platform via Go build tags (`k2s.exe` on Windows, `k2s` on Linux). Platform differences are encapsulated in the [Provider Architecture](#provider-architecture).
@@ -96,6 +98,28 @@ Linux host support is experimental: the Linux provider registry prints an `[EXPE
 | Linux Host | `k2s` | Linux (Debian 13) | Windows VM (worker, optional) | **Experimental** — Inverted setup, Linux-native control plane |
 
 See [Hosting Variants](../user-guide/hosting-variants.md) and the [Features Matrix](hosting-variants-features-matrix.md) for detailed comparisons.
+
+### Linux Container Runtime
+
+The Linux nodes of a cluster (control plane and Linux workers) run one container runtime, selected at installation with `k2s install --linux-runtime crio|containerd` (install config key `linuxRuntime`). CRI-O is the default. containerd, the runtime of the Windows node, is selected explicitly and is planned to become the default once packaging, upgrade and GPU support work with it.
+
+- **Persistence**: the selection is stored as `LinuxContainerRuntime` in `setup.json`. A setup without this entry (created by an earlier version) is a CRI-O cluster. It is read with `Get-ConfigLinuxContainerRuntime` (PowerShell), `InstallConfig().LinuxContainerRuntime()` (Go) and `k2s_runtime_load` (Bash).
+- **Node images**: the Linux node images carry both runtimes, each with the system images in its own image store, so that an installation works offline with either of them. On a node, only the selected runtime is enabled. containerd, runc, nerdctl and BuildKit come from pinned, checksum-verified upstream releases (`cfg/nodeextension/debian<version>/scripts/{download,install}-containerd-artifacts.sh`); the containerd version is the one of the Windows node.
+- **Windows host automation**: `lib/modules/windows/node/k2s.node.module/linuxnode/runtime/container-runtime.module.psm1` provides the CRI socket, the service names and the shell commands for images and registries of each runtime. Callers branch on `Get-ConfigLinuxContainerRuntime` only where the runtimes need different steps.
+- **Native Linux automation**: `lib/modules/linux/node/runtime.sh` (selection, start, stop) and `lib/modules/linux/node/containerd.sh` (images and registries of a containerd node). The Go providers pass the runtime of the cluster to the image, registry and addon scripts in the environment variable `K2S_LINUX_RUNTIME`.
+- **Image store of containerd**: two properties of containerd need steps that CRI-O does not need; the command builders and Bash modules above contain them, so use those instead of calling `ctr` or `nerdctl` directly.
+    - containerd leaves the files of an image that it unpacked in the page cache, and it registers a layer before the files of the layer are on the disk. After a power loss such an image is listed, but no container starts from it, and a layer without files stays registered for a day. The generated configuration therefore sets `image_pull_with_sync_fs` for the pulls of the kubelet, the import commands of K2s use `ctr images import --local --sync-fs`, which writes the files of a layer before the layer is registered, and the pull, import and build commands of K2s run `sync` afterwards.
+    - containerd downloads no layer whose files it already has from another image, so an image can run without all of its content, but cannot be exported. The export commands first fetch the missing content by the digest of the image (`Get-ContainerdImageContentCompletionCommand`, `k2s_containerd_complete_image_content`), and the node image build does so for all system images, which `k2s image repair` needs as archives.
+
+| Purpose | containerd | CRI-O |
+|---------|------------|-------|
+| CRI socket | `unix:///run/containerd/containerd.sock` | `unix:///run/crio/crio.sock` |
+| Services | `containerd`, `buildkit` (started for the first image build) | `crio` |
+| Build, push and tag images | `nerdctl` in the namespace `k8s.io`, builds with BuildKit | Buildah |
+| Import and export images | `ctr` | Buildah |
+| Registry settings | `/etc/containerd/certs.d/<registry>/hosts.toml` and the BuildKit configuration | `/etc/containers/registries.conf.d/` |
+
+`crictl` works with the selected runtime on every node (`/etc/crictl.yaml`).
 
 ---
 
@@ -314,6 +338,7 @@ See [Building Locally](contributing/building-locally.md) for prerequisites.
 | `linuxnode/baseimage/` | Linux VM base image building, cloud-init provisioning templates. |
 | `linuxnode/distros/` | Multi-distro support: Debian and Ubuntu with distro-specific network configuration. |
 | `linuxnode/network/` | KubeSwitch creation and VM network adapter management (Hyper-V and WSL). |
+| `linuxnode/runtime/` | Container runtime of the Linux nodes: CRI socket, services, and image and registry commands for containerd and CRI-O. |
 | `linuxnode/setup/` | Control-plane and worker node setup, Hyper-V/WSL VM creation, GPU worker, certificates. |
 | `linuxnode/security/` | SSH key generation and deployment (`New-SshKey`, `Copy-LocalPublicSshKeyToRemoteComputer`). |
 | `linuxnode/vm/` | Hyper-V VM lifecycle management for the control-plane node. |
@@ -345,7 +370,7 @@ See [Security Features](../security/security-features.md) for details.
 | **Native Debian host lifecycle** | `lib/scripts/linux/debian/linuxonly/` | Root-only Debian 13 lifecycle entry points (Install, Start, Stop, Uninstall, ProvisionPackages). Invoked by the Linux cluster provider with an `--operation-file`. |
 | **Native Debian host operations** | `lib/scripts/linux/debian/host/` | Host entry points delegating to the `linuxonly/` lifecycle, plus image scripts (`host/image/`) used by the Linux image provider. |
 | **Native Debian worker nodes** | `lib/scripts/linux/debian/worker/bare-metal/` | `Add.sh` joins a Debian 13 (amd64/arm64) worker node (online or from an offline node package); `Remove.sh`, `Start.sh` and `Stop.sh` remove, start and stop it. Invoked by `k2s node add` / `k2s node remove` / `k2s start` / `k2s stop` on Linux hosts. |
-| **Native Linux modules** | `lib/modules/linux/{common,infra,cluster,node,networking,services}/` | Reusable Bash modules: logging, validation, paths, proxy, SSH, kubeadm lifecycle, CRI-O, Buildah, Debian packages, Windows worker VM, Linux worker-node join, DNS, systemd. |
+| **Native Linux modules** | `lib/modules/linux/{common,infra,cluster,node,networking,services}/` | Reusable Bash modules: logging, validation, paths, proxy, SSH, kubeadm lifecycle, container runtimes (containerd, CRI-O), Buildah, Debian packages, Windows worker VM, Linux worker-node join, DNS, systemd. |
 
 ---
 

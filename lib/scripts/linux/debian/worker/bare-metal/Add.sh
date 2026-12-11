@@ -20,6 +20,7 @@ source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/paths.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/infra/proxy.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/infra/ssh.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/crio.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/gpu-worker.module.sh"
@@ -53,6 +54,8 @@ proxy="$(k2s_proxy_config_http "$config_dir")"
 for tool in unzip ssh ssh-keygen ssh-keyscan tar jq ip kubectl kubeadm dpkg-deb; do
   command -v "$tool" >/dev/null 2>&1 || { k2s_log ERROR "Required command is not available: $tool"; exit 1; }
 done
+# the worker runs the container runtime of the cluster
+k2s_runtime_load "$config_dir" || exit 1
 
 work_dir="$(mktemp -d)"
 cluster_config="$config_dir/cluster.json"
@@ -88,6 +91,10 @@ if [[ -n $node_package ]]; then
     || { k2s_log ERROR 'The node package has no packages/debian13 or images folder.'; exit 1; }
   kubeadm_deb="$(find "$package_dir/packages/debian13/kubernetes" -maxdepth 1 -name 'kubeadm_*.deb' | head -n 1)"
   [[ -n $kubeadm_deb ]] || { k2s_log ERROR 'The node package has no kubeadm package.'; exit 1; }
+  if [[ "$(k2s_runtime_name)" == containerd && ! -f $package_dir/packages/debian13/containerd/SHA256SUMS ]]; then
+    k2s_log ERROR 'The cluster runs containerd, but the node package has no containerd artifacts (packages/debian13/containerd).'
+    exit 1
+  fi
 fi
 
 registry_token_file="$K2S_INSTALL_DIR/bin/registry.dat"
@@ -130,6 +137,7 @@ if [[ -z $package_dir ]]; then
   k2s_node_download_packages "$(kubeadm version -o short)" "$proxy"
 fi
 k2s_node_install_packages "$registry_token" "$proxy" "$no_proxy"
+k2s_node_select_runtime
 if [[ -n $package_dir ]]; then
   k2s_node_import_images
 fi

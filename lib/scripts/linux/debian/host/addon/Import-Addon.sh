@@ -20,6 +20,7 @@ export LC_ALL=C
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/infra/ssh.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/cluster/addon-oci.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
 
 # The Go wrapper maps this exit code to a not-supported error.
 readonly ADDON_IMPORT_EXIT_NOT_SUPPORTED=3
@@ -765,30 +766,37 @@ addon_import_stage_addon() {
   addon_import_context=""
 }
 
-# Copies an image archive to an additional Linux worker and loads it there with buildah, like
-# Invoke-LinuxNodeImageImport of the Windows image scripts. The copy is removed in every case, also
-# after a failed or interrupted upload.
+# Copies an image archive to an additional Linux worker and loads it there into the image store of the
+# cluster runtime, like Invoke-LinuxNodeImageImport of the Windows image scripts. The copy is removed in
+# every case, also after a failed or interrupted upload.
 addon_import_image_on_worker() {
-  local ip="$1" user="$2" archive="$3" remote transport output status=0 imported=false
+  local ip="$1" user="$2" archive="$3" remote command output status=0 imported=false
+  local -a commands=()
   local -a options=(-i "$ssh_key" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
     -o LogLevel=ERROR -o ConnectTimeout=30)
 
   # A unique name keeps concurrent imports on the same node from overwriting each other's archive, and
   # /var/tmp is disk-backed, unlike the RAM-backed /tmp of Debian 13 that multi-GB images would exhaust.
   remote="/var/tmp/k2s-image-import-$(mktemp -u XXXXXXXXXXXXXXXXXXXXXXXXXX).tar"
+  if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    # containerd recognizes the archive format itself
+    commands=("sudo $(k2s_runtime_image_import_command "$remote") 2>&1")
+  else
+    commands=("sudo buildah pull oci-archive:$remote 2>&1" "sudo buildah pull docker-archive:$remote 2>&1")
+  fi
 
   if ! output="$(scp "${options[@]}" -P "$ADDON_IMPORT_SSH_PORT" "$archive" "$user@$ip:$remote" 2>&1)"; then
     addon_import_log "Warning: copying the image archive failed: $output"
     status=1
   else
-    for transport in oci-archive docker-archive; do
-      if output="$(ssh "${options[@]}" -p "$ADDON_IMPORT_SSH_PORT" "$user@$ip" "sudo buildah pull $transport:$remote 2>&1" 2>&1)"; then
+    for command in "${commands[@]}"; do
+      if output="$(ssh "${options[@]}" -p "$ADDON_IMPORT_SSH_PORT" "$user@$ip" "$command" 2>&1)"; then
         imported=true
         break
       fi
     done
     if [[ $imported == false ]]; then
-      addon_import_log "Warning: buildah pull failed: $output"
+      addon_import_log "Warning: loading the image archive failed: $output"
       status=1
     fi
   fi
@@ -1031,6 +1039,8 @@ addon_import_main() {
   fi
   config_dir="${config_dir:-/var/lib/k2s}"
 
+  # the images go into the image store of the container runtime of the cluster
+  k2s_runtime_load "$config_dir" || return 1
   addon_import_require_tools || return 1
   addon_import_resolve_targets "$nodes" || return 1
   for i in "${!target_ips[@]}"; do

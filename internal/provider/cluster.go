@@ -39,6 +39,7 @@ type ClusterInstallConfig struct {
 	WindowsQCOW2Path                  string
 	DynamicMemory                     bool
 	LinuxOnly                         bool
+	LinuxRuntime                      string
 	WSL                               bool
 	ShowLogs                          bool
 	SkipStart                         bool

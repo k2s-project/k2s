@@ -348,8 +348,7 @@ k2s_proxy_config_no_proxy "$1/missing"`
 		)
 
 		It("stops kubelet, then the pods, then CRI-O", func() {
-			_, err := runNodeModuleFunction(sshStub(), `source "$K2S_INSTALL_DIR/lib/modules/linux/node/crio.sh"
-k2s_node_configure debian 10.10.0.20 key && k2s_node_stop_services`)
+			_, err := runNodeModuleFunction(sshStub(), `k2s_node_configure debian 10.10.0.20 key && k2s_node_stop_services`)
 			Expect(err).ToNot(HaveOccurred())
 
 			calls := filepath.Join(record, "calls")
@@ -366,9 +365,9 @@ k2s_node_configure debian 10.10.0.20 key && k2s_node_stop_services`)
 
 			Expect(os.ReadFile(calls)).To(BeEquivalentTo(`systemctl stop kubelet
 systemctl is-active --quiet crio
-crictl --runtime-endpoint unix:///var/run/crio/crio.sock pods -q
-crictl --runtime-endpoint unix:///var/run/crio/crio.sock stopp pod1
-crictl --runtime-endpoint unix:///var/run/crio/crio.sock stopp pod2
+crictl --runtime-endpoint unix:///run/crio/crio.sock pods -q
+crictl --runtime-endpoint unix:///run/crio/crio.sock stopp pod1
+crictl --runtime-endpoint unix:///run/crio/crio.sock stopp pod2
 systemctl stop crio
 `))
 		})

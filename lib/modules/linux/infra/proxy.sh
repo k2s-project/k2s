@@ -111,6 +111,9 @@ k2s_proxy_cleanup() {
   systemctl disable --now k2s-httpproxy 2>/dev/null || true
   rm -f /etc/systemd/system/k2s-httpproxy.service
   rm -f /etc/systemd/system/crio.service.d/http-proxy.conf /etc/containers/containers.conf.d/20-k2s-proxy.conf
+  if k2s_runtime_containerd_is_managed; then
+    rm -f /etc/systemd/system/containerd.service.d/http-proxy.conf /etc/systemd/system/buildkit.service.d/http-proxy.conf
+  fi
 
   if [[ -f "$K2S_APT_PROXY_CONFIG" ]] && grep -Fq "$K2S_APT_PROXY_HEADER" "$K2S_APT_PROXY_CONFIG"; then
     local backup="$K2S_CONFIG_DIR/$K2S_APT_PROXY_BACKUP"

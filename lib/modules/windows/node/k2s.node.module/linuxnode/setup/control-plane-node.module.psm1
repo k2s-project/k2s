@@ -40,6 +40,9 @@ function New-ControlPlaneNodeOnNewVM {
         [switch] $CheckOnly = $false,
         [parameter(Mandatory = $false, HelpMessage = 'Use WSL2 for hosting KubeMaster VM')]
         [switch] $WSL = $false,
+        [parameter(Mandatory = $false, HelpMessage = 'Container runtime of the Linux nodes')]
+        [ValidateSet('containerd', 'crio')]
+        [string] $LinuxContainerRuntime = 'crio',
         [parameter(Mandatory = $true, HelpMessage = 'Internal normalized effective install configuration path')]
         [string] $EffectiveInstallConfigPath
     )
@@ -60,6 +63,8 @@ function New-ControlPlaneNodeOnNewVM {
     Write-Log 'Starting installation...'
 
     Set-ConfigWslFlag -Value $([bool]$WSL)
+    Set-ConfigLinuxContainerRuntime -Value $LinuxContainerRuntime
+    Write-Log "[ContainerRuntime] Linux nodes use '$LinuxContainerRuntime'"
 
     $controlPlaneParams = @{
         Hostname                          = Get-ConfigControlPlaneNodeHostname
@@ -114,12 +119,15 @@ function New-ControlPlaneNodeOnNewVM {
 
     Remove-ControlPlaneAccessViaUserAndPwd
 
+    # the node image carries both container runtimes; the cluster runs on the selected one only
+    Set-LinuxContainerRuntimeOnKubenode -Runtime $LinuxContainerRuntime -UserName $controlPlaneUserName -IpAddress $controlPlaneIpAddress
+
     $addToControlPlane = {
         Write-Host ''
     }
 
     # Configure transparent proxy on control plane VM before kubeadm init
-    # so that CRI-O can pull images through the Windows host proxy.
+    # so that the container runtime can pull images through the Windows host proxy.
     # This also clears any stale proxy settings baked into the base VHDX.
     $windowsHostIpAddress = Get-ConfiguredKubeSwitchIP
     $transparentProxy = "http://$($windowsHostIpAddress):8181"
@@ -501,6 +509,13 @@ function Stop-ControlPlaneNodeOnNewVM {
         # stop vm
         $controlPlaneVMHostName = Get-ConfigControlPlaneNodeHostname
         if ($(Get-VM | Where-Object Name -eq $controlPlaneVMHostName | Measure-Object).Count -eq 1 ) {
+            if ((Get-ConfigLinuxContainerRuntime) -eq 'containerd' -and (Get-VM -Name $controlPlaneVMHostName).State -eq 'Running') {
+                # At shutdown systemd waits 90 s for a container of containerd that does not end by itself.
+                # Stopped here, all containers get 30 s at once.
+                Write-Log 'Stopping the node services of the control plane'
+                $stopServicesResult = Invoke-CmdOnControlPlaneViaSSHKey (Get-LinuxNodeServicesStopCommand -Runtime 'containerd') -IgnoreErrors -ExecutionTimeoutSeconds 120
+                $stopServicesResult.Output | Write-Log
+            }
             Write-Log ('Stopping ' + $controlPlaneVMHostName + ' VM') -Console
             Stop-VM -Name $controlPlaneVMHostName -Force -WarningAction SilentlyContinue
         }

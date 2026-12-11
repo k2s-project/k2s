@@ -147,7 +147,7 @@ else {
         $dedupKey = "$($imageToBeDeleted.ImageId)::$($imageToBeDeleted.Node)"
         $alreadyDeleted = $deletedImageKeys | Where-Object { $_ -eq $dedupKey }
         if ($alreadyDeleted.Count -eq 0) {
-            $errorString = Remove-Image -ContainerImage $imageToBeDeleted -Force:$Force
+            $errorString = Remove-Image -ContainerImage $imageToBeDeleted -Force:$Force -ById:($ImageId -ne '')
             if ($null -eq $errorString) {
                 $deletedImageKeys += $dedupKey
             }

@@ -29,6 +29,15 @@ on:
           - storage/smb
           - viewer
           - windows-exporter
+      linux_runtime:
+        description: 'Container runtime of the Linux nodes. "default" installs without --linux-runtime and tests the runtime that K2s selects by itself.'
+        type: choice
+        required: true
+        default: 'default'
+        options:
+          - default
+          - crio
+          - containerd
   # Called by ci-e2e-nightly.yml.
   workflow_call:
     inputs:
@@ -37,6 +46,11 @@ on:
         type: string
         required: false
         default: 'none'
+      linux_runtime:
+        description: 'Container runtime of the Linux nodes: default (no --linux-runtime), crio or containerd.'
+        type: string
+        required: false
+        default: 'default'
       run:
         description: 'Nightly repetition number used to distinguish artifacts.'
         type: number
@@ -72,6 +86,10 @@ jobs:
       SYSTEM_TEST_KEEP_RESOURCES_ON_ERROR: 'true'
       K2S_CONFIG_HTTP_PROXY: ${{ vars.K2S_HTTP_PROXY }}
       K2S_CONFIG_NO_PROXY: ${{ vars.K2S_NO_PROXY }}
+      # 'default' installs without --linux-runtime
+      K2S_LINUX_RUNTIME: ${{ inputs.linux_runtime || 'default' }}
+      # keeps the artifacts of two runtimes apart when one nightly run tests both
+      K2S_ARTIFACT_SUFFIX: ${{ inputs.linux_runtime && inputs.linux_runtime != 'default' && format('-{0}', inputs.linux_runtime) || '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -131,6 +149,9 @@ jobs:
           if ($env:HTTPS_PROXY) {
               $installParams += '--proxy', $env:HTTPS_PROXY
           }
+          if ($env:K2S_LINUX_RUNTIME -ne 'default') {
+              $installParams += '--linux-runtime', $env:K2S_LINUX_RUNTIME
+          }
           Clear-K2sCiProxyEnvironment
           & .\k2s.exe @installParams
           if ($LASTEXITCODE -ne 0) { throw "k2s install failed with exit $LASTEXITCODE" }
@@ -154,6 +175,15 @@ jobs:
               @($nodes | Where-Object { $_.metadata.labels.'kubernetes.io/os' -eq 'linux' }).Count -ne 1 -or
               @($nodes | Where-Object { $_.metadata.labels.'kubernetes.io/os' -eq 'windows' }).Count -ne 1) {
               throw 'Expected exactly one Linux control-plane node and one Windows worker node.'
+          }
+          # The run must test the runtime it was asked for, not another one by accident.
+          if ($env:K2S_LINUX_RUNTIME -ne 'default') {
+              $expectedPrefix = @{ crio = 'cri-o://'; containerd = 'containerd://' }[$env:K2S_LINUX_RUNTIME]
+              $linuxNode = $nodes | Where-Object { $_.metadata.labels.'kubernetes.io/os' -eq 'linux' }
+              $linuxRuntime = "$($linuxNode.status.nodeInfo.containerRuntimeVersion)"
+              if (-not $expectedPrefix -or -not $linuxRuntime.StartsWith($expectedPrefix)) {
+                  throw "Expected the Linux node to run '$env:K2S_LINUX_RUNTIME', but it reports '$linuxRuntime'."
+              }
           }
           foreach ($namespace in @('kube-system', 'kube-flannel')) {
               & $kubectl wait --for=condition=Ready pods --all -n $namespace --timeout=300s
@@ -223,7 +253,7 @@ jobs:
         uses: actions/upload-artifact@v4
         timeout-minutes: 5
         with:
-          name: windows-cluster-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.run || 1 }}-test-results
+          name: windows-cluster-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.run || 1 }}${{ env.K2S_ARTIFACT_SUFFIX }}-test-results
           path: ${{ runner.temp }}/k2s-test-results/
           if-no-files-found: warn
           retention-days: 7
@@ -233,7 +263,7 @@ jobs:
         uses: actions/upload-artifact@v4
         timeout-minutes: 5
         with:
-          name: windows-cluster-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.run || 1 }}-k2s-log
+          name: windows-cluster-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.run || 1 }}${{ env.K2S_ARTIFACT_SUFFIX }}-k2s-log
           path: C:/var/log/k2s.log
           if-no-files-found: warn
           retention-days: 7

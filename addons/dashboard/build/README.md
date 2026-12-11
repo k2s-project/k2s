@@ -38,13 +38,13 @@ shsk2s.azurecr.io/headlamp-plugin-*   (published OCI image, manifest-verified)
 addon.manifest.yaml additionalImages  (declares the images to the offline packager)
         │
         ▼
-addons/Export.ps1 → Export-Image.ps1  (buildah pull <ref> → oci-archive tar)
+addons/Export.ps1 → Export-Image.ps1  (pull <ref> → OCI archive tar)
         │
         ▼
 offline package                       (addon OCI tar bundled for air-gapped install)
         │
         ▼
-Import-Image.ps1                       (buildah pull oci-archive → node image store)
+Import-Image.ps1                       (OCI archive tar → node image store)
         │
         ▼
 Sync-HeadlampPlugins                   (capability detected → init-container patch)
@@ -160,9 +160,9 @@ Developers should not push to ACR from a workstation.
 ## 6. Offline packaging
 
 The published images are declared in `addon.manifest.yaml` under
-`offline_usage.linux.additionalImages`. `addons/Export.ps1` reads that list, `buildah pull`s
-each image from ACR, and `Export-Image.ps1` writes it to an `oci-archive` tar inside the addon
-OCI artifact. On the target, `Import-Image.ps1` loads it (`buildah pull oci-archive:`) so the
+`offline_usage.linux.additionalImages`. `addons/Export.ps1` reads that list, pulls
+each image from ACR onto the Linux node, and `Export-Image.ps1` writes it to an OCI archive tar inside the addon
+OCI artifact. On the target, `Import-Image.ps1` loads it into the image store of the node so the
 init‑container images are present for fully offline activation. The producer's local `out/`
 tarballs are **not** consumed by the offline packager — packaging pulls by reference from ACR.
 

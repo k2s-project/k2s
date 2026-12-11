@@ -76,10 +76,17 @@ function Set-RegistryOnLinuxTarget {
         [Parameter(Mandatory = $false)]
         [bool]$Insecure = $false,
         [Parameter(Mandatory = $false)]
+        [bool]$UseHttps = $true,
+        [Parameter(Mandatory = $false)]
         [string]$User = '',
         [Parameter(Mandatory = $false)]
         [string]$Pwd = ''
     )
+
+    if ((Get-ConfigLinuxContainerRuntime) -eq 'containerd') {
+        Set-ContainerdRegistryOnLinuxTarget -NodeInfo $NodeInfo -Registry $Registry -Insecure $Insecure -UseHttps $UseHttps -User $User -Password $Pwd
+        return
+    }
 
     $fileName = $Registry -replace ':', ''
     $insecureValue = $Insecure.ToString().ToLower()
@@ -147,6 +154,67 @@ function Set-RegistryOnLinuxTarget {
     }
 }
 
+<#
+.SYNOPSIS
+Configures a registry on a Linux node that runs containerd.
+.DESCRIPTION
+Writes the hosts.toml for containerd and nerdctl and the registry entry of BuildKit. With credentials, logs in with
+nerdctl and gives containerd the credentials for the image pulls of the kubelet, as on the Windows node.
+#>
+function Set-ContainerdRegistryOnLinuxTarget {
+    param(
+        [Parameter(Mandatory = $true)]
+        [hashtable]$NodeInfo,
+        [Parameter(Mandatory = $true)]
+        [string]$Registry,
+        [Parameter(Mandatory = $false)]
+        [bool]$Insecure = $false,
+        [Parameter(Mandatory = $false)]
+        [bool]$UseHttps = $true,
+        [Parameter(Mandatory = $false)]
+        [string]$User = '',
+        [Parameter(Mandatory = $false)]
+        [string]$Password = ''
+    )
+
+    $target = if ($NodeInfo.Kind -eq 'ControlPlane') { "Linux control-plane '$($NodeInfo.Name)'" } else { "Linux worker '$($NodeInfo.Name)'" }
+    $invokeOnNode = {
+        param([string]$Command)
+        if ($NodeInfo.Kind -eq 'ControlPlane') {
+            return Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute $Command -NoLog -IgnoreErrors
+        }
+        return Invoke-CmdOnVmViaSSHKey -CmdToExecute $Command -IpAddress $NodeInfo.IpAddress -UserName $NodeInfo.Username -NoLog -IgnoreErrors
+    }
+
+    $hostsToml = Get-ContainerdRegistryHostsToml -Registry $Registry -PlainHttp:(!$UseHttps) -SkipVerify:$Insecure
+    $configCommands = @(Get-ContainerdRegistryConfigCommands -Registry $Registry -HostsToml $hostsToml) +
+    @(Get-BuildKitRegistryConfigCommands -Registry $Registry -PlainHttp:(!$UseHttps) -SkipVerify:$Insecure)
+    foreach ($command in $configCommands) {
+        $result = & $invokeOnNode $command
+        $result.Output | Write-Log
+        if (-not $result.Success) {
+            throw "Failed to write registry config for '$Registry' on $target"
+        }
+    }
+
+    if (-not ($User -or $Password)) {
+        Write-Log "[Registry] No credentials provided for '$Registry' on $target; skipping login" -Console
+        return
+    }
+
+    $proxyCmd = Get-LinuxTransparentProxyPrefix -LogPrefix 'Registry' -NodeName $NodeInfo.Name -Reference $Registry
+    $loginCommand = Get-ContainerdRegistryLoginCommand -Registry $Registry -UserName $User -Password $Password -EnvironmentPrefix $proxyCmd -Insecure:($Insecure -or !$UseHttps)
+    if (-not (& $invokeOnNode $loginCommand).Success) {
+        throw "Login to registry '$Registry' failed on $target"
+    }
+
+    foreach ($command in (Get-ContainerdRegistryAuthCommands -Registry $Registry -UserName $User -Password $Password)) {
+        if (-not (& $invokeOnNode $command).Success) {
+            throw "Failed to add the credentials of registry '$Registry' to containerd on $target"
+        }
+    }
+}
+
 function Set-RegistryOnWindowsTarget {
     param(
         [Parameter(Mandatory = $true)]
@@ -178,7 +246,7 @@ function Set-RegistryOnWindowsTarget {
         if ($User -or $Pwd) {
             Connect-Nerdctl -username $User -password $Pwd -registry $Registry
 
-            $authJson = (Invoke-CmdOnControlPlaneViaSSHKey 'sudo cat /root/.config/containers/auth.json' -NoLog).Output | Out-String
+            $authJson = Get-RegistryAuthJson -RegistryName $Registry -UserName $User -Password $Pwd
             Add-RegistryAuthToContainerdConfigToml -RegistryName $Registry -authJson $authJson
         }
         else {
@@ -271,7 +339,7 @@ if ($isDefaultScope) {
     Set-Registry -Name $RegistryName -Https:$(!$PlainHttp) -SkipVerify:$SkipVerify
 
     if ($username -or $password) {
-        Connect-Buildah -username $username -password $password -registry $RegistryName
+        Connect-LinuxRegistry -username $username -password $password -registry $RegistryName -Insecure:($SkipVerify -or $PlainHttp)
         if (!$?) {
             Remove-Registry -Name $RegistryName
             $errMsg = 'Login to private registry not possible, please check credentials.'
@@ -288,15 +356,18 @@ if ($isDefaultScope) {
         Write-Log "[Registry] No credentials provided for '$RegistryName'; skipping login/auth configuration" -Console
     }
 
-    Write-Log 'Restarting Linux container runtime' -Console
-    (Invoke-CmdOnControlPlaneViaSSHKey 'sudo systemctl daemon-reload').Output | Write-Log
-    (Invoke-CmdOnControlPlaneViaSSHKey 'sudo systemctl restart crio').Output | Write-Log
+    if ((Get-ConfigLinuxContainerRuntime) -ne 'containerd') {
+        # containerd reads the registry settings on each pull and was restarted when it got the credentials
+        Write-Log 'Restarting Linux container runtime' -Console
+        (Invoke-CmdOnControlPlaneViaSSHKey 'sudo systemctl daemon-reload').Output | Write-Log
+        (Invoke-CmdOnControlPlaneViaSSHKey 'sudo systemctl restart crio').Output | Write-Log
+    }
 
     Start-Sleep 2
 
     if ($username -or $password) {
         Connect-Nerdctl -username $username -password $password -registry $RegistryName
-        $authJson = (Invoke-CmdOnControlPlaneViaSSHKey 'sudo cat /root/.config/containers/auth.json' -NoLog).Output | Out-String
+        $authJson = Get-RegistryAuthJson -RegistryName $RegistryName -UserName $username -Password $password
         Add-RegistryAuthToContainerdConfigToml -RegistryName $RegistryName -authJson $authJson
     }
 
@@ -340,7 +411,7 @@ else {
     foreach ($nodeInfo in $targetNodeInfos) {
         Write-Log "[Registry] Applying registry '$RegistryName' on '$($nodeInfo.Name)' (kind=$($nodeInfo.Kind), os=$($nodeInfo.OS))" -Console
         if ($nodeInfo.OS -eq 'linux') {
-            Set-RegistryOnLinuxTarget -NodeInfo $nodeInfo -Registry $RegistryName -Insecure:$SkipVerify -User $username -Pwd $password
+            Set-RegistryOnLinuxTarget -NodeInfo $nodeInfo -Registry $RegistryName -Insecure:$SkipVerify -UseHttps:(!$PlainHttp) -User $username -Pwd $password
         }
         elseif ($nodeInfo.OS -eq 'windows') {
             Set-RegistryOnWindowsTarget -NodeInfo $nodeInfo -Registry $RegistryName -UseHttps:(!$PlainHttp) -SkipVerifyFlag:$SkipVerify -User $username -Pwd $password

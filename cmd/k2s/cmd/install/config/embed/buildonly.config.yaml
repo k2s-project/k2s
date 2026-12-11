@@ -1,4 +1,4 @@
-# SPDX-FileCopyrightText: © 2024 The K2s Authors
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
 #
 # SPDX-License-Identifier: Apache-2.0
 
@@ -12,6 +12,7 @@ nodes:
       memoryMin: # optional, minimum RAM for dynamic memory (auto-enables dynamic memory)
       memoryMax: # optional, maximum RAM for dynamic memory (auto-enables dynamic memory)
       disk: 50GB # default
+linuxRuntime: crio # default; container runtime of the Linux node: crio | containerd
 env:
   httpProxy: # default
 installBehavior:

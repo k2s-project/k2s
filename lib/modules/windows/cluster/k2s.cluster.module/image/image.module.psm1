@@ -9,8 +9,9 @@ $vmModule = "$PSScriptRoot\..\..\..\node\k2s.node.module\linuxnode\vm\vm.module.
 $pathModule = "$PSScriptRoot\..\..\..\infra\k2s.infra.module\path\path.module.psm1"
 $vmNodeModule = "$PSScriptRoot\..\..\..\node\k2s.node.module\vmnode\vmnode.module.psm1"
 $clusterConfigModule = "$PSScriptRoot\..\..\..\infra\k2s.infra.module\config\cluster.config.module.psm1"
+$containerRuntimeModule = "$PSScriptRoot\..\..\..\node\k2s.node.module\linuxnode\runtime\container-runtime.module.psm1"
 
-Import-Module $configModule, $k8sApiModule, $registryFunctionsModule, $vmModule, $statusModule, $pathModule, $vmNodeModule, $clusterConfigModule
+Import-Module $configModule, $k8sApiModule, $registryFunctionsModule, $vmModule, $statusModule, $pathModule, $vmNodeModule, $clusterConfigModule, $containerRuntimeModule
 
 $kubernetesImagesJson = Get-KubernetesImagesFilePath
 $windowsPauseImageRepository = 'shsk2s.azurecr.io/pause-win'
@@ -142,15 +143,20 @@ function Get-ContainerImagesOnLinuxNode([bool]$IncludeK8sImages = $false, [bool]
     }
     $KubernetesImages = Get-KubernetesImagesFromJson
     $linuxContainerImages = @()
+    # the images of the store that the kubelet reads: of CRI-O through Buildah, of containerd through crictl
+    $linuxRuntime = Get-ConfigLinuxContainerRuntime
+    $listImagesCmd = Get-LinuxContainerRuntimeImageListCommand -Runtime $linuxRuntime
+    # Buildah prints the size as number and unit, crictl in one word
+    $sizeWordCount = if ($linuxRuntime -eq 'containerd') { 1 } else { 2 }
     if ([string]::IsNullOrWhiteSpace($IpAddress)) {
-        $output = (Invoke-CmdOnControlPlaneViaSSHKey 'sudo buildah images').Output
+        $output = (Invoke-CmdOnControlPlaneViaSSHKey $listImagesCmd).Output
     }
     else {
         $resolvedUser = $UserName
         if ([string]::IsNullOrWhiteSpace($resolvedUser)) {
             $resolvedUser = Get-DefaultUserNameControlPlane
         }
-        $output = (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo buildah images' -IpAddress $IpAddress -UserName $resolvedUser).Output
+        $output = (Invoke-CmdOnVmViaSSHKey -CmdToExecute $listImagesCmd -IpAddress $IpAddress -UserName $resolvedUser).Output
     }
 
     $outputLines = @(Convert-ImageCommandOutputToLines -Output $output)
@@ -183,7 +189,7 @@ function Get-ContainerImagesOnLinuxNode([bool]$IncludeK8sImages = $false, [bool]
             Repository = $words[0]
             Tag        = $words[1]
             Node       = "$hostname"
-            Size       = $words[$words.Count - 2] + $words[$words.Count - 1]
+            Size       = ($words[($words.Count - $sizeWordCount)..($words.Count - 1)] -join '')
         }
         Write-Log "[ImageList] Parsed image: Repository='$($words[0])' Tag='$($words[1])' ImageId='$($words[2])'"
         $linuxContainerImages += $containerImage
@@ -482,6 +488,8 @@ function Remove-ImageOnLinuxViaSSH {
         [Parameter(Mandatory = $false)]
         [switch]$Force,
         [Parameter(Mandatory = $false)]
+        [switch]$ById,
+        [Parameter(Mandatory = $false)]
         [switch]$IsControlPlane
     )
 
@@ -535,8 +543,10 @@ function Remove-ImageOnLinuxViaSSH {
     # 3) crictl by image id
     $attemptLogs = @()
 
-    $buildahExists = & $invokeCmd 'command -v buildah >/dev/null 2>&1'
-    if ($buildahExists.Success) {
+    # Buildah removes from the image store of CRI-O; a containerd node does not use that store
+    $useBuildah = (Get-ConfigLinuxContainerRuntime) -ne 'containerd'
+    $buildahExists = if ($useBuildah) { & $invokeCmd 'command -v buildah >/dev/null 2>&1' } else { $null }
+    if ($useBuildah -and $buildahExists.Success) {
         $buildahRemoveCmd = if ($Force) {
             "sudo buildah rmi -f '$ImageReference' 2>&1"
         }
@@ -552,15 +562,32 @@ function Remove-ImageOnLinuxViaSSH {
         $attemptLogs += "buildah(reference=$ImageReference): $($buildahRemoveResult.Output | Out-String)"
         Write-Log "[ImageRm] buildah remove failed on '$NodeName', trying crictl fallback"
     }
-    else {
+    elseif ($useBuildah) {
         $attemptLogs += 'buildah: not available'
     }
 
-    $crictlRefResult = & $invokeCmd "sudo crictl rmi '$ImageReference' 2>&1"
-    if ($crictlRefResult.Success) {
-        return ($crictlRefResult.Output | Out-String)
+    if (!$useBuildah) {
+        # containerd: an ID takes the image with all its names, a name takes the image only if it is its last name.
+        # A name that cannot be removed is not retried by ID, which would take the other names of the image too
+        $removalCommand = if ($ById) {
+            Get-ContainerdImageRemovalCommand -ImageId $ImageId
+        }
+        else {
+            Get-ContainerdImageRemovalCommand -ImageId $ImageId -Image $ImageReference -Force:$Force
+        }
+        $containerdRemoveResult = & $invokeCmd $removalCommand
+        if ($containerdRemoveResult.Success) {
+            return ($containerdRemoveResult.Output | Out-String)
+        }
+        return "__K2S_IMAGE_DELETE_FAILED__`n$($containerdRemoveResult.Output | Out-String)"
     }
-    $attemptLogs += "crictl(reference=$ImageReference): $($crictlRefResult.Output | Out-String)"
+    else {
+        $crictlRefResult = & $invokeCmd "sudo crictl rmi '$ImageReference' 2>&1"
+        if ($crictlRefResult.Success) {
+            return ($crictlRefResult.Output | Out-String)
+        }
+        $attemptLogs += "crictl(reference=$ImageReference): $($crictlRefResult.Output | Out-String)"
+    }
 
     if ($ImageReference -ne $ImageId) {
         $crictlIdResult = & $invokeCmd "sudo crictl rmi '$ImageId' 2>&1"
@@ -633,7 +660,7 @@ function Remove-ImageOnWindowsVm {
     }
 }
 
-function Remove-Image([ContainerImage]$ContainerImage, [switch]$Force) {
+function Remove-Image([ContainerImage]$ContainerImage, [switch]$Force, [switch]$ById) {
     $output = ''
     $imageId = $ContainerImage.ImageId
     $imageReference = "$($ContainerImage.Repository):$($ContainerImage.Tag)"
@@ -685,7 +712,7 @@ function Remove-Image([ContainerImage]$ContainerImage, [switch]$Force) {
     }
     elseif ($nodeName -eq $controlPlaneNodeNameLower) {
         # ── Linux control-plane node ─────────────────────────────────────
-        $output = Remove-ImageOnLinuxViaSSH -ImageId $imageId -ImageReference $imageReference -NodeName $nodeName -Force:$Force -IsControlPlane
+        $output = Remove-ImageOnLinuxViaSSH -ImageId $imageId -ImageReference $imageReference -NodeName $nodeName -Force:$Force -ById:$ById -IsControlPlane
 
     }
     else {
@@ -707,7 +734,7 @@ function Remove-Image([ContainerImage]$ContainerImage, [switch]$Force) {
 
             $output = Remove-ImageOnLinuxViaSSH -ImageId $imageId -ImageReference $imageReference -NodeName $nodeName `
                 -IpAddress $clusterNode.IpAddress -UserName $clusterNode.Username `
-                -Force:$Force
+                -Force:$Force -ById:$ById
         }
         elseif ($nodeOs -eq 'windows') {
             $nodeType = "$($clusterNode.NodeType)"

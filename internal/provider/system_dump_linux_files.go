@@ -28,19 +28,31 @@ const (
 	dumpRedacted = "<redacted>"
 	// dumpSensitiveWords are name fragments whose values are treated as secrets.
 	dumpSensitiveWords = `password|passwd|secret|token|credential|private.?key|api.?key|access.?key`
+	// dumpSecretFlags are command-line flags (without "--") whose value is a secret.
+	dumpSecretFlags = `token|discovery-token-ca-cert-hash|certificate-key|password`
 )
 
 var (
 	dumpURLCredentials = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/\s:@"']+:[^/\s@"']*@`)
 	dumpAuthHeader     = regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?\s*(?:bearer|basic)\s+)[^\s"',]+`)
 	dumpBearer         = regexp.MustCompile(`(?i)(\bbearer\s+)[A-Za-z0-9\-._~+/]{8,}=*`)
-	dumpFlagSecret     = regexp.MustCompile(`(?i)(--(?:token|discovery-token-ca-cert-hash|certificate-key|password)(?:=|\s+))[^\s"']+`)
+	// dumpFlagSecret, dumpPassword and dumpKeyValue match up to the start of a value, which
+	// redactDumpValues masks. A flag's value follows "=", whitespace, or, in a JSON argument
+	// list written as text, the closing quote and comma ("--password", "value").
+	dumpFlagSecret     = regexp.MustCompile(`(?i)--(?:` + dumpSecretFlags + `)(?:=|\\*["']\s*,\s*|\s+)`)
 	dumpBootstrapToken = regexp.MustCompile(`\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
-	dumpPassword       = regexp.MustCompile(`(?i)((?:password|passwd)["']?\s*[=:]\s*["']?)[^\s"',}]+`)
-	dumpKeyValue       = regexp.MustCompile(`(?i)((?:client-key-data|client-certificate-data|token|access_token|refresh_token|secret_key|api_key|apikey)["']?\s*[=:]\s*["']?)[^\s"',}]+`)
-	dumpPrivateKey     = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	dumpSecretLine     = regexp.MustCompile(`(?im)^(\s*["']?[A-Za-z0-9_.-]*(?:secret|token|password|passwd|credential)[A-Za-z0-9_.-]*["']?\s*[:=]\s*).+$`)
-	dumpSensitiveKey   = regexp.MustCompile(`(?i)(` + dumpSensitiveWords + `)`)
+	dumpPassword       = regexp.MustCompile(`(?i)(?:password|passwd)(?:\\*["'])?\s*[=:]\s*`)
+	dumpKeyValue       = regexp.MustCompile(`(?i)(?:client-key-data|client-certificate-data|token|access_token|refresh_token|secret_key|api_key|apikey)(?:\\*["'])?\s*[=:]\s*`)
+	// dumpSecretFlagArg matches a single argument that is a sensitive flag, with its value
+	// after "=" if there is one, e.g. an element of a container's args.
+	dumpSecretFlagArg   = regexp.MustCompile(`(?is)^(--(?:` + dumpSecretFlags + `))(=.*)?$`)
+	dumpPrivateKey      = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)
+	dumpPrivateKeyBegin = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY`)
+	dumpPrivateKeyEnd   = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)
+	// dumpSecretLine matches a line of a configuration file whose (optionally quoted) key is
+	// sensitive. Groups: prefix up to the value, key, value, line break.
+	dumpSecretLine   = regexp.MustCompile(`(?i)^([ \t]*["']?([A-Za-z0-9_.-]*(?:` + dumpSensitiveWords + `)[A-Za-z0-9_.-]*)["']?[ \t]*[:=][ \t]*)(.*?)(\r?\n?)$`)
+	dumpSensitiveKey = regexp.MustCompile(`(?i)(` + dumpSensitiveWords + `)`)
 	// dumpEnvNameValue matches {"name": "DB_PASSWORD", "value": "..."} pairs in JSON text, also
 	// when the JSON is embedded with escaped quotes in another JSON string.
 	dumpEnvNameValue = regexp.MustCompile(`(?i)(\\*"name\\*"\s*:\s*\\*"[^"\\]*(?:` + dumpSensitiveWords + `)[^"\\]*\\*"\s*,\s*\\*"value\\*"\s*:\s*\\*")(.*?)(\\*"\s*[,}\]])`)
@@ -49,26 +61,119 @@ var (
 	// dumpQuotedSensitiveKey matches string members with a sensitive key, e.g. "clientSecret": "...",
 	// in JSON that could not be parsed or that is embedded in other text.
 	dumpQuotedSensitiveKey = regexp.MustCompile(`(?im)(\\*"([A-Za-z0-9_.-]*(?:` + dumpSensitiveWords + `)[A-Za-z0-9_.-]*)\\*"\s*:\s*\\*")((?:[^"\\\r\n]|\\.)*?)(\\*"[ \t]*(?:[,}\]]|$))`)
-	// dumpEnvLine matches "NAME: value" and "NAME=value" lines with a sensitive name, e.g. the
-	// environment of containers in kubectl describe output.
-	dumpEnvLine    = regexp.MustCompile(`(?im)^([ \t]*[A-Za-z0-9_.-]*(?:` + dumpSensitiveWords + `)[A-Za-z0-9_.-]*[ \t]*[:=][ \t]*)(\S[^\r\n]*)$`)
+	// dumpEnvLine matches a "NAME: value" or "NAME=value" line with a sensitive name, e.g. the
+	// environment of containers in kubectl describe output. Groups as in dumpSecretLine.
+	dumpEnvLine    = regexp.MustCompile(`(?i)^([ \t]*([A-Za-z0-9_.-]*(?:` + dumpSensitiveWords + `)[A-Za-z0-9_.-]*)[ \t]*[:=][ \t]*)(.*?)(\r?\n?)$`)
 	dumpUnsafeName = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 )
 
 // redactDumpText masks credentials in free text such as logs and command output.
 func redactDumpText(text string) string {
-	text = dumpPrivateKey.ReplaceAllString(text, dumpRedacted)
+	text = redactDumpPrivateKeys(text)
 	text = dumpURLCredentials.ReplaceAllString(text, "${1}"+dumpRedacted+"@")
 	text = dumpAuthHeader.ReplaceAllString(text, "${1}"+dumpRedacted)
 	text = dumpBearer.ReplaceAllString(text, "${1}"+dumpRedacted)
-	text = dumpFlagSecret.ReplaceAllString(text, "${1}"+dumpRedacted)
+	text = redactDumpValues(text, dumpFlagSecret, `"'`)
 	text = dumpBootstrapToken.ReplaceAllString(text, dumpRedacted)
-	text = dumpPassword.ReplaceAllString(text, "${1}"+dumpRedacted)
-	text = dumpKeyValue.ReplaceAllString(text, "${1}"+dumpRedacted)
+	text = redactDumpValues(text, dumpPassword, `"',}`)
+	text = redactDumpValues(text, dumpKeyValue, `"',}`)
 	text = dumpEnvNameValue.ReplaceAllString(text, "${1}"+dumpRedacted+"${3}")
 	text = dumpEnvValueName.ReplaceAllString(text, "${1}"+dumpRedacted+"${3}")
 	text = redactDumpQuotedKeys(text)
-	return redactDumpEnvLines(text)
+	return redactDumpSensitiveLines(text, dumpEnvLine, false)
+}
+
+// redactDumpPrivateKeys masks PEM private keys. Captured output can be cut inside a key: head
+// limited output then ends after an opening delimiter, and a file tail starts before a closing
+// delimiter. Text after an unmatched opening delimiter and text before an unmatched closing
+// delimiter is therefore masked as well.
+func redactDumpPrivateKeys(text string) string {
+	text = dumpPrivateKey.ReplaceAllString(text, dumpRedacted)
+	if ends := dumpPrivateKeyEnd.FindAllStringIndex(text, -1); len(ends) > 0 {
+		text = dumpRedacted + text[ends[len(ends)-1][1]:]
+	}
+	if begin := dumpPrivateKeyBegin.FindStringIndex(text); begin != nil {
+		text = text[:begin[0]] + dumpRedacted
+	}
+	return text
+}
+
+// redactDumpValues masks the value after each match of prefix. A value that starts with a
+// quote, also an escaped one (\" in embedded JSON), is masked up to its closing quote on the
+// same line, or to the end of the line if there is none, so a quoted value with spaces is
+// masked completely. Other values end at whitespace or at one of stops.
+func redactDumpValues(text string, prefix *regexp.Regexp, stops string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range prefix.FindAllStringIndex(text, -1) {
+		if m[0] < last {
+			continue // inside a value that is already masked
+		}
+		from, to := dumpValueSpan(text, m[1], stops)
+		if value := text[from:to]; value == "" || value == dumpRedacted {
+			continue
+		}
+		b.WriteString(text[last:from])
+		b.WriteString(dumpRedacted)
+		last = to
+	}
+	if last == 0 {
+		return text
+	}
+	b.WriteString(text[last:])
+	return b.String()
+}
+
+// dumpValueSpan returns the bounds of the value that starts at text[start], without quotes.
+func dumpValueSpan(text string, start int, stops string) (int, int) {
+	lineEnd := len(text)
+	if i := strings.IndexAny(text[start:], "\r\n"); i >= 0 {
+		lineEnd = start + i
+	}
+	q := start
+	for q < lineEnd && text[q] == '\\' {
+		q++
+	}
+	if q < lineEnd && (text[q] == '"' || text[q] == '\'') {
+		// An unescaped quote closes after an even number of backslashes; an escaped quote
+		// (\" inside a JSON string) closes with the same escaping it was opened with.
+		escapes := q - start
+		for j := q + 1; j < lineEnd; j++ {
+			if text[j] != text[q] {
+				continue
+			}
+			run := 0
+			for k := j - 1; k > q && text[k] == '\\'; k-- {
+				run++
+			}
+			if escapes == 0 && run%2 == 0 {
+				return q + 1, j
+			}
+			if escapes > 0 && run == escapes {
+				return q + 1, j - run
+			}
+		}
+		return q + 1, lineEnd
+	}
+	end := start
+	for end < lineEnd && !strings.ContainsRune(" \t\v\f"+stops, rune(text[end])) {
+		end++
+	}
+	return start, end
+}
+
+// redactDumpArg masks a sensitive flag argument with an inline value, e.g. "--password=a b",
+// completely. It also reports whether s is a sensitive flag without a value, whose value is
+// then the next element of the argument list, e.g. ["--password", "hunter2"].
+func redactDumpArg(s string) (string, bool) {
+	m := dumpSecretFlagArg.FindStringSubmatch(s)
+	if m == nil {
+		return s, false
+	}
+	if m[2] == "" {
+		return s, true
+	}
+	return m[1] + "=" + dumpRedacted, false
 }
 
 // redactDumpQuotedKeys masks string values of sensitive quoted keys. Keys ending in "name" or
@@ -83,25 +188,55 @@ func redactDumpQuotedKeys(text string) string {
 	})
 }
 
-// redactDumpEnvLines masks the values of sensitive "NAME: value" lines. Names ending in "name"
-// or "ref" (e.g. SecretName) refer to a secret instead of containing one and are kept.
-func redactDumpEnvLines(text string) string {
-	return dumpEnvLine.ReplaceAllStringFunc(text, func(line string) string {
-		m := dumpEnvLine.FindStringSubmatch(line)
-		if m == nil {
-			return line
+// redactDumpSensitiveLines masks the values of the lines that line matches (dumpEnvLine or
+// dumpSecretLine) together with their continuation: the following lines indented deeper than
+// the name, such as the further lines of a multiline environment variable in kubectl describe
+// output or a YAML block scalar (client_secret: |). Blank lines belong to the value only if a
+// deeper line follows. In free text, a name without a value (e.g. a volume named my-secret:)
+// is kept with what follows, and names ending in "name" or "ref" (e.g. SecretName) are kept
+// because they refer to a secret instead of containing one. In configuration files (config
+// set), every matching line is masked and an empty value masks the nested block below it.
+func redactDumpSensitiveLines(text string, line *regexp.Regexp, config bool) string {
+	lines := strings.SplitAfter(text, "\n")
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(lines); i++ {
+		m := line.FindStringSubmatch(lines[i])
+		if m == nil || (!config && (m[3] == "" || !dumpSensitiveJSONKey(m[2]))) {
+			b.WriteString(lines[i])
+			continue
 		}
-		key := strings.ToLower(strings.TrimRight(strings.TrimSpace(m[1]), ":= \t"))
-		if strings.HasSuffix(key, "name") || strings.HasSuffix(key, "ref") || strings.TrimSpace(m[2]) == dumpRedacted {
-			return line
+		prefix := m[1]
+		if m[3] == "" && strings.HasSuffix(prefix, ":") {
+			prefix += " "
 		}
-		return m[1] + dumpRedacted
-	})
+		b.WriteString(prefix + dumpRedacted + m[4])
+		indent := dumpIndent(lines[i])
+		next := i + 1
+		for j := i + 1; j < len(lines); j++ {
+			if strings.TrimSpace(lines[j]) == "" {
+				continue
+			}
+			if dumpIndent(lines[j]) <= indent {
+				break
+			}
+			next = j + 1
+		}
+		i = next - 1
+	}
+	return b.String()
+}
+
+func dumpIndent(line string) int {
+	return len(line) - len(strings.TrimLeft(line, " \t"))
 }
 
 // redactDumpString redacts a JSON string value. Strings that hold a JSON document, such as the
 // kubectl.kubernetes.io/last-applied-configuration annotation, are redacted by key as well.
 func redactDumpString(value string) string {
+	if arg, _ := redactDumpArg(value); arg != value {
+		return arg
+	}
 	if t := strings.TrimSpace(value); len(t) > 1 && (t[0] == '{' || t[0] == '[') {
 		dec := json.NewDecoder(strings.NewReader(t))
 		dec.UseNumber()
@@ -144,7 +279,7 @@ func redactDumpConfig(name string, data []byte) []byte {
 		}
 	}
 	text := redactDumpText(string(data))
-	return []byte(dumpSecretLine.ReplaceAllString(text, "${1}"+dumpRedacted))
+	return []byte(redactDumpSensitiveLines(text, dumpSecretLine, true))
 }
 
 // dumpSensitiveJSONKey reports whether the value of a JSON key (or an environment variable
@@ -178,8 +313,22 @@ func redactDumpJSONValue(value any) any {
 		}
 		return v
 	case []any:
-		for i := range v {
-			v[i] = redactDumpJSONValue(v[i])
+		// In an argument list such as ["--password", "hunter2"], the value of a sensitive
+		// flag is the next element.
+		flagValue := false
+		for i, child := range v {
+			s, ok := child.(string)
+			if !ok {
+				v[i] = redactDumpJSONValue(child)
+				flagValue = false
+				continue
+			}
+			if flagValue {
+				v[i] = dumpRedacted
+			} else {
+				v[i] = redactDumpString(s)
+			}
+			_, flagValue = redactDumpArg(s)
 		}
 		return v
 	case string:
@@ -195,6 +344,8 @@ type dumpJSONFrame struct {
 	expectKey     bool
 	key           string
 	sensitiveName bool
+	// flagValue is set in an array after a sensitive flag such as "--password".
+	flagValue bool
 }
 
 type dumpJSONScanFrame struct {
@@ -400,6 +551,12 @@ func redactDumpJSONStream(r io.Reader, w *bufio.Writer, sensitiveObjects []int) 
 			continue
 		}
 
+		// In an argument list such as ["--password", "hunter2"], the value of a sensitive
+		// flag is the next element.
+		flagValue := false
+		if n := len(stack); n > 0 && !stack[n-1].object {
+			flagValue, stack[n-1].flagValue = stack[n-1].flagValue, false
+		}
 		switch t := tok.(type) {
 		case json.Delim:
 			if t == '{' {
@@ -414,7 +571,14 @@ func redactDumpJSONStream(r io.Reader, w *bufio.Writer, sensitiveObjects []int) 
 			if len(stack) > 0 && stack[len(stack)-1].object && strings.EqualFold(stack[len(stack)-1].key, "name") && dumpSensitiveJSONKey(t) {
 				stack[len(stack)-1].sensitiveName = true
 			}
-			if err := writeString(redactDumpString(t)); err != nil {
+			out := redactDumpString(t)
+			if n := len(stack); n > 0 && !stack[n-1].object {
+				if flagValue {
+					out = dumpRedacted
+				}
+				_, stack[n-1].flagValue = redactDumpArg(t)
+			}
+			if err := writeString(out); err != nil {
 				return err
 			}
 		case json.Number:

@@ -897,6 +897,100 @@ var _ = Describe("Linux system dump helpers", Label("unit", "ci", "provider"), f
 		Expect(text).To(ContainSubstring("Image:       nginx"))
 	})
 
+	It("redacts complete quoted values of flags and assignments, including escaped quotes", func() {
+		text := redactDumpText(strings.Join([]string{
+			`logger password="qa1 qa2 qa3" done`,
+			`kubeadm join --password "qb1 qb2" --v=5`,
+			`run token='qc1 qc2' next`,
+			`{"msg":"password=\"qd1 qd2\" ok"}`,
+			`{\"password\":\"qe1 qe2\",\"user\":\"admin\"}`,
+			`login password="qf1 \"qf2\" qf3" end`,
+			`msg password: "qg1 qg2`,
+			`run password="" next`,
+		}, "\n"))
+
+		for _, secret := range []string{"qa", "qb", "qc", "qd", "qe", "qf", "qg"} {
+			Expect(text).ToNot(ContainSubstring(secret))
+		}
+		Expect(text).To(ContainSubstring(`logger password="<redacted>" done`))
+		Expect(text).To(ContainSubstring(`--password "<redacted>" --v=5`))
+		Expect(text).To(ContainSubstring(`run token='<redacted>' next`))
+		Expect(text).To(ContainSubstring(`password=\"<redacted>\" ok"}`))
+		Expect(text).To(ContainSubstring(`\"password\":\"<redacted>\",\"user\":\"admin\"}`))
+		Expect(text).To(ContainSubstring(`login password="<redacted>" end`))
+		Expect(text).To(ContainSubstring(`msg password: "<redacted>`))
+		Expect(text).To(ContainSubstring(`run password="" next`))
+	})
+
+	It("redacts private keys that the captured text cuts off", func() {
+		Expect(redactDumpText("before\n-----BEGIN PRIVATE KEY-----\nMIIEcut")).To(Equal("before\n<redacted>"))
+		Expect(redactDumpText("MIIEcut\n-----END EC PRIVATE KEY-----\nafter")).To(Equal("<redacted>\nafter"))
+		Expect(redactDumpText("MIIEa\n-----END RSA PRIVATE KEY-----\nmiddle\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3Blbn")).
+			To(Equal("<redacted>\nmiddle\n<redacted>"))
+		Expect(redactDumpText("-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF\n-----END PGP PRIVATE KEY BLOCK-----\nkept")).
+			To(Equal("<redacted>\nkept"))
+		Expect(redactDumpText("-----BEGIN CERTIFICATE-----\nMIIC")).To(Equal("-----BEGIN CERTIFICATE-----\nMIIC"))
+	})
+
+	It("redacts multiline values through their continuation lines", func() {
+		config := string(redactDumpConfig("dnsproxy.yaml", []byte(strings.Join([]string{
+			"upstream: 1.1.1.1",
+			"client_secret: |",
+			"  block-line-1",
+			"",
+			"  block-line-2",
+			"credentials:",
+			"  user: admin",
+			"  key: nested-value",
+			"cache: true",
+			"",
+		}, "\n"))))
+		describe := redactDumpText(strings.Join([]string{
+			"    Environment:",
+			"      DB_PASSWORD:  first-line",
+			"                    second-line",
+			"",
+			"                    third-line",
+			"      DB_HOST:      db.local",
+			"    Mounts:",
+			"  my-secret:",
+			"    Type:  Secret",
+		}, "\n"))
+
+		Expect(config).To(Equal("upstream: 1.1.1.1\nclient_secret: <redacted>\ncredentials: <redacted>\ncache: true\n"))
+		Expect(describe).To(Equal(strings.Join([]string{
+			"    Environment:",
+			"      DB_PASSWORD:  <redacted>",
+			"      DB_HOST:      db.local",
+			"    Mounts:",
+			"  my-secret:",
+			"    Type:  Secret",
+		}, "\n")))
+	})
+
+	It("redacts the value of a sensitive flag in command and args arrays", func() {
+		doc := `{"spec":{"containers":[{"name":"c",` +
+			`"command":["kubeadm","join","--token","arg-value-1","--v=5"],` +
+			`"args":["--password","arg-value-2","--certificate-key=arg value 3","--password-file","/etc/pw","--other","kept-value"]}]},` +
+			`"metadata":{"annotations":{"last-applied":"{\"args\":[\"--password\",\"arg-value-4\"]}"}}}`
+		streamed := redactDumpJSONForTest(doc)
+		decoded := string(redactDumpConfig("pod.json", []byte(doc)))
+		text := redactDumpText(`args: ["--password", "arg-value-5"]` + "\n    Args:\n      --token\n      arg-value-6\n")
+
+		for _, out := range []string{streamed, decoded} {
+			Expect(json.Valid([]byte(out))).To(BeTrue(), out)
+			Expect(out).ToNot(ContainSubstring("arg-value"))
+			Expect(out).ToNot(ContainSubstring("arg value"))
+			Expect(out).To(ContainSubstring(`"--certificate-key=<redacted>"`))
+			Expect(out).To(ContainSubstring(`"/etc/pw"`))
+			Expect(out).To(ContainSubstring(`"kept-value"`))
+			Expect(out).To(ContainSubstring(`"--v=5"`))
+		}
+		Expect(text).ToNot(ContainSubstring("arg-value"))
+		Expect(text).To(ContainSubstring(`["--password", "<redacted>"]`))
+		Expect(text).To(ContainSubstring("--token\n      <redacted>\n"))
+	})
+
 	It("redacts large files with bounded reads, keeping the JSON head and the log tail", func() {
 		dir := GinkgoT().TempDir()
 		var b strings.Builder

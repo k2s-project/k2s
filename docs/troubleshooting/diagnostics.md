@@ -88,7 +88,7 @@ Nodes are selected as follows:
 
 Each node that is skipped or has failing diagnostic steps is reported with one console warning that names the node and the reason, and the failure is recorded in `errors.txt`. The remaining nodes are still collected, and the dump is created as long as any diagnostics were collected. If nothing could be collected, the command fails and no zip is created.
 
-Private keys, kubeconfigs, certificates, `proxy.conf`, and secret folders are not collected. Passwords, tokens, secrets, API keys, and credentials in the collected files are redacted, including JSON fields and environment variables whose names indicate a secret (for example `{"name":"DB_PASSWORD","value":"..."}`), regardless of the order of `name` and `value`. JSON files are redacted field by field; other text, and JSON that cannot be parsed, is redacted by patterns. Review the dump before sharing it.
+Private keys, kubeconfigs, certificates, `proxy.conf`, and secret folders are not collected. Passwords, tokens, secrets, API keys, and credentials in the collected files are redacted, including JSON fields and environment variables whose names indicate a secret (for example `{"name":"DB_PASSWORD","value":"..."}`), regardless of the order of `name` and `value`. Quoted values are redacted up to their closing quote, values that continue on more deeply indented lines are redacted together with those lines, the value that follows a secret flag such as `--token` in a command or argument list is redacted, and private keys that are cut off by output limits are redacted up to the end of the output. JSON files are redacted field by field; other text, and JSON that cannot be parsed, is redacted by patterns. Review the dump before sharing it.
 
 #### Opening the Dump Folder
 

@@ -793,9 +793,17 @@ if ('containerd' -in \$restart -and 'kubelet' -notin \$restart -and (Get-Service
 if ('kubelet' -in \$restart -and (Get-Service -Name kubeproxy -ErrorAction SilentlyContinue).Status -eq 'Running') {
     \$restart = @('kubeproxy') + \$restart
 }
+# Services stopped by a failed earlier run stay recorded until they have been started again,
+# so repeating the proxy command restores them even though their environment is up to date.
+\$pendingFile = 'C:\\ProgramData\\K2s\\UpdateNoProxy.pending'
+if (Test-Path \$pendingFile) {
+    \$restart = @(@(Get-Content -Path \$pendingFile | Where-Object { \$_ }) + \$restart | Select-Object -Unique)
+}
+if (\$restart.Count -gt 0) { Set-Content -Path \$pendingFile -Value \$restart }
 foreach (\$service in \$restart) { Stop-Service -Name \$service -Force }
 [array]::Reverse(\$restart)
 foreach (\$service in \$restart) { Start-Service -Name \$service; Write-Log "[Proxy] Restarted service '\$service'" }
+Remove-Item -Path \$pendingFile -Force -ErrorAction SilentlyContinue
 EOF
   scp -i "$(k2s_ssh_private_key)" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$(k2s_windows_worker_known_hosts)" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$update_script" "remote@$(k2s_windows_worker_ip):C:/ProgramData/K2s/UpdateNoProxy.ps1"
   local result=$?; rm -f "$update_script"; (( result == 0 )) || return "$result"

@@ -54,7 +54,6 @@ case "$action" in
 esac
 [[ -n $config_dir && ( $linux_only == true || $linux_only == false ) ]] || { usage; exit 2; }
 
-k2s_require_root
 export K2S_CONFIG_DIR="$config_dir" K2S_LINUX_ONLY="$linux_only"
 
 k2s_proxy_validate_uri() {
@@ -80,7 +79,7 @@ k2s_proxy_no_proxy_remove() {
 }
 
 k2s_proxy_update() {
-  local entry defaults=() removable=()
+  local entry worker_state defaults=() removable=()
   K2S_PROXY=$(k2s_proxy_config_http "$K2S_CONFIG_DIR")
   K2S_NO_PROXY=$(k2s_proxy_config_no_proxy "$K2S_CONFIG_DIR")
 
@@ -126,7 +125,11 @@ k2s_proxy_update() {
   k2s_proxy_apply || { k2s_log ERROR '[Proxy] Applying the proxy settings to the host services failed.'; return 1; }
 
   if [[ $K2S_LINUX_ONLY != true ]]; then
-    if [[ $(k2s_windows_worker_domain_state) == running ]]; then
+    if ! worker_state=$(k2s_windows_worker_domain_state); then
+      k2s_log ERROR '[Proxy] Cannot determine the state of the Windows worker; its no-proxy list was not updated. Run the command again once libvirt is available.'
+      return 1
+    fi
+    if [[ $worker_state == running ]]; then
       k2s_log INFO '[Proxy] Updating the no-proxy list of the Windows worker'
       k2s_windows_worker_update_no_proxy "$K2S_NO_PROXY" || { k2s_log ERROR '[Proxy] Updating the no-proxy list of the Windows worker failed; it is retried at the next k2s start.'; return 1; }
     else
@@ -136,5 +139,9 @@ k2s_proxy_update() {
   k2s_log INFO '[Proxy] Proxy settings updated'
 }
 
-k2s_initialize_logging
-k2s_lock_and_run k2s_proxy_update
+# Sourcing the script (unit tests) only defines the functions.
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  k2s_require_root
+  k2s_initialize_logging --capture
+  k2s_lock_and_run k2s_proxy_update
+fi

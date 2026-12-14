@@ -10,6 +10,10 @@ readonly K2S_PROXY_SH_LOADED=1
 readonly K2S_APT_PROXY_CONFIG='/etc/apt/apt.conf.d/proxy.conf'
 readonly K2S_APT_PROXY_BACKUP='apt-proxy.conf.pre-k2s'
 readonly K2S_APT_PROXY_HEADER='# Managed by K2s native Linux installation'
+readonly K2S_HTTPPROXY_FORWARD_FILE='httpproxy-forwardproxy.conf'
+# Root of the system configuration files written by this module; overridable for tests.
+K2S_ETC_DIR=${K2S_ETC_DIR:-/etc}
+K2S_HTTPPROXY_LOG_DIR=${K2S_HTTPPROXY_LOG_DIR:-/var/log/httpproxy}
 
 k2s_proxy_network_install() {
   local address cidr
@@ -43,7 +47,7 @@ EOF
 
 # Writes the k2s-httpproxy unit from K2S_PROXY and K2S_NO_PROXY.
 k2s_proxy_service_write() {
-  local pod service primary args network_dependencies container_bridge forward_proxy no_proxy
+  local pod service primary args network_dependencies container_bridge forward_proxy_file no_proxy
   pod=$(k2s_cfg '.smallsetup.podNetworkCIDR') || return 1
   service=$(k2s_cfg '.smallsetup.servicesCIDR') || return 1
   # 10.88.0.0/16 is the default CNI/Netavark bridge subnet for CRI-O and Buildah containers.
@@ -56,18 +60,25 @@ k2s_proxy_service_write() {
   primary=$(ip -4 route get 1.1.1.1 | awk '/src/ {for(i=1;i<=NF;i++)if($i=="src"){print $(i+1);exit}}')
   [[ -x "$K2S_INSTALL_DIR/bin/httpproxy" && -n "$primary" ]] || return 1
 
-  # systemd expands '%' specifiers in ExecStart and Environment; keep percent-encoded URIs intact.
-  forward_proxy=${K2S_PROXY//%/%%}
+  # systemd expands '%' specifiers in Environment; keep the entries intact.
   no_proxy=${K2S_NO_PROXY//%/%%}
   args="--addr :8181 --allowed-cidr 127.0.0.0/8 --allowed-cidr $pod --allowed-cidr $service --allowed-cidr $(k2s_cfg '.smallsetup.masterNetworkCIDR') --allowed-cidr $primary/32 --allowed-cidr $container_bridge"
-  [[ -n "$forward_proxy" ]] && args="$args --forwardproxy $forward_proxy"
+  forward_proxy_file="$K2S_CONFIG_DIR/$K2S_HTTPPROXY_FORWARD_FILE"
+  # The upstream proxy may contain credentials: hand it to httpproxy through a root-only file,
+  # because the command line of a running process is readable by every local user.
+  if [[ -n ${K2S_PROXY:-} ]]; then
+    mkdir -p "$K2S_CONFIG_DIR" || return 1
+    (umask 077 && printf '%s\n' "$K2S_PROXY" > "$forward_proxy_file") || return 1
+    chmod 600 "$forward_proxy_file" || return 1
+    args="$args --forwardproxy-file $forward_proxy_file"
+  else
+    rm -f "$forward_proxy_file" || return 1
+  fi
   network_dependencies='After=network-online.target'
   [[ ${K2S_LINUX_ONLY:-true} == true ]] && network_dependencies='After=network-online.target k2s-proxy-network.service
 Requires=k2s-proxy-network.service'
-  mkdir -p /var/log/httpproxy
-  # The unit may contain proxy credentials; an existing unit keeps its mode under redirection.
-  rm -f /etc/systemd/system/k2s-httpproxy.service || return 1
-  (umask 077 && cat > /etc/systemd/system/k2s-httpproxy.service <<EOF
+  mkdir -p "$K2S_HTTPPROXY_LOG_DIR"
+  (umask 077 && cat > "$K2S_ETC_DIR/systemd/system/k2s-httpproxy.service" <<EOF
 [Unit]
 Description=K2s local HTTP proxy
 $network_dependencies
@@ -103,8 +114,8 @@ k2s_proxy_install() {
 # current K2S_NO_PROXY. Both point to the local k2s-httpproxy, so only NO_PROXY changes.
 k2s_proxy_runtime_dropins_write() {
   local gateway local_proxy crio_no_proxy
-  local crio_dropin=/etc/systemd/system/crio.service.d/http-proxy.conf
-  local containers_dropin=/etc/containers/containers.conf.d/20-k2s-proxy.conf
+  local crio_dropin="$K2S_ETC_DIR/systemd/system/crio.service.d/http-proxy.conf"
+  local containers_dropin="$K2S_ETC_DIR/containers/containers.conf.d/20-k2s-proxy.conf"
   gateway=$(k2s_cfg '.smallsetup.kubeSwitch') || return 1
   local_proxy="http://$gateway:8181"
   crio_no_proxy=${K2S_NO_PROXY//%/%%}
@@ -128,11 +139,56 @@ k2s_proxy_runtime_dropins_write() {
   fi
 }
 
+# Files changed by k2s_proxy_apply; they are restored if applying the settings fails.
+k2s_proxy_apply_files() {
+  printf '%s\n' \
+    "$K2S_CONFIG_DIR/proxy.conf" \
+    "$K2S_CONFIG_DIR/$K2S_HTTPPROXY_FORWARD_FILE" \
+    "$K2S_ETC_DIR/systemd/system/k2s-httpproxy.service" \
+    "$K2S_ETC_DIR/systemd/system/crio.service.d/http-proxy.conf" \
+    "$K2S_ETC_DIR/containers/containers.conf.d/20-k2s-proxy.conf"
+}
+
 # Persists K2S_PROXY/K2S_NO_PROXY and applies them to the host services without a reinstall.
 # Services are only restarted if running; a stopped cluster picks the change up at start.
+# If any step fails, the previous configuration is restored so 'proxy get' keeps reporting
+# the settings that are actually in effect.
 k2s_proxy_apply() {
-  k2s_proxy_config_write || return 1
+  local backup file index=0 files=()
+  backup=$(mktemp -d) || return 1
+  while IFS= read -r file; do files+=("$file"); done < <(k2s_proxy_apply_files)
+  for file in "${files[@]}"; do
+    [[ ! -f $file ]] || cp -p "$file" "$backup/$index" || { rm -rf "$backup"; return 1; }
+    index=$((index + 1))
+  done
+
+  if k2s_proxy_apply_steps; then
+    rm -rf "$backup"
+    return 0
+  fi
+
+  k2s_log WARN '[Proxy] Applying the proxy settings failed; restoring the previous configuration.'
+  index=0
+  for file in "${files[@]}"; do
+    if [[ -f $backup/$index ]]; then
+      cp -p "$backup/$index" "$file" || true
+    else
+      rm -f "$file"
+    fi
+    index=$((index + 1))
+  done
+  rm -rf "$backup"
+  systemctl daemon-reload || true
+  systemctl try-restart k2s-httpproxy || true
+  systemctl try-restart crio || true
+  return 1
+}
+
+k2s_proxy_apply_steps() {
+  # The service unit is generated first: it fails without a route to the network, before
+  # anything else has been changed.
   k2s_proxy_service_write || return 1
+  k2s_proxy_config_write || return 1
   k2s_proxy_runtime_dropins_write || return 1
   systemctl daemon-reload || return 1
   systemctl try-restart k2s-httpproxy || return 1
@@ -162,8 +218,8 @@ k2s_proxy_config_no_proxy() {
 
 k2s_proxy_cleanup() {
   systemctl disable --now k2s-httpproxy 2>/dev/null || true
-  rm -f /etc/systemd/system/k2s-httpproxy.service
-  rm -f /etc/systemd/system/crio.service.d/http-proxy.conf /etc/containers/containers.conf.d/20-k2s-proxy.conf
+  rm -f "$K2S_ETC_DIR/systemd/system/k2s-httpproxy.service" "$K2S_CONFIG_DIR/$K2S_HTTPPROXY_FORWARD_FILE"
+  rm -f "$K2S_ETC_DIR/systemd/system/crio.service.d/http-proxy.conf" "$K2S_ETC_DIR/containers/containers.conf.d/20-k2s-proxy.conf"
 
   if [[ -f "$K2S_APT_PROXY_CONFIG" ]] && grep -Fq "$K2S_APT_PROXY_HEADER" "$K2S_APT_PROXY_CONFIG"; then
     local backup="$K2S_CONFIG_DIR/$K2S_APT_PROXY_BACKUP"

@@ -7,6 +7,7 @@ package provider
 
 import (
 	"path/filepath"
+	"strings"
 
 	"github.com/k2s-project/k2s/cmd/k2s/utils"
 	"github.com/k2s-project/k2s/internal/output"
@@ -109,5 +110,19 @@ func (p *windowsProxyProvider) AddOverrides(cfg ProxyOverridesConfig) error {
 }
 
 func (p *windowsProxyProvider) DeleteOverrides(cfg ProxyOverridesConfig) error {
-	return p.exec(p.scriptPath(filepath.Join("override", "DeleteProxyOverride.ps1"))+" -Overrides "+utils.EscapeArrayWithSingleQuotes(cfg.Overrides), cfg.ShowOutput)
+	return p.exec(p.scriptPath(filepath.Join("override", "DeleteProxyOverride.ps1"))+" -Overrides "+utils.EscapeArrayWithSingleQuotes(splitCommaSeparated(cfg.Overrides)), cfg.ShowOutput)
+}
+
+// splitCommaSeparated splits comma-separated values, because proxy.conf stores each
+// override as one list entry and 'override add a,b' persists two entries.
+func splitCommaSeparated(values []string) []string {
+	var result []string
+	for _, value := range values {
+		for _, part := range strings.Split(value, ",") {
+			if part = strings.TrimSpace(part); part != "" {
+				result = append(result, part)
+			}
+		}
+	}
+	return result
 }

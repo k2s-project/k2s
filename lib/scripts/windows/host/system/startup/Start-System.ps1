@@ -466,6 +466,8 @@ function Initialize-StartupWindowsNetwork {
                 throw "[$logUseCase] flanneld did not start during Windows network recovery"
             }
             Wait-NetworkL2BridgeReady -PodSubnetworkNumber $PodSubnetworkNumber
+            # the KubeSwitch must be hidden or Private before any call to the control plane
+            Set-KubeSwitchToPrivate
             Add-HostBridgeIpReservation -PodSubnetworkNumber $PodSubnetworkNumber
             Test-DefaultSwitch -SwitchObservationSeconds 30
         }
@@ -501,8 +503,7 @@ function Initialize-StartupWindowsNetwork {
 # DaemonSets. Called both after L2 bridge recreation (unclean reboot with cbr0
 # removed) and when cbr0 survived a reboot but services aren't running.
 function Set-K2sNetworkHidingAfterRecovery {
-    # reconcile the retained K2s adapters after the networking has been recovered: hidden, or Private if hiding failed
-    Set-KubeSwitchToPrivate
+    # the KubeSwitch is reconciled in Initialize-StartupWindowsNetwork; reconcile the other retained K2s adapters after the networking has been recovered: hidden, or Private if hiding failed
     Set-PrivateNetworkProfileForLoopbackAdapter
     Set-K2sL2BridgeEndpointHiddenOrPrivate
 }

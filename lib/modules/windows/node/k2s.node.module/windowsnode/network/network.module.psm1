@@ -347,7 +347,12 @@ function Get-K2sHidableInterfaceAliases {
     )
     # with an L2 bridge adapter override the switch is bound to a real NIC, so it must never be hidden
     if (-not (Get-L2BridgeAdapterOverride)) {
-        $aliases += "vEthernet ($(Get-L2BridgeName))"
+        try {
+            $aliases += "vEthernet ($(Get-L2BridgeName))"
+        }
+        catch {
+            Write-Log "[NlmHidden] Loopback adapter not resolved, it is not hidable: $($_.Exception.Message)"
+        }
     }
     return $aliases
 }
@@ -717,11 +722,15 @@ function Set-K2sInterfaceHiddenViaRegistry {
         # the adapter is restored whether or not the flag was changed by this call, it must not stay disabled
         if ($restarted) {
             # give Windows the chance to classify the adapter again
+            $restored = $false
             try {
-                Restart-K2sNetAdapter -InterfaceAlias $InterfaceAlias -TimeoutSeconds $TimeoutSeconds | Out-Null
+                $restored = Restart-K2sNetAdapter -InterfaceAlias $InterfaceAlias -TimeoutSeconds $TimeoutSeconds
             }
             catch {
                 throw "Restoring '$InterfaceAlias' after the failed hiding attempt failed: $($_.Exception.Message)"
+            }
+            if (-not $restored) {
+                throw "Restoring '$InterfaceAlias' after the failed hiding attempt failed: the adapter did not reach a ready state"
             }
         }
         & $newResult $false $restarted $Reason
@@ -873,7 +882,24 @@ function Test-K2sInterfaceFirewallPosture {
     $visibleAdapter = Get-NetAdapter -Name $InterfaceAlias -ErrorAction SilentlyContinue
     $isHidden = ($adapter.Hidden -eq $true) -or (-not $visibleAdapter)
 
-    $connectionProfile = Get-NetConnectionProfile -InterfaceAlias $InterfaceAlias -ErrorAction SilentlyContinue
+    $profileErrors = $null
+    $connectionProfile = Get-NetConnectionProfile -InterfaceAlias $InterfaceAlias -ErrorAction SilentlyContinue -ErrorVariable profileErrors
+    # no profile for the interface is an expected result, any other error means the profile is unknown
+    $queryError = @($profileErrors) | Where-Object {
+        $_ -and $_.CategoryInfo.Category -ne 'ObjectNotFound' -and "$($_.FullyQualifiedErrorId)" -notmatch 'NotFound'
+    } | Select-Object -First 1
+    if ($queryError) {
+        $queryErrorText = "Querying the network profile failed: $($queryError.Exception.Message)"
+        Write-Log "[NlmHidden] $queryErrorText"
+        return @{
+            IsAcceptable    = $false
+            IsHidden        = $isHidden
+            IsPrivate       = $false
+            CurrentCategory = 'Unknown'
+            InterfaceAlias  = $InterfaceAlias
+            Error           = $queryErrorText
+        }
+    }
     if ($isHidden) {
         # Setting the hidden flag does not remove the network profile of an adapter that is already up:
         # hidden without a profile, or with a Private one, is fine, a Public/Domain profile is not.
@@ -944,7 +970,12 @@ function Set-K2sInterfaceHiddenOrPrivate {
     }
     Write-Log "[NlmHidden] Could not hide '$InterfaceAlias' ($($hiddenResult.Error)), falling back to Private network profile"
 
-    Set-InterfacePrivate -InterfaceAlias $InterfaceAlias
+    try {
+        Set-InterfacePrivate -InterfaceAlias $InterfaceAlias
+    }
+    catch {
+        Write-Log "[NlmHidden] WARNING: Could not set '$InterfaceAlias' to the Private network profile: $($_.Exception.Message)"
+    }
 }
 
 <#
@@ -1352,7 +1383,12 @@ function Set-KubeSwitchToPrivate {
 
     # hide the switch (Private network profile as fallback); the WSL switch is only set to Private
     if ($WSL) {
-        Set-InterfacePrivate -InterfaceAlias $switchRealName
+        try {
+            Set-InterfacePrivate -InterfaceAlias $switchRealName
+        }
+        catch {
+            Write-Log "WARNING: Could not set '$switchRealName' to the Private network profile: $($_.Exception.Message)"
+        }
     }
     else {
         Set-K2sInterfaceHiddenOrPrivate -InterfaceAlias $switchRealName

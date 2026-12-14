@@ -211,6 +211,25 @@ Describe 'Test-K2sInterfaceFirewallPosture' -Tag 'unit', 'ci', 'network' {
         $posture.CurrentCategory | Should -Be 'Public'
     }
 
+    It 'rejects a hidden interface when the network profile query fails' {
+        $script:adapter.Hidden = $true
+        Mock Get-NetAdapter { $script:adapter }
+        Mock Get-NetConnectionProfile { Write-Error 'access denied' -Category PermissionDenied }
+        $posture = Test-K2sInterfaceFirewallPosture -InterfaceAlias 'vEthernet (KubeSwitch)'
+        $posture.IsHidden | Should -BeTrue
+        $posture.IsAcceptable | Should -BeFalse
+        $posture.Error | Should -Match 'access denied'
+    }
+
+    It 'treats a not-found profile error as no profile' {
+        $script:adapter.Hidden = $true
+        Mock Get-NetAdapter { $script:adapter }
+        Mock Get-NetConnectionProfile { Write-Error 'No profile found' -Category ObjectNotFound }
+        $posture = Test-K2sInterfaceFirewallPosture -InterfaceAlias 'vEthernet (KubeSwitch)'
+        $posture.IsAcceptable | Should -BeTrue
+        $posture.CurrentCategory | Should -Be 'Hidden'
+    }
+
     It 'rejects a visible interface without a profile' {
         Mock Get-NetAdapter { $script:adapter }
         Mock Get-NetConnectionProfile {}
@@ -251,6 +270,12 @@ Describe 'Set-K2sInterfaceHiddenOrPrivate' -Tag 'unit', 'ci', 'network' {
         Set-K2sInterfaceHiddenOrPrivate -InterfaceAlias 'vEthernet (KubeSwitch)'
         Should -Invoke Set-K2sInterfaceHidden -Times 1 -Exactly
         Should -Invoke Set-InterfacePrivate -Times 0 -Exactly
+    }
+
+    It 'does not throw when the Private fallback fails' {
+        Mock Set-K2sInterfaceHidden { [pscustomobject]@{ Applied = $false; Error = 'boom' } }
+        Mock Set-InterfacePrivate { throw 'could not set to private in time' }
+        { Set-K2sInterfaceHiddenOrPrivate -InterfaceAlias 'vEthernet (KubeSwitch)' } | Should -Not -Throw
     }
 
     It 'falls back to Private when no hiding method works' {
@@ -561,7 +586,11 @@ Describe 'Set-K2sInterfaceHiddenViaRegistry' -Tag 'unit', 'ci', 'network' {
 
     It 'reverts the flag when the adapter is not up after the restart' {
         $script:postures = @(@{ IsHidden = $true; IsAcceptable = $false; CurrentCategory = 'Public' })
-        Mock Restart-K2sNetAdapter { $false }
+        $script:restartCalls = 0
+        Mock Restart-K2sNetAdapter {
+            $script:restartCalls++
+            $script:restartCalls -gt 1
+        }
         $result = Set-K2sInterfaceHiddenViaRegistry -InterfaceAlias 'vEthernet (KubeSwitch)'
         $result.Applied | Should -BeFalse
         $result.Error | Should -Match "not 'Up'"
@@ -597,6 +626,17 @@ Describe 'Set-K2sInterfaceHiddenViaRegistry' -Tag 'unit', 'ci', 'network' {
         { Set-K2sInterfaceHiddenViaRegistry -InterfaceAlias 'vEthernet (KubeSwitch)' } | Should -Throw '*Restoring*'
     }
 
+    It 'throws when the adapter does not reach a ready state while being restored' {
+        $script:postures = @(@{ IsHidden = $true; IsAcceptable = $false; CurrentCategory = 'Public' })
+        $script:restartCalls = 0
+        Mock Restart-K2sNetAdapter {
+            $script:restartCalls++
+            $script:restartCalls -gt 1 ? $false : $true
+        }
+        { Set-K2sInterfaceHiddenViaRegistry -InterfaceAlias 'vEthernet (KubeSwitch)' } | Should -Throw '*did not reach a ready state*'
+        Should -Invoke Restart-K2sNetAdapter -Times 2 -Exactly
+    }
+
     It 'does nothing with -WhatIf' {
         $result = Set-K2sInterfaceHiddenViaRegistry -InterfaceAlias 'vEthernet (KubeSwitch)' -WhatIf
         $result.Applied | Should -BeFalse
@@ -609,6 +649,14 @@ Describe 'Get-K2sHidableInterfaceAliases' -Tag 'unit', 'ci', 'network' {
     It 'includes the loopback adapter switch under the name resolved by Get-L2BridgeName' {
         Mock Get-L2BridgeName { 'Loopbackk2s3' }
         Get-K2sHidableInterfaceAliases | Should -Contain 'vEthernet (Loopbackk2s3)'
+    }
+
+    It 'omits the loopback alias but keeps the other aliases when the loopback adapter is ambiguous' {
+        Mock Write-Log {}
+        Mock Get-L2BridgeName { throw 'multiple loopback adapters' }
+        $aliases = Get-K2sHidableInterfaceAliases
+        $aliases | Should -Contain 'vEthernet (cbr0_ep)'
+        $aliases | Should -HaveCount 2
     }
 
     It 'rejects the L2 bridge adapter when an override is configured' {

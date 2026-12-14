@@ -102,6 +102,27 @@ Describe 'KServe lifecycle' -Tag 'unit', 'ci', 'addon' {
         Should -Invoke Invoke-Kubectl -Times 0 -ParameterFilter { $Params[0] -eq 'apply' -and $Params[-1] -like '*\controller' }
     }
 
+    It 'installs on a fresh cluster when missing CRDs produce no stdout' {
+        Mock Invoke-Kubectl { return @{ Success = $true; Output = '' } } -ParameterFilter {
+            $Params[0] -eq 'get' -and $Params[1] -eq 'crd'
+        }
+        Install-Kserve
+        Should -Invoke Invoke-Kubectl -Times 1 -ParameterFilter {
+            $Params[0] -eq 'apply' -and $Params[-1] -like '*\crds'
+        }
+        Should -Invoke Invoke-Kubectl -Times 1 -ParameterFilter {
+            $Params[0] -eq 'apply' -and $Params[-1] -like '*\controller'
+        }
+    }
+
+    It 'does not treat a failed CRD query as an empty fresh cluster' {
+        Mock Invoke-Kubectl { return @{ Success = $false; Output = 'API unavailable' } } -ParameterFilter {
+            $Params[0] -eq 'get' -and $Params[1] -eq 'crd'
+        }
+        { Install-Kserve } | Should -Throw '*API unavailable*'
+        Should -Invoke Invoke-Kubectl -Times 0 -ParameterFilter { $Params[0] -eq 'apply' }
+    }
+
     It 'refuses a namespace from another installation' {
         Mock Invoke-Kubectl { return @{ Success = $true; Output = '{"metadata":{"labels":{}}}' } } -ParameterFilter {
             $Params[0] -eq 'get' -and $Params -contains 'namespace' -and $Params -contains 'kserve'

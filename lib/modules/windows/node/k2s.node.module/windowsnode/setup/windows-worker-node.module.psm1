@@ -5,8 +5,9 @@
 
 $infraModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\k2s.infra.module.psm1"
 $clusterModule = "$PSScriptRoot\..\..\..\..\cluster\k2s.cluster.module\k2s.cluster.module.psm1"
+$httpProxyModule = "$PSScriptRoot\..\downloader\artifacts\httpproxy\httpproxy.module.psm1"
 
-Import-Module $infraModule, $clusterModule
+Import-Module $infraModule, $clusterModule, $httpProxyModule
 
 
 function Add-WindowsWorkerNodeOnWindowsHost {
@@ -82,8 +83,6 @@ function Start-WindowsWorkerNodeOnWindowsHost {
     Add-WinDnsProxyListenAddress -IpAddress $clusterCIDRNextHop
 
     Update-NodeLabelsAndTaints -WorkerMachineName $env:computername
-
-    Set-KubeSwitchToPrivate
 }
 
 function Stop-WindowsWorkerNodeOnWindowsHost {
@@ -212,7 +211,12 @@ function Start-WindowsWorkerNode {
     
     Write-Log 'Starting Kubernetes services on the Windows node' -Console
     Start-ServiceAndSetToAutoStart -Name 'containerd'
-    Start-ServiceAndSetToAutoStart -Name 'httpproxy'
+    if (Get-Service -Name 'httpproxy' -ErrorAction SilentlyContinue) {
+        Start-WinHttpProxy -OnlyProxy
+    }
+    else {
+        Write-Log "[HttpProxy] Service 'httpproxy' is not installed on this Windows worker; skipping local proxy readiness check"
+    }
     Confirm-LoopbackAdapterIP
 
     # Remove broken flannel routes on Loopbackk2s BEFORE starting flanneld.

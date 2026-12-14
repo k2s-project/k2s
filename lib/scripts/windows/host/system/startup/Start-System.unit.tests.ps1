@@ -16,6 +16,7 @@ BeforeAll {
         'Wait-ForControlPlaneTransitReachability',
         'Restart-FlannelDaemonSetWithWindowsRouteRepair',
         'Stop-StartupNetworkingServices',
+        'Restore-StartupL2Bridge',
         'Initialize-StartupWindowsNetwork',
         'Start-K8sNetworkingServices'
     )
@@ -42,7 +43,57 @@ BeforeAll {
     function Get-KubeBinPath {}
     function Get-KubePath {}
     function Get-ConfigControlPlaneNodeHostname {}
+    function Get-L2BridgeSwitchName {}
+    function Remove-ExternalSwitch {}
+    function Invoke-HNSCommand { param($Command, $ArgumentList) }
+    function Wait-NetInterfaceAdapterUp { param($AdapterName) }
+    function Get-DnsIpAddressesFromActivePhysicalNetworkInterfacesOnWindowsHost { param($ExcludeNetworkInterfaceName) }
+    function Enable-LoopbackAdapter {}
+    function New-ExternalSwitch { param($AdapterName, $PodSubnetworkNumber) }
+    function Set-LoopbackAdapterExtendedProperties { param($AdapterName, $DnsServers) }
+    function Repair-KubeSwitch {}
     $logUseCase = 'Start-System'
+}
+
+Describe 'Stale L2 bridge reboot recovery' -Tag 'unit', 'ci', 'startup' {
+    BeforeEach {
+        $script:recoverySteps = @()
+        Mock Write-Log {}
+        Mock Stop-StartupNetworkingServices { $script:recoverySteps += 'stop' }
+        Mock Start-Sleep {}
+        Mock Remove-ExternalSwitch { $script:recoverySteps += 'remove' }
+        Mock Get-L2BridgeSwitchName { 'cbr0' }
+        Mock Invoke-HNSCommand {}
+        Mock Enable-NetAdapter {}
+        Mock Wait-NetInterfaceAdapterUp { $script:recoverySteps += 'wait'; $true }
+        Mock Get-DnsIpAddressesFromActivePhysicalNetworkInterfacesOnWindowsHost {}
+        Mock Enable-LoopbackAdapter {}
+        Mock New-ExternalSwitch { $script:recoverySteps += 'create' }
+        Mock Set-LoopbackAdapterExtendedProperties {}
+        Mock Start-K8sNetworkingServices { $script:recoverySteps += 'start' }
+        Mock Repair-KubeSwitch {}
+    }
+
+    It 'releases the base adapter before waiting for its IP interface' {
+        Restore-StartupL2Bridge -AdapterName Loopbackk2s -PodSubnetworkNumber 1
+        ($script:recoverySteps -join ',') | Should -Be 'stop,remove,wait,create,start'
+    }
+
+    It 'fails explicitly without starting services if the base adapter does not regain an IP interface' {
+        Mock Wait-NetInterfaceAdapterUp { $false }
+        { Restore-StartupL2Bridge -AdapterName Loopbackk2s -PodSubnetworkNumber 1 } |
+            Should -Throw '*did not regain an IP interface*'
+        Should -Invoke New-ExternalSwitch -Times 0 -Exactly
+        Should -Invoke Start-K8sNetworkingServices -Times 0 -Exactly
+    }
+
+    It 'fails without recreating the bridge if removal leaves it behind' {
+        Mock Invoke-HNSCommand { @{ Name = 'cbr0' } }
+        { Restore-StartupL2Bridge -AdapterName Loopbackk2s -PodSubnetworkNumber 1 } |
+            Should -Throw '*old L2 bridge still exists*'
+        Should -Invoke Wait-NetInterfaceAdapterUp -Times 0 -Exactly
+        Should -Invoke New-ExternalSwitch -Times 0 -Exactly
+    }
 }
 
 Describe 'Startup CLI operation guard' -Tag 'unit', 'ci', 'startup' {

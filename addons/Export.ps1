@@ -641,21 +641,33 @@ try {
                 # download debian packages
                 $debianPackages = $linuxPackages.deb
                 if ($debianPackages) {
-                    (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'sudo apt-get clean > /dev/null 2>&1').Output | Write-Log
+                    $debCacheName = Get-AddonDebianPackageCacheName -Addon $manifest.metadata.name -Implementation $implementation.name
                     foreach ($package in $debianPackages) {
                         if (!(Get-DebianPackageAvailableOffline -addon $manifest.metadata.name -implementation $implementation.name -package $package)) {
                             Write-Log "Downloading debian package `"$package`" with dependencies"
-                            (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "sudo DEBIAN_FRONTEND=noninteractive apt-get --download-only reinstall -y $package > /dev/null 2>&1").Output | Write-Log
-                            (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "mkdir -p .$dirName/${package}").Output | Write-Log
-                            (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute "sudo cp /var/cache/apt/archives/*.deb .$dirName/${package}").Output | Write-Log
-                            (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'sudo apt-get clean > /dev/null 2>&1').Output | Write-Log
+                            $cachePath = ".${debCacheName}/$package"
+                            $download = Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute (
+                                "sudo apt-get clean && sudo DEBIAN_FRONTEND=noninteractive apt-get --download-only reinstall -y $package && " +
+                                "mkdir -p '$cachePath' && sudo cp /var/cache/apt/archives/*.deb '$cachePath/' && sudo apt-get clean")
+                            $download.Output | Write-Log
+                            if (-not $download.Success) {
+                                throw "Failed to cache Debian package '$package' for addon '$addonName'."
+                            }
                         }
                     }
 
                     $targetDebianPkgDir = "${packagesStaging}\debianpackages"
 
                     mkdir -Force $targetDebianPkgDir | Out-Null
-                    Copy-FromControlPlaneViaSSHKey -Source ".$dirName/*" -Target $targetDebianPkgDir
+                    Copy-FromControlPlaneViaSSHKey -Source ".$debCacheName/*" -Target $targetDebianPkgDir -ErrorAction Stop
+                    foreach ($package in $debianPackages) {
+                        $packageDir = Join-Path $targetDebianPkgDir $package
+                        $stagedPackage = Get-ChildItem -LiteralPath $packageDir -Filter "${package}_*.deb" -File -ErrorAction SilentlyContinue |
+                            Where-Object Length -GT 0 | Select-Object -First 1
+                        if (-not $stagedPackage) {
+                            throw "Required Debian package '$package' is missing from the export for addon '$addonName'."
+                        }
+                    }
                 }
 
                 # download linux packages via curl

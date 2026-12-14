@@ -8,7 +8,7 @@ SPDX-License-Identifier: Apache-2.0
 The *k2s* CLI is the primary interface for managing a *K2s* cluster. It covers the full lifecycle — installation, startup, upgrade, image management, addon management, and system maintenance.
 
 !!! warning "Linux Host Support — Experimental"
-    Running the *k2s* CLI on a **Linux host** is an experimental feature. Core cluster lifecycle commands (`install`, `start`, `stop`, `uninstall`, `status`), image/addon management, and `system backup` work, but some system commands (`system upgrade`, `system package`, `system restore`) are not yet implemented on Linux. See [Hosting Variants](hosting-variants.md#linux-host) for details.
+    Running the *k2s* CLI on a **Linux host** is an experimental feature. Core cluster lifecycle commands (`install`, `start`, `stop`, `uninstall`, `status`), image/addon management, `system backup`, and `system restore` work, but some system commands (`system upgrade`, `system package`) are not yet implemented on Linux. See [Hosting Variants](hosting-variants.md#linux-host) for details.
 
 Every command supports `--output` / `-o` (show log in terminal) and `--verbosity` / `-v` (log level, default `info`) as global flags.
 
@@ -539,6 +539,8 @@ k2s addons restore <addon> [implementation] [flags]
 |------|-------|-------------|
 | `--file` | `-f` | Input zip file path (default: newest match in `C:\Temp\k2s\Addons`) |
 
+On a Linux host, backup and restore are available for `registry`, `ingress nginx` and `ingress traefik`. See [Backing Up and Restoring Addons](../op-manual/backing-up-restoring-addons.md#experimental-linux-host).
+
 ---
 
 ## system
@@ -579,7 +581,7 @@ k2s system package [flags]
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--target-dir` | `-d` | **Required.** Target directory |
-| `--name` | `-n` | **Required.** Package zip file name |
+| `--name` | `-n` | **Required.** Package zip file name; must end with `.zip` |
 | `--for-offline-installation` | | Create offline package |
 | `--delta-package` | | Create a delta package |
 | `--package-version-from` | | Base full-package zip (required with `--delta-package`) |
@@ -610,7 +612,7 @@ Example for node package with GPU support:
 k2s system package --node-package --os debian13 --include-gpu --target-dir "C:\out" --name "debian13-gpu.zip"
 ```
 
-Example for an arm64 node package, run on a Linux arm64 host:
+Example for an arm64 node package, run on a Linux arm64 host (prerequisites: [Node Package on a Linux Host](../op-manual/creating-offline-package.md#node-package-on-a-linux-host)):
 
 ```console
 sudo k2s system package --node-package --os debian13 --arch arm64 --target-dir /tmp/out --name debian13-node-arm64.zip
@@ -687,7 +689,9 @@ k2s system check [flags]
 
 ### system certificate renew
 
-Renew Kubernetes certificates.
+Renew Kubernetes certificates. The control plane must be running; the command does not start it. If `k2s start` fails because the certificates have expired, run this command afterwards. Without `--force`, the control-plane certificates are renewed only if one of them has expired. If a certificate is missing, the command fails without renewing any certificate, because `kubeadm certs renew` cannot create missing certificates. The ClusterIP webhook serving certificate is renewed and the K2s entries in the user kubeconfig are refreshed on every run.
+
+On a *Linux* host, run the command with `sudo`; it refreshes the invoking user's `~/.kube/config`. When the control-plane certificates are renewed, the command also renews the kubelet credentials, restarts the control-plane static pods and waits until the API server is ready. If the restart or the wait fails, the next run completes them, also without `--force`.
 
 ```console
 k2s system certificate renew [flags]
@@ -713,7 +717,7 @@ k2s system certificate autorotation [flags]
 
 ### system compact
 
-Compact the VHDX disk of the control-plane node to reclaim unused space. If the cluster was running before compaction, it restarts afterwards unless `--no-restart` is given; a cluster that was already stopped remains stopped. Supported for the standard and Linux-only setups; not supported for WSL-based and build-only setups. See [Compacting VHDX Storage](../op-manual/compacting-vhdx-storage.md).
+Compact the VM disk to reclaim unused space. On Windows hosts this compacts the control-plane VHDX; on Linux hosts it compacts the managed Windows worker's QCOW2 disk. The cluster is restored to its previous running/stopped state unless `--no-restart` is given. Compaction is not supported for Linux-only, WSL-based, or build-only setups. See [Compacting VHDX Storage](../op-manual/compacting-vhdx-storage.md).
 
 ```console
 k2s system compact [flags]
@@ -794,7 +798,7 @@ Currently, `node` commands document and support additional Linux worker nodes on
 
 ### node add
 
-Add a node to the cluster. Currently, this is documented for Linux worker nodes.
+Add a Linux worker node to the cluster over SSH. The node's OS and CPU architecture are detected automatically; an unsupported OS or architecture prints a warning and no node is added. The lowercased hostname of the node becomes its Kubernetes node name.
 
 ```console
 k2s node add [flags]

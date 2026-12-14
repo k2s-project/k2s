@@ -44,6 +44,22 @@ const testKubectlNodesDualJSON = `{
 	]
 }`
 
+func TestIsK8sImageDefaultRegistry(t *testing.T) {
+	reg := "ghcr.io/k2s-project"
+	if !isK8sImage(reg+"/clusterip-webhook", reg) {
+		t.Fatalf("expected %s/clusterip-webhook to be classified as k8s image", reg)
+	}
+	if !isK8sImage(reg+"/pause-win", reg) {
+		t.Fatalf("expected %s/pause-win to be classified as k8s image", reg)
+	}
+	if isK8sImage(reg+"/pause", reg) {
+		t.Fatalf("expected %s/pause (non-win) not to match tightened pause-win prefix", reg)
+	}
+	if isK8sImage("shsk2s.azurecr.io/clusterip-webhook", reg) {
+		t.Fatalf("expected non-configured registry not to match")
+	}
+}
+
 const testKubectlNodesLinuxOnlyJSON = `{
 	"items": [
 		{

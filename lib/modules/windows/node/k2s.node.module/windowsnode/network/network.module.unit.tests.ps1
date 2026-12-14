@@ -631,7 +631,7 @@ Describe 'Set-K2sInterfaceHiddenViaRegistry' -Tag 'unit', 'ci', 'network' {
         $script:restartCalls = 0
         Mock Restart-K2sNetAdapter {
             $script:restartCalls++
-            $script:restartCalls -gt 1 ? $false : $true
+            $script:restartCalls -eq 1
         }
         { Set-K2sInterfaceHiddenViaRegistry -InterfaceAlias 'vEthernet (KubeSwitch)' } | Should -Throw '*did not reach a ready state*'
         Should -Invoke Restart-K2sNetAdapter -Times 2 -Exactly

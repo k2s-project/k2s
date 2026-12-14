@@ -76,6 +76,8 @@ k2s system package --delta-package `
     -w mycertpassword
 ```
 
+On Linux, system and node deltas can use `--certificate` and `--password` to sign included Windows and Linux files. The ZIP and checksum manifest are not signed; see [Linux package signing](code-signing.md#sign-a-linux-system-delta) for verification and trust requirements. Linux host system upgrade remains unsupported.
+
 ## Delta Package Contents
 
 After creation, the delta package contains:
@@ -209,6 +211,8 @@ k2s system package --node-package --delta-package `
 ```
 
 The `--os` flag is optional in delta mode — the OS folder is auto-detected from the ZIP structure. Specify it explicitly only when both input ZIPs contain multiple OS directories.
+
+On a Linux host, use Linux paths and omit PowerShell line-continuation characters. Linux-created node deltas do not include the optional `Apply-Delta.ps1` wrapper; apply them with `k2s system upgrade --node` from a supported Windows host.
 
 #### Node Delta Package Parameters
 

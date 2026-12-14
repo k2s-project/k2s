@@ -53,9 +53,11 @@ func (p *linuxSystemProvider) Upgrade(_ SystemUpgradeConfig) error {
 
 func (p *linuxSystemProvider) Package(cfg SystemPackageConfig) error {
 	if cfg.NodePackage {
+		if err := unsupportedPackageOptions(cfg); err != nil {
+			return err
+		}
 		if cfg.ForDeltaPackage {
-			return NotSupportedError("node package delta",
-				"node package delta creation on Linux hosts is not yet implemented")
+			return p.buildNodeDeltaPackage(cfg)
 		}
 		return p.buildNodePackage(cfg)
 	}

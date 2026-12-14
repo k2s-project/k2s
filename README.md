@@ -61,6 +61,8 @@ Optionally, install one or more [*K2s* Addons](addons/README.md) for additional 
 
 To create an offline installer first, check out [Creating Offline Package](docs/op-manual/creating-offline-package.md).
 
+For PFX certificate creation and Linux and Windows file signing and verification on Linux, see [Linux package signing](docs/op-manual/code-signing.md#linux-full-package-signing).
+
 ## [Supported OS Versions](docs/op-manual/os-support.md)
 See also [*Windows*-based Images](./smallsetup/ps-modules/windows-support/README.md).
 

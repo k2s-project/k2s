@@ -28,6 +28,7 @@ profile="Dev"
 addons_list=""
 k8s_bins=""
 offline=false
+certificate=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -40,8 +41,9 @@ while [[ $# -gt 0 ]]; do
     --addons-list) addons_list="$2"; shift 2 ;;
     --k8s-bins) k8s_bins="$2"; shift 2 ;;
     --for-offline-installation) offline=true; shift ;;
+    --certificate) certificate="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: New-K2sPackage.sh -d <target-dir> -n <name.zip> [-p <proxy>] [--os <debian13>] [--include-gpu] [--profile Dev|Lite] [--addons-list <list|none>] [--k8s-bins <dir>] [--for-offline-installation]"
+      echo "Usage: New-K2sPackage.sh -d <target-dir> -n <name.zip> [-p <proxy>] [--os <debian13>] [--include-gpu] [--profile Dev|Lite] [--addons-list <list|none>] [--k8s-bins <dir>] [--for-offline-installation] [--certificate <file.pfx>]"
       exit 0 ;;
     *) k2s_log ERROR "[Package] Unknown option: $1"; exit 1 ;;
   esac
@@ -56,6 +58,11 @@ case "${profile,,}" in
 esac
 [[ "$package_name" == *.zip ]] || { k2s_log ERROR "[Package] package name must end with .zip"; exit 1; }
 [[ "$package_name" != */* ]] || { k2s_log ERROR "[Package] package name must not contain path separators"; exit 1; }
+
+if [[ -n "$certificate" ]]; then
+  source "$script_dir/Sign-K2sPackage.sh"
+  k2s_initialize_signing || exit 1
+fi
 
 # Required tools and the Debian package providing each of them
 declare -A tool_packages=([zip]=zip [ctr]=containerd [sha256sum]=coreutils [apt-get]=apt [dpkg-query]=dpkg [dpkg-deb]=dpkg [gpg]=gpg [curl]=curl)
@@ -116,6 +123,9 @@ fi
 mkdir -p "$target_dir"
 target_dir="$(cd "$target_dir" && pwd)"
 zip_path="$target_dir/$package_name"
+if [[ -n "$certificate" ]]; then
+  k2s_check_signing_output "$zip_path" || exit 1
+fi
 stage="$(mktemp -d "${TMPDIR:-/tmp}/k2s-package.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 
@@ -128,6 +138,14 @@ if [[ "$target_dir" == "$K2S_INSTALL_DIR"/* ]]; then
   tar_excludes+=("--exclude=./${target_dir#"$K2S_INSTALL_DIR"/}")  # never package the output directory
 fi
 (cd "$K2S_INSTALL_DIR" && tar -cf - "${tar_excludes[@]}" .) | tar -xf - -C "$stage"
+if [[ -n "$certificate" ]]; then
+  staged_link="$(find "$stage" -type l -print -quit)" \
+    || { k2s_log ERROR '[Signing] Could not inspect the package tree for symbolic links.'; exit 1; }
+  if [[ -n "$staged_link" ]]; then
+    k2s_log ERROR '[Signing] Symbolic links in the package tree are not supported for signed packages.'
+    exit 1
+  fi
+fi
 
 if [[ "$profile" == "Lite" ]]; then
   k2s_log INFO "[Profile] Lite: omitting build metadata and the rootfs tarball"
@@ -218,7 +236,13 @@ done
 
 # Offline artifacts are staged outside the package tree and shipped as one archive (like WindowsNodeArtifacts.zip on Windows)
 artifacts_dir="$(mktemp -d "${TMPDIR:-/tmp}/k2s-linuxnode-artifacts.XXXXXX")"
-trap 'rm -rf "$stage" "$artifacts_dir"' EXIT
+signing_work=""
+kubeadm_dir=""
+trap 'rm -rf "$stage" "$artifacts_dir"; [[ -z "$signing_work" ]] || rm -rf "$signing_work"; [[ -z "$kubeadm_dir" ]] || rm -rf "$kubeadm_dir"' EXIT
+if [[ -n "$certificate" ]]; then
+  signing_work="$(mktemp -d "${TMPDIR:-/tmp}/k2s-signing.XXXXXX")"
+  k2s_prepare_signing_verification "$signing_work" || exit 1
+fi
 artifacts_zip_rel="bin/LinuxNodeArtifacts.zip"
 pkg_dir="$artifacts_dir/packages/$os_name"
 download_offline_artifacts() {
@@ -315,7 +339,6 @@ if [[ -z "$kubeadm_cmd" ]]; then
   [[ -n "$kubeadm_deb" ]] || { k2s_log ERROR "[Package] kubeadm not found on host and no kubeadm .deb downloaded; cannot determine Kubernetes images"; exit 1; }
   k2s_require_command dpkg-deb
   kubeadm_dir="$(mktemp -d "${TMPDIR:-/tmp}/k2s-kubeadm.XXXXXX")"
-  trap 'rm -rf "$stage" "$artifacts_dir" "$kubeadm_dir"' EXIT
   dpkg-deb -x "$kubeadm_deb" "$kubeadm_dir"
   kubeadm_cmd="$kubeadm_dir/usr/bin/kubeadm"
 fi
@@ -336,6 +359,9 @@ if [[ "$include_gpu" == true && -f "$K2S_INSTALL_DIR/addons/gpu-node/addon.manif
 fi
 printf '%s\n' "$images" | sort -u | export_images
 
+if [[ -n "$certificate" ]]; then
+  k2s_sign_linux_files "$artifacts_dir" "$signing_work" || exit 1
+fi
 k2s_log INFO "[Package] Creating $artifacts_zip_rel"
 mkdir -p "$stage/bin"
 rm -f "$stage/$artifacts_zip_rel"
@@ -346,6 +372,15 @@ if [[ "$offline" == true ]]; then
   download_offline_artifacts
 else
   k2s_log INFO "[Package] Skipping Debian packages and container images (use --for-offline-installation to bundle them)"
+fi
+
+if [[ -n "$certificate" ]]; then
+  k2s_sign_windows_files "$stage" "$signing_work" || exit 1
+  k2s_sign_windows_artifacts "$stage/bin/WindowsNodeArtifacts.zip" "$signing_work" || exit 1
+  if [[ "$offline" != true ]]; then
+    k2s_sign_linux_artifacts "$stage/bin/LinuxNodeArtifacts.zip" "$signing_work" || exit 1
+  fi
+  k2s_sign_linux_files "$stage" "$signing_work" || exit 1
 fi
 
 # Manifest and checksums
@@ -373,8 +408,20 @@ cat > "$stage/package-manifest.json" <<EOF
   "createdAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
 EOF
-(cd "$stage" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+rm -f "$stage/SHA256SUMS.p7s"
+(cd "$stage" && find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+
+if [[ -e "$zip_path.p7s" ]]; then
+  k2s_log WARN "[Package] Existing $zip_path.p7s is not updated and does not authenticate the new package."
+fi
 
 rm -f "$zip_path"
-(cd "$stage" && zip -qr "$zip_path" .)
+if ! (cd "$stage" && zip -qr "$zip_path" .); then
+  rm -f "$zip_path"
+  k2s_log ERROR "[Package] Could not create $zip_path."
+  exit 1
+fi
+if [[ -n "$certificate" ]]; then
+  unset pfx_password
+fi
 k2s_log INFO "[Package] Created $zip_path"

@@ -85,6 +85,7 @@ type SystemPackageConfig struct {
 	Profile                string
 	AddonsList             string
 	CertificatePath        string
+	CertificatePassword    string
 	K8sBinsPath            string
 	ForOfflineInstallation bool
 	ShowOutput             bool

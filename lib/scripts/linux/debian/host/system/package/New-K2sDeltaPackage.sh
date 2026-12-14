@@ -20,6 +20,7 @@ target_dir=""
 package_name=""
 base_package=""
 target_package=""
+certificate=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -27,8 +28,9 @@ while [[ $# -gt 0 ]]; do
     -n|--name) package_name="$2"; shift 2 ;;
     --base-package) base_package="$2"; shift 2 ;;
     --target-package) target_package="$2"; shift 2 ;;
+    --certificate) certificate="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: New-K2sDeltaPackage.sh -d <target-dir> -n <name.zip> --base-package <old.zip> --target-package <new.zip>"
+      echo "Usage: New-K2sDeltaPackage.sh -d <target-dir> -n <name.zip> --base-package <old.zip> --target-package <new.zip> [--certificate <file.pfx>]"
       exit 0 ;;
     *) k2s_log ERROR "[DeltaPkg] Unknown option: $1"; exit 1 ;;
   esac
@@ -41,6 +43,11 @@ done
 [[ -f "$base_package" ]] || { k2s_log ERROR "[DeltaPkg] base package not found: $base_package"; exit 1; }
 [[ -f "$target_package" ]] || { k2s_log ERROR "[DeltaPkg] target package not found: $target_package"; exit 1; }
 
+if [[ -n "$certificate" ]]; then
+  source "$script_dir/Sign-K2sPackage.sh"
+  k2s_initialize_signing || exit 1
+fi
+
 for cmd in zip unzip sha256sum; do
   k2s_require_command "$cmd"
 done
@@ -48,6 +55,9 @@ done
 mkdir -p "$target_dir"
 target_dir="$(cd "$target_dir" && pwd)"
 zip_path="$target_dir/$package_name"
+if [[ -n "$certificate" ]]; then
+  k2s_check_signing_output "$zip_path" || exit 1
+fi
 work="$(mktemp -d "${TMPDIR:-/tmp}/k2s-delta.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
@@ -65,7 +75,7 @@ extract_safe() {
 
 is_skipped() {
   case "$1" in
-    addons/*|SHA256SUMS|package-manifest.json) return 0 ;;
+    addons/*|SHA256SUMS|SHA256SUMS.p7s|package-manifest.json) return 0 ;;
   esac
   return 1
 }
@@ -143,8 +153,29 @@ cat > "$stage/delta-manifest.json" <<EOF
 }
 EOF
 
-(cd "$stage" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+if [[ -n "$certificate" ]]; then
+  signing_work="$work/signing"
+  mkdir -p "$signing_work"
+  k2s_prepare_signing_verification "$signing_work" || exit 1
+  k2s_sign_windows_files "$stage" "$signing_work" || exit 1
+  k2s_sign_windows_artifacts "$stage/bin/WindowsNodeArtifacts.zip" "$signing_work" || exit 1
+  k2s_sign_linux_artifacts "$stage/bin/LinuxNodeArtifacts.zip" "$signing_work" || exit 1
+  k2s_sign_linux_files "$stage" "$signing_work" true || exit 1
+fi
+
+(cd "$stage" && find . -type f ! -path ./SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+
+if [[ -e "$zip_path.p7s" ]]; then
+  k2s_log WARN "[DeltaPkg] Existing $zip_path.p7s is not updated and does not authenticate the new package."
+fi
 
 rm -f "$zip_path"
-(cd "$stage" && zip -qr "$zip_path" .)
+if ! (cd "$stage" && zip -qr "$zip_path" .); then
+  rm -f "$zip_path"
+  k2s_log ERROR "[DeltaPkg] Could not create $zip_path."
+  exit 1
+fi
+if [[ -n "$certificate" ]]; then
+  unset pfx_password
+fi
 k2s_log INFO "[DeltaPkg] Created $zip_path"

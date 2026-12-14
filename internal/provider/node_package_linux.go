@@ -630,6 +630,9 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 
 	zipTarget := filepath.Join(targetDir, zipName)
 	if _, err := os.Stat(zipTarget); err == nil {
+		if cfg.CertificatePath != "" {
+			return fmt.Errorf("cannot sign existing node package %s; choose a new output name", zipTarget)
+		}
 		fmt.Printf("[NodePkg] Package already exists: %s\n", zipTarget)
 		return nil
 	}
@@ -750,6 +753,12 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 	fmt.Println("[NodePkg] === Exporting container images ===")
 	if err := exportNodePackageImages(buildCtx, imagesDir, kubeadmDebs[0], k8sVersion, arch, installDir, proxy, includeGpu); err != nil {
 		return fmt.Errorf("container image export failed: %w", err)
+	}
+
+	if cfg.CertificatePath != "" {
+		if err := p.signNodePackage(cfg, filepath.Join(stagingDir, "packages"), imagesDir); err != nil {
+			return err
+		}
 	}
 
 	fmt.Println("[NodePkg] === Creating output zip ===")

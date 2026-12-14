@@ -968,10 +968,10 @@ Function Install-Tools {
     # The registry credential is copied to the VM as a file inside a private directory instead of being part of a
     # command line, so it appears neither in logs nor in process lists. auth.json is installed with mode 600.
     $token = Get-RegistryToken
-    $defaultRegistry = Get-DefaultRegistry
+    $defaultRegistryHost = ((Get-DefaultRegistry) -split '/')[0]
     $jsonConfig = @{
         'auths' = @{
-            $defaultRegistry = @{
+            $defaultRegistryHost = @{
                 'auth' = "$token"
             }
         }

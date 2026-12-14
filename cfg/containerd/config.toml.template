@@ -54,7 +54,7 @@ version = 2
     netns_mounts_under_state_dir = false
     restrict_oom_score_adj = false
     sandbox_image = "%DEFAULT_REGISTRY%/pause-win:v1.8.0"
-    [plugins."io.containerd.grpc.v1.cri".registry.configs."%DEFAULT_REGISTRY%".auth]
+    [plugins."io.containerd.grpc.v1.cri".registry.configs."%DEFAULT_REGISTRY_HOST%".auth]
     auth = "%CONTAINERD_TOKEN%"
     selinux_category_range = 0
     stats_collect_period = 10

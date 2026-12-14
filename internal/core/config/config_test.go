@@ -23,7 +23,7 @@ func TestConfig(t *testing.T) {
 }
 
 var _ = Describe("config pkg", func() {
-	Describe("ReadDefaultRegistry", func() {
+	Describe("ReadDefaultRegistry", Label("unit"), func() {
 		It("returns defaultRegistry from cfg/config.json", func() {
 			dir := GinkgoT().TempDir()
 			subDir := filepath.Join(dir, "cfg")

@@ -149,7 +149,8 @@ function Set-RootPathForImagesInConfig($tomlPath) {
         Write-Log "StorageLocalDriveWithFolderName is '$storageLocalDriveWithFolderName'"
         $formattedPath = $storageLocalDriveWithFolderName.Replace('\', '\\')
         $defaultRegistry = Get-DefaultRegistry
-        ((Get-Content -path $template -Raw) -replace '%BEST-DRIVE%', $formattedPath) -replace '%DEFAULT_REGISTRY%', $defaultRegistry | Set-Content -Path $tomlPath
+        $defaultRegistryHost = ($defaultRegistry -split '/')[0]
+        (((Get-Content -path $template -Raw) -replace '%BEST-DRIVE%', $formattedPath) -replace '%DEFAULT_REGISTRY%', $defaultRegistry) -replace '%DEFAULT_REGISTRY_HOST%', $defaultRegistryHost | Set-Content -Path $tomlPath
     }    
 }
 
@@ -164,12 +165,13 @@ function Set-InstallationDirectory($tomlPath) {
 function Set-UserTokenForRegistryInConfig($tomlPath) {
     $token = Get-RegistryToken
     $defaultRegistry = Get-DefaultRegistry
-    ((Get-Content -path $tomlPath -Raw) -replace '%CONTAINERD_TOKEN%', $token) -replace '%DEFAULT_REGISTRY%', $defaultRegistry | Set-Content -Path $tomlPath
+    $defaultRegistryHost = ($defaultRegistry -split '/')[0]
+    (((Get-Content -path $tomlPath -Raw) -replace '%CONTAINERD_TOKEN%', $token) -replace '%DEFAULT_REGISTRY%', $defaultRegistry) -replace '%DEFAULT_REGISTRY_HOST%', $defaultRegistryHost | Set-Content -Path $tomlPath
 
     # nerdctl (default refers to .docker/config.json)
     $jsonConfig = @{
         auths = @{
-            $defaultRegistry = @{
+            $defaultRegistryHost = @{
                 auth = $token
             }
         }

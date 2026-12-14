@@ -2575,6 +2575,17 @@ You're not viewing the latest release version.
 </li>
         
           <li class="md-nav__item">
+  <a href="#no-powershell-on-linux-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        No PowerShell on Linux hosts
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#how-it-works" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3240,6 +3251,17 @@ You're not viewing the latest release version.
 </li>
         
           <li class="md-nav__item">
+  <a href="#no-powershell-on-linux-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        No PowerShell on Linux hosts
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#how-it-works" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3652,20 +3674,21 @@ SPDX-License-Identifier: Apache-2.0
 <a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a>│  NodeProvider      — node add/remove/rename/start/stop   │
 <a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a>│  SystemProvider    — package, upgrade, backup, check ... │
 <a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a>│  AddonProvider     — addon lifecycle and commands        │
-<a id="__codelineno-2-18" name="__codelineno-2-18" href="#__codelineno-2-18"></a>└──────────────┬────────────────────────────┬──────────────┘
-<a id="__codelineno-2-19" name="__codelineno-2-19" href="#__codelineno-2-19"></a>               │                            │
-<a id="__codelineno-2-20" name="__codelineno-2-20" href="#__codelineno-2-20"></a>┌──────────────▼─────────────┐ ┌────────────▼──────────────┐
-<a id="__codelineno-2-21" name="__codelineno-2-21" href="#__codelineno-2-21"></a>│  Windows Provider          │ │  Linux Provider           │
-<a id="__codelineno-2-22" name="__codelineno-2-22" href="#__codelineno-2-22"></a>│  (*_windows.go)            │ │  (*_linux.go)             │
-<a id="__codelineno-2-23" name="__codelineno-2-23" href="#__codelineno-2-23"></a>│                            │ │                           │
-<a id="__codelineno-2-24" name="__codelineno-2-24" href="#__codelineno-2-24"></a>│  Delegates to PowerShell   │ │  Lifecycle → Bash scripts │
-<a id="__codelineno-2-25" name="__codelineno-2-25" href="#__codelineno-2-25"></a>│  via ExecutePsWith-        │ │  (internal/linux/         │
-<a id="__codelineno-2-26" name="__codelineno-2-26" href="#__codelineno-2-26"></a>│  StructuredResult          │ │   lifecycle)              │
-<a id="__codelineno-2-27" name="__codelineno-2-27" href="#__codelineno-2-27"></a>│                            │ │  Status, addons, checks → │
-<a id="__codelineno-2-28" name="__codelineno-2-28" href="#__codelineno-2-28"></a>│  Supports all setup types  │ │  Go + kubectl, crictl,    │
-<a id="__codelineno-2-29" name="__codelineno-2-29" href="#__codelineno-2-29"></a>│  (k2s, linux-only,         │ │  buildah, nerdctl, ssh    │
-<a id="__codelineno-2-30" name="__codelineno-2-30" href="#__codelineno-2-30"></a>│  buildonly)                │ │  No PowerShell dependency │
-<a id="__codelineno-2-31" name="__codelineno-2-31" href="#__codelineno-2-31"></a>└────────────────────────────┘ └───────────────────────────┘
+<a id="__codelineno-2-18" name="__codelineno-2-18" href="#__codelineno-2-18"></a>│  ProxyProvider     — upstream proxy and no-proxy list    │
+<a id="__codelineno-2-19" name="__codelineno-2-19" href="#__codelineno-2-19"></a>└──────────────┬────────────────────────────┬──────────────┘
+<a id="__codelineno-2-20" name="__codelineno-2-20" href="#__codelineno-2-20"></a>               │                            │
+<a id="__codelineno-2-21" name="__codelineno-2-21" href="#__codelineno-2-21"></a>┌──────────────▼─────────────┐ ┌────────────▼──────────────┐
+<a id="__codelineno-2-22" name="__codelineno-2-22" href="#__codelineno-2-22"></a>│  Windows Provider          │ │  Linux Provider           │
+<a id="__codelineno-2-23" name="__codelineno-2-23" href="#__codelineno-2-23"></a>│  (*_windows.go)            │ │  (*_linux.go)             │
+<a id="__codelineno-2-24" name="__codelineno-2-24" href="#__codelineno-2-24"></a>│                            │ │                           │
+<a id="__codelineno-2-25" name="__codelineno-2-25" href="#__codelineno-2-25"></a>│  Delegates to PowerShell   │ │  Lifecycle → Bash scripts │
+<a id="__codelineno-2-26" name="__codelineno-2-26" href="#__codelineno-2-26"></a>│  via ExecutePsWith-        │ │  (internal/linux/         │
+<a id="__codelineno-2-27" name="__codelineno-2-27" href="#__codelineno-2-27"></a>│  StructuredResult          │ │   lifecycle)              │
+<a id="__codelineno-2-28" name="__codelineno-2-28" href="#__codelineno-2-28"></a>│                            │ │  Status, addons, checks → │
+<a id="__codelineno-2-29" name="__codelineno-2-29" href="#__codelineno-2-29"></a>│  Supports all setup types  │ │  Go + kubectl, crictl,    │
+<a id="__codelineno-2-30" name="__codelineno-2-30" href="#__codelineno-2-30"></a>│  (k2s, linux-only,         │ │  buildah, nerdctl, ssh    │
+<a id="__codelineno-2-31" name="__codelineno-2-31" href="#__codelineno-2-31"></a>│  buildonly)                │ │  No PowerShell dependency │
+<a id="__codelineno-2-32" name="__codelineno-2-32" href="#__codelineno-2-32"></a>└────────────────────────────┘ └───────────────────────────┘
 </code></pre></div>
 <h3 id="key-components">Key Components</h3>
 <table>
@@ -3701,6 +3724,10 @@ SPDX-License-Identifier: Apache-2.0
 <td><code>AddonProvider</code> — Enable, Disable, List, Status, Export, Import, Backup, ValidateRestore, Restore, RunCommand</td>
 </tr>
 <tr>
+<td><code>proxy.go</code></td>
+<td><code>ProxyProvider</code> — Get, Show, ListOverrides, Set, Reset, AddOverrides, DeleteOverrides</td>
+</tr>
+<tr>
 <td><code>errors.go</code></td>
 <td><code>ErrNotSupported</code> sentinel, <code>UnsupportedOperationError</code>, <code>NotSupportedError()</code> helper, <code>ProviderFailure</code></td>
 </tr>
@@ -3718,6 +3745,8 @@ SPDX-License-Identifier: Apache-2.0
 </tr>
 </tbody>
 </table>
+<h3 id="no-powershell-on-linux-hosts">No PowerShell on Linux hosts</h3>
+<p>Linux provider implementations (<code>*_linux.go</code>) never import <code>internal/providers/powershell</code> and never run PowerShell on the host; they use Go or the Bash scripts and modules under <code>lib/scripts/linux/</code> and <code>lib/modules/linux/</code>. On mixed-<abbr title="Operating System">OS</abbr> Linux setups, commands for the managed Windows worker <abbr title="Virtual Machine">VM</abbr> are sent over <abbr title="Secure Shell">SSH</abbr> by <code>lib/modules/linux/node/windows-worker.sh</code> and run inside that Windows <abbr title="Virtual Machine">VM</abbr>. <code>test/native-linux-layout.sh</code> enforces this rule.</p>
 <h3 id="how-it-works">How It Works</h3>
 <ol>
 <li>During <abbr title="Command-Line Interface">CLI</abbr> initialisation (<code>PersistentPreRunE</code> in <code>cmd/k2s/cmd/cmd.go</code>), a <code>provider.Registry</code> is created via <code>provider.NewRegistry(config)</code>. The build-tagged factory selects Windows or Linux implementations.</li>

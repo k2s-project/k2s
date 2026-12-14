@@ -5601,6 +5601,9 @@ implementation-specific READMEs.</p>
 <a id="__codelineno-46-3" name="__codelineno-46-3" href="#__codelineno-46-3"></a><span class="go">k2s system proxy show</span>
 <a id="__codelineno-46-4" name="__codelineno-46-4" href="#__codelineno-46-4"></a><span class="go">k2s system proxy reset</span>
 </code></pre></div>
+<p>On a Linux host, <code>set</code>, <code>reset</code> and the override changes update the <code>k2s-httpproxy</code> service,
+the container runtime proxy configuration and, on mixed-<abbr title="Operating System">OS</abbr> setups, the no-proxy list of the
+Windows worker. If the Windows worker is not running, it is updated on the next <code>k2s start</code>.</p>
 <h4 id="system-proxy-override">system proxy override</h4>
 <p>Manage no-proxy overrides.</p>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a><span class="go">k2s system proxy override add &lt;hosts...&gt;</span>

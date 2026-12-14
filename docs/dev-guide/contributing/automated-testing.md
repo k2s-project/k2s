@@ -469,6 +469,19 @@ The preceding example would execute all *PowerShell*-based tests tagged with `un
 !!! tip
     Inspect the [execute_all_tests.ps1](https://github.com/k2s-project/k2s/blob/main/test/execute_all_tests.ps1){target="_blank"} script for further parameter details and descriptions.<br/>
     See [Commonly Used Tags](tags-labels.md#commonly-used-tags) for commonly used labels/tags.
+
+## Native Linux Host: execute_all_tests.sh
+On a native *Linux* host, `test/execute_all_tests.sh` runs the *Ginkgo* e2e suites labelled `linux-host`, i.e. the suites verified on *Linux*. Without `--tags`, all of them run; `--tags` (any of the given labels) and `--exclude-tags` narrow the selection. To run a suite on *Linux* hosts, add the `linux-host` label to its `RunSpecs` call.
+
+Prerequisites: an installed *K2s* cluster, the `k2s` CLI built at the repository root (`./build.sh`), `kubectl`, and *Go* in `/usr/local/go`. Like `execute_all_tests.ps1`, the script does not start or stop the cluster; select suites that match its state, e.g. with the `system-running` or `system-stopped` label. Run the script as root, because several suites change the cluster:
+
+```console
+sudo bash ./test/execute_all_tests.sh -v --tags system-running
+sudo bash ./test/execute_all_tests.sh -v --tags sanity
+sudo bash ./test/execute_all_tests.sh -v --tags system-running --exclude-tags invasive
+```
+
+The script uses the kubeadm admin kubeconfig unless `KUBECONFIG` is set. The *Linux* cluster workflow runs it with `--tags sanity`. Run `bash ./test/execute_all_tests.sh --help` for all options.
     
 ## Automated Testing with Pester
 !!! note

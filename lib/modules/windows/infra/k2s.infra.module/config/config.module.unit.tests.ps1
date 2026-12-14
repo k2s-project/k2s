@@ -19,6 +19,10 @@ Describe "Get-MinimalProvisioningBaseImageDiskSize" {
 }
 
 Describe "Get-DefaultRegistry" -Tag "unit", "ci" {
+    BeforeAll {
+        Import-Module "$PSScriptRoot\config.module.psm1" -Force
+    }
+
     It "should return defaultRegistry from cfg/config.json" {
         $result = Get-DefaultRegistry
         $result | Should -Not -BeNullOrEmpty

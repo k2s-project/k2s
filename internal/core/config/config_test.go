@@ -23,6 +23,21 @@ func TestConfig(t *testing.T) {
 }
 
 var _ = Describe("config pkg", func() {
+	Describe("ReadDefaultRegistry", func() {
+		It("returns defaultRegistry from cfg/config.json", func() {
+			dir := GinkgoT().TempDir()
+			subDir := filepath.Join(dir, "cfg")
+			Expect(os.MkdirAll(subDir, os.ModePerm)).To(Succeed())
+
+			blob := []byte(`{"smallsetup":{"defaultRegistry":"ghcr.io/k2s-project"}}`)
+			Expect(os.WriteFile(filepath.Join(subDir, "config.json"), blob, os.ModePerm)).To(Succeed())
+
+			reg, err := config.ReadDefaultRegistry(dir)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(reg).To(Equal("ghcr.io/k2s-project"))
+		})
+	})
+
 	Describe("ReadK2sConfig", Ordered, func() {
 		When("config file does not exist", func() {
 			It("returns not-exist error", func() {

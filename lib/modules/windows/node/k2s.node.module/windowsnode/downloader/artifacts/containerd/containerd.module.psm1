@@ -148,7 +148,8 @@ function Set-RootPathForImagesInConfig($tomlPath) {
         $storageLocalDriveWithFolderName = $storageLocalDrive + $storageLocalFolder        
         Write-Log "StorageLocalDriveWithFolderName is '$storageLocalDriveWithFolderName'"
         $formattedPath = $storageLocalDriveWithFolderName.Replace('\', '\\')
-        (Get-Content -path $template -Raw) -replace '%BEST-DRIVE%', $formattedPath | Set-Content -Path $tomlPath
+        $defaultRegistry = Get-DefaultRegistry
+        ((Get-Content -path $template -Raw) -replace '%BEST-DRIVE%', $formattedPath) -replace '%DEFAULT_REGISTRY%', $defaultRegistry | Set-Content -Path $tomlPath
     }    
 }
 
@@ -162,12 +163,13 @@ function Set-InstallationDirectory($tomlPath) {
 
 function Set-UserTokenForRegistryInConfig($tomlPath) {
     $token = Get-RegistryToken
-    (Get-Content -path $tomlPath -Raw) -replace '%CONTAINERD_TOKEN%', $token | Set-Content -Path $tomlPath
+    $defaultRegistry = Get-DefaultRegistry
+    ((Get-Content -path $tomlPath -Raw) -replace '%CONTAINERD_TOKEN%', $token) -replace '%DEFAULT_REGISTRY%', $defaultRegistry | Set-Content -Path $tomlPath
 
     # nerdctl (default refers to .docker/config.json)
     $jsonConfig = @{
         auths = @{
-            'shsk2s.azurecr.io' = @{
+            $defaultRegistry = @{
                 auth = $token
             }
         }

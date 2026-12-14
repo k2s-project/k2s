@@ -48,6 +48,7 @@ Deploying individual workloads (e.g., manually installing an ingress controller,
 | **dicom** | DICOM server based on Orthanc |
 | **gpu-node** | GPU access for the control plane or selected Linux worker nodes |
 | **ingress** | Ingress controllers (nginx, nginx-gw, traefik implementations) |
+| **ai-inference** | AI model inference (KServe implementation; Windows hosts) |
 | **kubevirt** | VM workload management on Kubernetes |
 | **logging** | Container log dashboard |
 | **metrics** | Kubernetes metrics server for API access to service metrics |
@@ -90,6 +91,35 @@ k2s addons enable ingress nginx --omitCertMgr
 ```
 
 Only one ingress implementation can be active at a time. By default, cert-manager is installed with a self-signed CA. See [Certificate Management](certificate-management.md) for details on using external certificate authorities.
+
+### ai-inference kserve
+
+Standard-mode KServe model serving for Windows-hosted K2s clusters, without
+Knative or Istio. No model is started by default.
+
+| Enable Flag | Type | Default | Description |
+|-------------|------|---------|-------------|
+| `--model` | string | `none` | Optional `qwen-cpu` or `qwen-gpu` example; explicitly downloads public weights |
+| `--proxy` | string | `auto` | Model download proxy: K2s host proxy, an HTTP(S) URL, or `none` for direct access |
+| `--ca-bundle` | string | empty | Approved public PEM CA bundle for model download HTTPS |
+
+```console
+k2s addons enable ai-inference kserve
+k2s addons status ai-inference kserve
+k2s addons disable ai-inference kserve
+```
+
+Requires Kubernetes 1.32+, a Linux node, and additional CPU/RAM capacity for
+model workloads. The GPU example also requires compatible NVIDIA drivers,
+container runtime integration and an advertised GPU resource.
+Webhook certificates are addon-owned and independent of cert-manager, ingress and
+security. Certificate checks and renewal use the addon's existing cluster-start
+hook; `k2s system certificate renew` does not rotate KServe's webhook certificate.
+Disable retains CRDs, namespaces and model storage, and refuses while custom model
+workloads still require the controller. Offline export includes images, not model
+weights; pre-stage weights on a PVC for disconnected inference.
+See the [KServe addon README](https://github.com/k2s-project/k2s/blob/main/addons/ai-inference/kserve/README.md)
+for model access, proxy/CA setup and prerequisites.
 
 ### dashboard
 
@@ -309,6 +339,8 @@ k2s addons enable gpu-node --node my-gpu-worker
 ```
 
 Installs the NVIDIA Container Toolkit on the Linux VM and deploys the NVIDIA Device Plugin DaemonSet. For Hyper-V setups, also configures GPU-PV passthrough and installs the WSL2 kernel. For WSL2 setups, the GPU libraries are already available via the shared dxcore stack.
+
+`gpu-node` has no `--infra-node-selector`: its only workloads are node agents (the NVIDIA device plugin DaemonSets), which have to run on the GPU nodes and are therefore not part of the central infrastructure that the selector pins (for example to the control plane). Select the GPU nodes with their labels (`gpu=true`) or with `--node`. Pinning other addons with `--infra-node-selector` does not affect the GPU nodes.
 
 See [GPU Node](gpu-node.md) for full usage details including how to write GPU pod specs, time-slicing, offline workflow, and known limitations.
 

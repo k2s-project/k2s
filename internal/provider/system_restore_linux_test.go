@@ -442,7 +442,7 @@ var _ = Describe("Linux System Restore", func() {
 			repoRoot := filepath.Join("..", "..")
 			cfg := loadBackupConfig(repoRoot)
 
-			Expect(cfg.ExcludedNamespaces).To(ContainElements("kube-system", "kube-public", "kube-node-lease"))
+			Expect(cfg.ExcludedNamespaces).To(ContainElements("kube-system", "kube-public", "kube-node-lease", "k2s-webhook"))
 			Expect(cfg.ExcludedNamespaces).NotTo(ContainElements("ingress-nginx", "monitoring", "logging", "storage"))
 			Expect(cfg.ExcludedClusterResources).NotTo(ContainElement("storageclasses"))
 			Expect(cfg.ExcludedAddonPersistentVolumes).To(BeEmpty())

@@ -5483,7 +5483,7 @@ implementation-specific READMEs.</p>
 <tr>
 <td><code>--skip-open</code></td>
 <td><code>-S</code></td>
-<td>Do not open the dump folder afterwards</td>
+<td>Do not open the dump folder afterwards (best effort on Linux hosts, see <a href="../../troubleshooting/diagnostics/#opening-the-dump-folder">Opening the Dump Folder</a>)</td>
 </tr>
 <tr>
 <td><code>--node</code></td>
@@ -5493,10 +5493,11 @@ implementation-specific READMEs.</p>
 <tr>
 <td><code>--nodes</code></td>
 <td></td>
-<td>Comma-separated additional node names to collect diagnostics for</td>
+<td>Comma-separated additional node names to collect diagnostics for (takes precedence over <code>--node</code>)</td>
 </tr>
 </tbody>
 </table>
+<p>On Linux hosts, run the command with <code>sudo</code>. The path of the created zip is printed when the dump is complete. See <a href="../../troubleshooting/diagnostics/#dumping-k2s-debug-information">Dumping K2s Debug Information</a>.</p>
 <h3 id="system-check">system check</h3>
 <p>Run read-only health checks for known causes of problems and print <code>pass</code>, <code>warn</code>, <code>fail</code> or <code>skip</code> for each, together with a suggested fix. Nothing on the system is changed. The command exits with a non-zero exit code if at least one check fails. See <a href="../../troubleshooting/diagnostics/#running-health-checks">Running Health Checks</a> for the list of checks.</p>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a><span class="go">k2s system check [flags]</span>

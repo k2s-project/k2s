@@ -2787,6 +2787,40 @@ You're not viewing the latest release version.
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Dumping K2s Debug Information">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#linux-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux Hosts
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Linux Hosts">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#opening-the-dump-folder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Opening the Dump Folder
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3012,6 +3046,40 @@ You're not viewing the latest release version.
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Dumping K2s Debug Information">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#linux-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux Hosts
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Linux Hosts">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#opening-the-dump-folder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Opening the Dump Folder
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -3177,20 +3245,88 @@ SPDX-License-Identifier: Apache-2.0
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="go">k2s system dump</span>
 </code></pre></div></p>
 <p>The dump collects logs, configuration, and cluster state into a zip file at <code>C:\var\log\k2s-dump-&lt;hostname&gt;-&lt;datetime&gt;.zip</code>.</p>
+<p>Use <code>--node &lt;name&gt;</code> or <code>--nodes &lt;name1&gt;,&lt;name2&gt;</code> to also collect diagnostics from additional nodes. If both are set, <code>--nodes</code> takes precedence. An empty <code>--nodes</code> value (<code>--nodes=""</code>) is ignored, and <code>--nodes</code> without a value is rejected.</p>
+<h3 id="linux-hosts">Linux Hosts</h3>
+<p>On a Linux host, run the dump with root privileges. Without root, the command fails and no dump is created:</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="go">sudo k2s system dump</span>
+</code></pre></div>
+<p>The zip is written to the K2s log folder (by default <code>/var/log/k2s-dump-&lt;hostname&gt;-&lt;datetime&gt;.zip</code>) with permissions <code>0600</code>, and its path is printed when the dump is complete. The dump never starts, stops or changes a node, <abbr title="Virtual Machine">VM</abbr> or cluster resource. The zip contains one folder named like the zip file:</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cluster/</code></td>
+<td><code>pods-wide.txt</code>, <code>nodes-wide.txt</code> and <code>events.txt</code> of all namespaces; <code>describe-&lt;node&gt;.txt</code> for the control plane, the Windows worker and every requested node; <code>&lt;namespace&gt;-&lt;pod&gt;/describe.txt</code>, <code>logs.txt</code> and <code>logs-previous.txt</code> for every pod in every namespace (at most 10 MiB per container log); <code>cluster-info-dump/</code> with the output of <code>kubectl cluster-info dump --all-namespaces</code></td>
+</tr>
+<tr>
+<td><code>node/</code></td>
+<td><code>&lt;node&gt;-node.txt</code>, <code>-resources.txt</code>, <code>-processes.txt</code> and <code>-systemd-units.txt</code> of the control plane and of the collected Linux workers, <code>&lt;node&gt;-services.txt</code> with status and journal of <code>crio</code>, <code>kubelet</code> and <code>k2s-routes</code> of the collected Linux workers, and <code>&lt;node&gt;-node.txt</code>, <code>-processes.txt</code> and <code>-services.txt</code> of the Windows worker</td>
+</tr>
+<tr>
+<td><code>host/</code></td>
+<td>Network addresses and routes, processes, resources, packages, <code>virsh</code> information, and status, unit file and the last 5000 journal lines of <code>crio</code>, <code>kubelet</code>, <code>k2s-httpproxy</code>, <code>k2s-dnsproxy</code>, <code>k2s-proxy-network</code> and libvirt (<code>systemd-&lt;service&gt;.txt</code>, only for installed services)</td>
+</tr>
+<tr>
+<td><code>networking/</code></td>
+<td><code>iptables</code>/<code>nftables</code> rules, sockets, neighbors, and <abbr title="Domain Name System">DNS</abbr> configuration</td>
+</tr>
+<tr>
+<td><code>logs/</code></td>
+<td><code>k2s.log</code>, the <code>k2s/</code> log folder (at most 200 files), the kubelet log, the QEMU log of the Windows worker <abbr title="Virtual Machine">VM</abbr>, <code>&lt;windows-node&gt;/</code> with the K2s and service logs of the Windows worker, and <code>&lt;linux-node&gt;/kubelet.log</code> of the collected Linux workers. Each log keeps its last 20 MiB; the QEMU log keeps 1 MiB and each Windows worker log 4 MiB</td>
+</tr>
+<tr>
+<td><code>config/</code></td>
+<td><code>setup.json</code> and other K2s configuration files, with secrets redacted</td>
+</tr>
+<tr>
+<td><code>errors.txt</code></td>
+<td>Every diagnostic step that failed, or <code>No collection failures.</code>, followed by the diagnostics that were truncated or omitted because of size limits</td>
+</tr>
+</tbody>
+</table>
+<p>While <code>kubectl cluster-info dump</code> runs, its output on disk is limited as well: each file is limited to 64 MiB with <code>prlimit</code> (util-linux), and kubectl is stopped when all its files together exceed 512 MiB. In that case the namespaces that kubectl had not written yet are missing. If <code>prlimit</code> is not installed, only the total is limited, and <code>errors.txt</code> says so.</p>
+<p>Each file of <code>cluster-info-dump/</code> in the zip is limited to 16 MiB: <abbr title="JavaScript Object Notation">JSON</abbr> files keep their beginning, logs keep their end, and a marker shows where data was cut. All <code>cluster-info-dump/</code> files together are limited to 256 MiB; when the limit is reached, pod logs are omitted first. Stopped collection and truncated, omitted or cut files are listed in <code>errors.txt</code> and reported in a console warning.</p>
+<p>Nodes are selected as follows:</p>
+<ul>
+<li>The control plane is always collected.</li>
+<li>The Windows worker <abbr title="Virtual Machine">VM</abbr> of a mixed-<abbr title="Operating System">OS</abbr> setup is collected automatically over the existing K2s <abbr title="Secure Shell">SSH</abbr> connection when the <abbr title="Virtual Machine">VM</abbr> is running. A stopped <abbr title="Virtual Machine">VM</abbr> is not started; it is reported instead.</li>
+<li>Linux workers are collected only when they are requested with <code>--node</code>/<code>--nodes</code> and were added with <code>k2s node add</code>, so that <code>cluster.json</code> holds their <abbr title="Secure Shell">SSH</abbr> user. They are reached with the K2s <abbr title="Secure Shell">SSH</abbr> key, and the host key must already be in the <code>~/.ssh/known_hosts</code> file of the account running the dump. <code>k2s node add</code> runs as root and stores the host key in <code>/root/.ssh/known_hosts</code>. The dump reads the file of the root account even if <code>HOME</code> points elsewhere (for example with <code>sudo -E</code>). Unknown or changed host keys are refused and never added automatically. Reading the journal and the kubelet log requires passwordless <code>sudo</code> for the <abbr title="Secure Shell">SSH</abbr> user on the worker.</li>
+<li>Requested nodes that are not part of the cluster, Linux nodes that are not registered in <code>cluster.json</code>, and Windows nodes other than the K2s-managed Windows worker <abbr title="Virtual Machine">VM</abbr> are not collected over <abbr title="Secure Shell">SSH</abbr>. Only <code>kubectl describe node</code> is collected for nodes that are part of the cluster.</li>
+</ul>
+<p>Each node that is skipped or has failing diagnostic steps is reported with one console warning that names the node and the reason, and the failure is recorded in <code>errors.txt</code>. The remaining nodes are still collected, and the dump is created as long as any diagnostics were collected. If nothing could be collected, the command fails and no zip is created.</p>
+<p>Private keys, kubeconfigs, certificates, <code>proxy.conf</code>, and secret folders are not collected. Passwords, tokens, secrets, <abbr title="Application Programming Interface">API</abbr> keys, and credentials in the collected files are redacted, including <abbr title="JavaScript Object Notation">JSON</abbr> fields and environment variables whose names indicate a secret (for example <code>{"name":"DB_PASSWORD","value":"..."}</code>), regardless of the order of <code>name</code> and <code>value</code>. Quoted values are redacted up to their closing quote, values that continue on more deeply indented lines are redacted together with those lines, the value that follows a secret flag such as <code>--token</code> in a command or argument list is redacted, and private keys that are cut off by output limits are redacted up to the end of the output. <abbr title="JavaScript Object Notation">JSON</abbr> files are redacted field by field; other text, and <abbr title="JavaScript Object Notation">JSON</abbr> that cannot be parsed, is redacted by patterns. Review the dump before sharing it.</p>
+<h4 id="opening-the-dump-folder">Opening the Dump Folder</h4>
+<p>On Windows hosts, the dump folder is opened in File Explorer unless <code>--skip-open</code> is set. On Linux hosts, opening the folder is only a convenience and is best effort: the zip and its printed path never depend on it, and a folder that cannot be opened never makes the dump fail.</p>
+<p>Without <code>--skip-open</code>, a Linux host opens the folder that contains the zip with <code>xdg-open</code> if all of the following apply. Otherwise, after the zip path, the command prints <code>Not opening the dump folder: &lt;reason&gt;</code>:</p>
+<ul>
+<li><code>DISPLAY</code> or <code>WAYLAND_DISPLAY</code> is set. <code>sudo</code> keeps <code>DISPLAY</code> by default but drops <code>WAYLAND_DISPLAY</code>; Wayland desktops such as GNOME usually also set <code>DISPLAY</code> for Xwayland.</li>
+<li>The command was started with <code>sudo</code> by a non-root user, so that <code>SUDO_UID</code> and <code>SUDO_GID</code> identify that user.</li>
+<li><code>xdg-open</code> is installed. It is part of the Debian package <code>xdg-utils</code>, which is not installed on every Debian 13 system (for example not on a server without a desktop). K2s never installs it, a desktop environment or a file manager.</li>
+</ul>
+<p>The folder is therefore not opened on a headless host, in an <abbr title="Secure Shell">SSH</abbr> session without X11 forwarding, when logged in as root, or when the command is started with <code>su</code>, <code>doas</code> or <code>pkexec</code>.</p>
+<p><code>xdg-open</code> runs as the user who ran <code>sudo</code>, never as root: it runs without a shell, without the groups of root, in a new session, and with a minimal environment. That environment contains the display variables, <code>XDG_CURRENT_DESKTOP</code>, <code>LANG</code>, the user's name and home directory, and the runtime directory <code>/run/user/&lt;uid&gt;</code> and D-Bus session bus derived from the user <abbr title="Identifier">ID</abbr>. Whether a file manager actually opens depends on that user's desktop session; with <abbr title="Secure Shell">SSH</abbr> X11 forwarding it may open on the <abbr title="Secure Shell">SSH</abbr> client. The zip stays owned by root with permissions <code>0600</code>, so the file manager shows it, but reading it still requires root. To copy it for that user:</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="go">sudo install -m 0600 -o "$USER" -g "$(id -gn)" &lt;zip path&gt; ~/</span>
+</code></pre></div>
+<p>The command waits at most 10 seconds for <code>xdg-open</code>; a launcher that is still running after that is left running. If <code>xdg-open</code> cannot be started or fails, a warning shows the reason and the zip path, and the command still succeeds. With <code>--skip-open</code>, the command only reports that opening was skipped and does not check the display, the <code>sudo</code> user or <code>xdg-open</code>.</p>
 <h2 id="network-diagnostics-dump">Network Diagnostics Dump</h2>
 <p>A dedicated network diagnostics dump is also available. It collects network-specific information (adapter states, routes, HNS networks, firewall rules) separately from the general system dump. The network dump script is located at <code>lib\scripts\windows\host\system\dump\network_dump.ps1</code>.</p>
 <h2 id="packet-capture">Packet Capture</h2>
 <p>For deep network troubleshooting, capture packet traces on the Windows host:</p>
 <ol>
 <li>Navigate to the debug directory:
-   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="go">cd &lt;installation-folder&gt;\smallsetup\debug</span>
+   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="go">cd &lt;installation-folder&gt;\smallsetup\debug</span>
 </code></pre></div></li>
 <li>Start capturing:
-   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="go">.\startpacketcapture.cmd</span>
+   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="go">.\startpacketcapture.cmd</span>
 </code></pre></div></li>
 <li>Reproduce the issue.</li>
 <li>Stop capturing:
-   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="go">.\stoppacketcapture.cmd</span>
+   <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="go">.\stoppacketcapture.cmd</span>
 </code></pre></div></li>
 <li>Analyse the trace file at <code>C:\server.etl</code> using <a href="https://www.microsoft.com/en-us/download/details.aspx?id=4865" target="_blank" rel="noopener">Microsoft Network Monitor</a> or <a href="https://www.wireshark.org" target="_blank" rel="noopener">Wireshark</a> (with an ETL conversion tool).</li>
 </ol>
@@ -3224,10 +3360,10 @@ SPDX-License-Identifier: Apache-2.0
 </table>
 <h3 id="usage">Usage</h3>
 <p>Run from an elevated PowerShell prompt:</p>
-<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="nb">cd </span><span class="p">&lt;</span><span class="n">installation-folder</span><span class="p">&gt;\</span><span class="n">smallsetup</span><span class="p">\</span><span class="n">helpers</span>
-<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="p">.\</span><span class="n">DebugFlannel</span><span class="p">.</span><span class="n">ps1</span>
-<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="p">.\</span><span class="n">DebugKubelet</span><span class="p">.</span><span class="n">ps1</span>
-<a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a><span class="p">.\</span><span class="n">DebugProxy</span><span class="p">.</span><span class="n">ps1</span>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="nb">cd </span><span class="p">&lt;</span><span class="n">installation-folder</span><span class="p">&gt;\</span><span class="n">smallsetup</span><span class="p">\</span><span class="n">helpers</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="p">.\</span><span class="n">DebugFlannel</span><span class="p">.</span><span class="n">ps1</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="p">.\</span><span class="n">DebugKubelet</span><span class="p">.</span><span class="n">ps1</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="p">.\</span><span class="n">DebugProxy</span><span class="p">.</span><span class="n">ps1</span>
 </code></pre></div>
 <h2 id="network-repair-scripts">Network Repair Scripts</h2>
 <p>When networking issues persist after a restart, these helper scripts can restore connectivity:</p>
@@ -3262,15 +3398,15 @@ SPDX-License-Identifier: Apache-2.0
 <p><code>ResetSystem.ps1</code> is destructive — it resets the entire <em>K2s</em> system state. Use it only as a last resort.</p>
 </div>
 <p>Alternatively, use the <abbr title="Command-Line Interface">CLI</abbr> for a network reset (requires a reboot):</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="go">k2s system reset network</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="go">k2s system reset network</span>
 </code></pre></div>
 <p>On Linux hosts, <code>k2s system reset network</code> performs the host-network cleanup path. It leaves the K2s runtime configuration in place; use <code>k2s system reset</code> when you also need to remove the installed Linux-only cluster state and persisted K2s install state.</p>
 <h2 id="listing-all-pvcs">Listing ALL PVCs</h2>
 <p>Get the list of all mounted volumes, their size and their namespace:
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="go">kg pv</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="go">kg pv</span>
 </code></pre></div></p>
 <p>Get the list of all mounted volume claims and their current usage:
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="go">kg pvc -A</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="go">kg pvc -A</span>
 </code></pre></div></p>
 <!--
 SPDX-FileCopyrightText: © 2026 The K2s Authors

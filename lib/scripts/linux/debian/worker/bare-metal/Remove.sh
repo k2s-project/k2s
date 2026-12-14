@@ -47,10 +47,21 @@ done
 
 node_name="${node_name,,}"
 cluster_config="$config_dir/cluster.json"
+ownership="$(k2s_node_ownership "$cluster_config" "$node_name")"
+if [[ $ownership == 'Unmanaged' ]]; then
+  k2s_log ERROR "Refusing to remove node $node_name: it is not a K2s-managed additional worker node."
+  exit 1
+fi
+
 entry="$(k2s_node_config_get "$cluster_config" "$node_name" || true)"
 read -r cfg_ip cfg_user <<< "$entry"
 ip_address="${ip_address:-${cfg_ip:-}}"
 user_name="${user_name:-${cfg_user:-}}"
+
+if [[ $ownership == 'NotFound' && -z $ip_address && -z $user_name ]]; then
+  k2s_log ERROR "Node $node_name was not found in the cluster API or $cluster_config."
+  exit "$K2S_NODE_EXIT_NOT_FOUND"
+fi
 
 reachable=false
 if [[ -n $ip_address && -n $user_name ]]; then

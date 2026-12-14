@@ -442,7 +442,7 @@ kubeadm token create --print-join-command
 2. Extract the node package on the Linux target and run `join-k2s-node.sh` as root:
 
 ```console
-sudo ./join-k2s-node.sh \
+sudo bash join-k2s-node.sh \
   --api-server <ControlPlaneIP>:6443 \
   --token <Token> \
   --discovery-token-ca-cert-hash sha256:<Hash> \
@@ -453,17 +453,17 @@ For pre-baked golden images (e.g., automated factory or appliance provisioning),
 
 ```console
 # Phase 1 — offline image build (no cluster connectivity or token required):
-sudo ./join-k2s-node.sh --prepare-only
+sudo bash join-k2s-node.sh --prepare-only
 
 # Phase 2 — first boot at deployment site:
-sudo ./join-k2s-node.sh --join-only \
+sudo bash join-k2s-node.sh --join-only \
   --api-server <ControlPlaneIP>:6443 \
   --token <Token> \
   --discovery-token-ca-cert-hash sha256:<Hash> \
   --host-ip <K2sHostIP>
 ```
 
-`join-k2s-node.sh` disables swap, installs the offline packages and container images, configures CRI-O (`pause_image`, bridge priority, image retention, mirrors), sets up persistent routes via `k2s-routes.service` (fetching cluster CIDRs and mirror registries from `kube-public/k2s-cluster-info`), joins the cluster with `k2s.io/managed=true` and `k2s.io/node-type=HOST`, and applies optional annotations (`--ssh-user`, `--proxy`).
+`join-k2s-node.sh` disables swap, installs the offline packages and container images, configures CRI-O (`pause_image`, bridge priority, image retention, mirrors), verifies the API server CA against `--discovery-token-ca-cert-hash` before reading `kube-public/k2s-cluster-info`, configures persistent routes via `k2s-routes.service` (skipping subnets already directly connected), joins the cluster with `k2s.io/managed=true` and `k2s.io/node-type=HOST`, and applies optional annotations (`--ssh-user`, `--proxy`). When the control plane is behind `KubeSwitch` on a Windows host, `--host-ip` must be set to the Windows host's LAN IP (for `HOST` nodes) or `172.19.1.1` (for `VM-EXISTING` VMs on `KubeSwitch`).
 
 ### Option 2: Custom Linux Distribution (Pure `kubeadm join`)
 
@@ -477,14 +477,14 @@ Nodes provisioned outside K2s's Debian node packages can join with standard `kub
 nodeRegistration:
   kubeletExtraArgs:
     - name: node-labels
-      value: "k2s.io/managed=true,k2s.io/node-type=HOST,kubernetes.io/role=worker"
+      value: "k2s.io/managed=true,k2s.io/node-type=HOST"
 ```
 
 ### Automatic Host Pickup & Removal
 
-On a Windows K2s host, IPv4 forwarding is enabled proactively on physical interfaces and the `nodereconciler` service watches `Node` objects labeled `k2s.io/managed=true`, automatically programming Windows host routes, VFP rules (including active `cbr0` endpoints), and refreshing the `cluster.json` cache without running any `k2s` command.
+On a Windows K2s host (both standard and `--linux-only` setups), IPv4 forwarding is enabled proactively on physical interfaces and the `nodereconciler` service watches `Node` objects labeled `k2s.io/managed=true`, automatically programming Windows host routes, VFP rules (including active `cbr0` endpoints), and refreshing the `cluster.json` cache without running any `k2s` command.
 
-SSH credentials (`k2s.io/ssh-user`) are optional: pod networking, `k2s status`, `k2s start`/`stop`, and cluster-side removal work without SSH. Host-initiated remote operations (`k2s image --node`, `k2s system dump`/`upgrade`, SSH-based addon storage placement) require `k2s.io/ssh-user` and an authorized K2s SSH key.
+SSH credentials (`k2s.io/ssh-user`) are optional: pod networking, `k2s status`, Windows host route start/stop, and cluster-side removal work without SSH. Remote operations on the worker (`k2s start`/`k2s stop` stopping or starting `kubelet`, `k2s image --node`, `k2s system dump`/`upgrade`, SSH-based addon storage placement, and remote `kubeadm reset` during removal) require `k2s.io/ssh-user` and an authorized K2s SSH key.
 
 To remove a self-joined node later (or an orphaned node whose Kubernetes `Node` object was already deleted), run:
 

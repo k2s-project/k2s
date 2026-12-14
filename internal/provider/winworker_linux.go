@@ -584,8 +584,9 @@ func readSetupNodes(configDir string) map[string]setupNodeEntry {
 type kubectlNodeList struct {
 	Items []struct {
 		Metadata struct {
-			Name   string            `json:"name"`
-			Labels map[string]string `json:"labels"`
+			Name        string            `json:"name"`
+			Labels      map[string]string `json:"labels"`
+			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
 		Status struct {
 			Addresses []struct {
@@ -667,8 +668,15 @@ func (c *winWorkerClient) discoverClusterNodes(ctx context.Context) ([]clusterNo
 		}
 
 		sshUser := ""
+		if item.Metadata.Labels[clusterconfig.LabelManaged] == clusterconfig.LabelManagedValue {
+			if rawUser := strings.TrimSpace(item.Metadata.Annotations[clusterconfig.AnnotationSSHUser]); clusterconfig.IsValidSSHUsername(rawUser) {
+				sshUser = rawUser
+			}
+		}
 		if sn, ok := setupNodes[strings.ToLower(strings.TrimSpace(item.Metadata.Name))]; ok {
-			sshUser = strings.TrimSpace(sn.Username)
+			if sshUser == "" {
+				sshUser = strings.TrimSpace(sn.Username)
+			}
 			if ip == "" {
 				ip = strings.TrimSpace(sn.IpAddress)
 			}

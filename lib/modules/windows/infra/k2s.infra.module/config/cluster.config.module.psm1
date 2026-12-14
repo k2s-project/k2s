@@ -15,9 +15,44 @@ $script:K2sLabelNodeType = 'k2s.io/node-type'
 $script:K2sAnnotationSshUser = 'k2s.io/ssh-user'
 $script:K2sAnnotationVmName = 'k2s.io/vm-name'
 $script:K2sAnnotationProxy = 'k2s.io/proxy'
+$script:K2sAnnotationStopped = 'k2s.io/stopped'
 
 function Get-ClusterDescriptorFilePath {
     return $clusterDescriptorFile
+}
+
+function Test-ValidSshUsername {
+    param ([string] $Username)
+    if ([string]::IsNullOrWhiteSpace($Username)) { return $false }
+    return ($Username -cmatch '^[a-zA-Z0-9._][a-zA-Z0-9._-]*$')
+}
+
+function Remove-ProxyCredentials {
+    param ([string] $ProxyUrl)
+    if ([string]::IsNullOrWhiteSpace($ProxyUrl)) { return '' }
+    $trimmed = $ProxyUrl.Trim()
+    if ($trimmed -notmatch '://') {
+        if ($trimmed -match '^.*@(.+)$') {
+            return $Matches[1]
+        }
+        return $trimmed
+    }
+    try {
+        $uri = [System.Uri]$trimmed
+        if ($uri.IsAbsoluteUri -and -not [string]::IsNullOrEmpty($uri.UserInfo)) {
+            $builder = [System.UriBuilder]$uri
+            $builder.UserName = ''
+            $builder.Password = ''
+            return $builder.Uri.AbsoluteUri.TrimEnd('/')
+        }
+        return $trimmed
+    }
+    catch {
+        if ($trimmed -match '^.*@(.+)$') {
+            return $Matches[1]
+        }
+        return $trimmed
+    }
 }
 
 function Invoke-K2sClusterConfigKubectl {
@@ -66,19 +101,22 @@ function ConvertFrom-K8sNodeToNodeConfig {
     if ($labels -and $labels.PSObject.Properties[$script:K2sLabelNodeType]) {
         $nodeType = [string]$labels.$($script:K2sLabelNodeType)
     }
-    elseif ($annotations -and $annotations.PSObject.Properties[$script:K2sLabelNodeType]) {
-        $nodeType = [string]$annotations.$($script:K2sLabelNodeType)
-    }
     if ([string]::IsNullOrWhiteSpace($nodeType)) {
         $nodeType = 'HOST'
     }
 
-    $username = if ($annotations -and $annotations.PSObject.Properties[$script:K2sAnnotationSshUser]) { [string]$annotations.$($script:K2sAnnotationSshUser) } else { '' }
+    $rawUser = if ($annotations -and $annotations.PSObject.Properties[$script:K2sAnnotationSshUser]) { ([string]$annotations.$($script:K2sAnnotationSshUser)).Trim() } else { '' }
+    $username = if (Test-ValidSshUsername -Username $rawUser) { $rawUser } else { '' }
+    if (-not [string]::IsNullOrWhiteSpace($rawUser) -and [string]::IsNullOrWhiteSpace($username)) {
+        Write-Log "[ClusterConfig] Ignoring invalid k2s.io/ssh-user annotation on node '$name'."
+    }
     $vmName = if ($annotations -and $annotations.PSObject.Properties[$script:K2sAnnotationVmName]) { [string]$annotations.$($script:K2sAnnotationVmName) } else { '' }
-    $proxy = if ($annotations -and $annotations.PSObject.Properties[$script:K2sAnnotationProxy]) { [string]$annotations.$($script:K2sAnnotationProxy) } else { '' }
+    $rawProxy = if ($annotations -and $annotations.PSObject.Properties[$script:K2sAnnotationProxy]) { [string]$annotations.$($script:K2sAnnotationProxy) } else { '' }
+    $proxy = Remove-ProxyCredentials -ProxyUrl $rawProxy
 
     $obj = [PSCustomObject]@{
         Name      = $name
+        Uid       = if ($K8sNode.metadata -and $K8sNode.metadata.uid) { [string]$K8sNode.metadata.uid } else { '' }
         IpAddress = $ipAddress
         Username  = $username
         NodeType  = $nodeType
@@ -101,32 +139,107 @@ function Set-K8sNodeMetadata {
         [string] $VmName = '',
         [string] $Proxy = ''
     )
-    if ([string]::IsNullOrWhiteSpace($Name)) { return }
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
     $k8sName = $Name.ToLower()
 
-    $labelArgs = @('label', 'node', $k8sName, "$($script:K2sLabelManaged)=true", '--overwrite')
+    $labels = @{ $script:K2sLabelManaged = 'true' }
     if (-not [string]::IsNullOrWhiteSpace($NodeType)) {
-        $labelArgs += "$($script:K2sLabelNodeType)=$NodeType"
+        $labels[$script:K2sLabelNodeType] = $NodeType
     }
-    [void](Invoke-K2sClusterConfigKubectl -Params $labelArgs)
 
-    $annotateArgs = @('annotate', 'node', $k8sName, '--overwrite')
-    $hasAnnotations = $false
-    if (-not [string]::IsNullOrWhiteSpace($Username)) {
-        $annotateArgs += "$($script:K2sAnnotationSshUser)=$Username"
-        $hasAnnotations = $true
+    $annotations = @{}
+    if (Test-ValidSshUsername -Username $Username) {
+        $annotations[$script:K2sAnnotationSshUser] = $Username
     }
     if (-not [string]::IsNullOrWhiteSpace($VmName)) {
-        $annotateArgs += "$($script:K2sAnnotationVmName)=$VmName"
-        $hasAnnotations = $true
+        $annotations[$script:K2sAnnotationVmName] = $VmName
     }
-    if (-not [string]::IsNullOrWhiteSpace($Proxy)) {
-        $annotateArgs += "$($script:K2sAnnotationProxy)=$Proxy"
-        $hasAnnotations = $true
+    $sanitizedProxy = Remove-ProxyCredentials -ProxyUrl $Proxy
+    if (-not [string]::IsNullOrWhiteSpace($sanitizedProxy)) {
+        $annotations[$script:K2sAnnotationProxy] = $sanitizedProxy
     }
-    if ($hasAnnotations) {
-        [void](Invoke-K2sClusterConfigKubectl -Params $annotateArgs)
+
+    $patchObj = @{ metadata = @{ labels = $labels } }
+    if ($annotations.Count -gt 0) {
+        $patchObj.metadata['annotations'] = $annotations
     }
+
+    $kubeToolsPath = Get-KubeToolsPath
+    $kubectlExe = Join-Path $kubeToolsPath 'kubectl.exe'
+    if (-not (Test-Path -LiteralPath $kubectlExe -PathType Leaf)) {
+        return $false
+    }
+    $tmpFile = $null
+    try {
+        $tmpFile = [System.IO.Path]::GetTempFileName()
+        $patchJson = $patchObj | ConvertTo-Json -Depth 5 -Compress
+        [System.IO.File]::WriteAllText($tmpFile, $patchJson, [System.Text.UTF8Encoding]::new($false))
+        & $kubectlExe patch node $k8sName --type=merge --patch-file $tmpFile 2>$null | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    }
+    catch {
+        return $false
+    }
+    finally {
+        if ($tmpFile -and (Test-Path -LiteralPath $tmpFile)) {
+            Remove-Item -LiteralPath $tmpFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Set-K8sNodeStoppedAnnotation {
+    param (
+        [Parameter(Mandatory = $true)]
+        [string] $Name,
+        [switch] $Stopped
+    )
+    if ([string]::IsNullOrWhiteSpace($Name)) { return }
+    $k8sName = $Name.ToLower()
+    if ($Stopped) {
+        [void](Invoke-K2sClusterConfigKubectl -Params @('annotate', 'node', $k8sName, "$($script:K2sAnnotationStopped)=true", '--overwrite'))
+    } else {
+        [void](Invoke-K2sClusterConfigKubectl -Params @('annotate', 'node', $k8sName, "$($script:K2sAnnotationStopped)-"))
+    }
+}
+
+function Test-IsManagedOrLegacyNode {
+    param (
+        [Parameter(Mandatory = $true)]
+        [string] $NodeName
+    )
+    $k8sName = $NodeName.ToLower()
+    $clusterFilePath = Get-ClusterDescriptorFilePath
+    $cachedEntry = $null
+    $json = Get-JsonContent -FilePath $clusterFilePath
+    if ($json -and $json.nodes) {
+        $cachedEntry = @($json.nodes | Where-Object { $_.Name -ieq $k8sName }) | Select-Object -First 1
+    }
+
+    $existingRaw = Invoke-K2sClusterConfigKubectl -Params @('get', 'node', $k8sName, '-o', 'json')
+    if ([string]::IsNullOrWhiteSpace($existingRaw)) {
+        if ($null -ne $cachedEntry) { return 'LegacyAbsent' }
+        return 'NotFound'
+    }
+
+    try {
+        $existingObj = $existingRaw | ConvertFrom-Json
+        $labels = if ($existingObj.metadata) { $existingObj.metadata.labels } else { $null }
+        if ($labels -and $labels.$($script:K2sLabelManaged) -eq 'true') {
+            return 'Managed'
+        }
+        $isControlPlane = ($labels -and $null -ne $labels.PSObject.Properties['node-role.kubernetes.io/control-plane'])
+        $isWindows = ($labels -and ([string]$labels.'kubernetes.io/os') -ieq 'windows')
+        if ($isControlPlane -or $isWindows) {
+            return 'Unmanaged'
+        }
+    }
+    catch {
+        return 'Unmanaged'
+    }
+
+    $hasRecordedUid = ($null -ne $cachedEntry -and $cachedEntry.PSObject.Properties['Uid'] -and -not [string]::IsNullOrWhiteSpace([string]$cachedEntry.Uid))
+    if ($null -ne $cachedEntry -and -not $hasRecordedUid) { return 'Legacy' }
+    return 'Unmanaged'
 }
 
 function Sync-NodeConfigCache {
@@ -163,16 +276,42 @@ function Get-AllNodeConfigs {
     if (-not [string]::IsNullOrWhiteSpace($raw)) {
         try {
             $parsed = $raw | ConvertFrom-Json
-            $mapped = @()
+            $byName = @{}
+            $apiMapped = @()
             if ($parsed -and $parsed.items) {
                 foreach ($item in @($parsed.items)) {
-                    $mapped += ConvertFrom-K8sNodeToNodeConfig -K8sNode $item
+                    $nodeObj = ConvertFrom-K8sNodeToNodeConfig -K8sNode $item
+                    $byName[$nodeObj.Name.ToLower()] = $nodeObj
+                    $apiMapped += $nodeObj
                 }
             }
-            if ($mapped.Count -gt 0) {
-                Sync-NodeConfigCache -Nodes $mapped
-                return $mapped
+            if ($apiMapped.Count -gt 0) {
+                Sync-NodeConfigCache -Nodes $apiMapped
             }
+
+            $clusterFilePath = Get-ClusterDescriptorFilePath
+            $cachedJson = Get-JsonContent -FilePath $clusterFilePath
+            if ($cachedJson -and $cachedJson.nodes) {
+                foreach ($legacy in @($cachedJson.nodes)) {
+                    if (-not $legacy.Name) { continue }
+                    $key = ([string]$legacy.Name).ToLower()
+                    if ($byName.ContainsKey($key)) { continue }
+                    if ($legacy.PSObject.Properties['Uid'] -and -not [string]::IsNullOrWhiteSpace([string]$legacy.Uid)) { continue }
+                    $liveRaw = Invoke-K2sClusterConfigKubectl -Params @('get', 'node', $key, '-o', 'json')
+                    if ([string]::IsNullOrWhiteSpace($liveRaw)) { continue }
+                    try {
+                        $liveObj = $liveRaw | ConvertFrom-Json
+                        $liveLabels = if ($liveObj.metadata) { $liveObj.metadata.labels } else { $null }
+                        if ($liveLabels -and ($null -ne $liveLabels.PSObject.Properties['node-role.kubernetes.io/control-plane'] -or ([string]$liveLabels.'kubernetes.io/os') -ieq 'windows')) {
+                            continue
+                        }
+                        $byName[$key] = $legacy
+                    }
+                    catch {
+                    }
+                }
+            }
+            return @($byName.Values)
         }
         catch {
             Write-Log "[ClusterConfig] Failed to parse Kubernetes nodes JSON; falling back to cluster.json cache: $($_.Exception.Message)"
@@ -193,23 +332,37 @@ function Sync-LegacyClusterConfigToApi {
     foreach ($entry in @($json.nodes)) {
         if (-not $entry.Name) { continue }
         $k8sName = ([string]$entry.Name).ToLower()
+        $recordedUid = if ($entry.PSObject.Properties['Uid']) { [string]$entry.Uid } else { '' }
         $existingRaw = Invoke-K2sClusterConfigKubectl -Params @('get', 'node', $k8sName, '-o', 'json')
         if ([string]::IsNullOrWhiteSpace($existingRaw)) {
             Write-Log "[ClusterConfig] Migration: node '$k8sName' from cluster.json not found in Kubernetes API; skipping."
             continue
         }
+        $vmName = if ($entry.PSObject.Properties['VmName']) { [string]$entry.VmName } else { '' }
+        $alreadyMigrated = $false
+        $ineligible = $false
         try {
             $existingObj = $existingRaw | ConvertFrom-Json
-            if ($existingObj.metadata -and $existingObj.metadata.labels -and $existingObj.metadata.labels.$($script:K2sLabelManaged) -eq 'true') {
-                continue
+            $liveLabels = if ($existingObj.metadata) { $existingObj.metadata.labels } else { $null }
+            $liveUid = if ($existingObj.metadata -and $existingObj.metadata.uid) { [string]$existingObj.metadata.uid } else { '' }
+            $isControlPlane = ($liveLabels -and $null -ne $liveLabels.PSObject.Properties['node-role.kubernetes.io/control-plane'])
+            $isWindows = ($liveLabels -and ([string]$liveLabels.'kubernetes.io/os') -ieq 'windows')
+            $uidMismatch = (-not [string]::IsNullOrWhiteSpace($recordedUid) -and $recordedUid -ne $liveUid)
+            if ($isControlPlane -or $isWindows -or $uidMismatch) {
+                $ineligible = $true
             }
+            $hasManaged = ($liveLabels -and $liveLabels.$($script:K2sLabelManaged) -eq 'true')
+            $hasUser = ([string]::IsNullOrWhiteSpace([string]$entry.Username) -or ($existingObj.metadata.annotations -and $existingObj.metadata.annotations.$($script:K2sAnnotationSshUser)))
+            $hasVm = ([string]::IsNullOrWhiteSpace($vmName) -or ($existingObj.metadata.annotations -and $existingObj.metadata.annotations.$($script:K2sAnnotationVmName)))
+            $alreadyMigrated = ($hasManaged -and $hasUser -and $hasVm)
         }
         catch {
-            # Proceed with applying metadata if JSON parsing fails.
+            $ineligible = $true
         }
-        $vmName = if ($entry.PSObject.Properties['VmName']) { [string]$entry.VmName } else { '' }
-        Set-K8sNodeMetadata -Name $k8sName -NodeType ([string]$entry.NodeType) -Username ([string]$entry.Username) -VmName $vmName -Proxy ([string]$entry.Proxy)
-        Write-Log "[ClusterConfig] Migrated legacy cluster.json metadata for node '$k8sName' to Kubernetes Node labels/annotations."
+        if ($ineligible -or $alreadyMigrated) { continue }
+        if (Set-K8sNodeMetadata -Name $k8sName -NodeType ([string]$entry.NodeType) -Username ([string]$entry.Username) -VmName $vmName -Proxy ([string]$entry.Proxy)) {
+            Write-Log "[ClusterConfig] Migrated legacy cluster.json metadata for node '$k8sName' to Kubernetes Node labels/annotations."
+        }
     }
 }
 
@@ -224,23 +377,31 @@ function Publish-K2sClusterInfoConfigMap {
         [string] $FlannelBackend = 'host-gw',
         [string] $MirrorRegistriesJson = '[]'
     )
-    $dataArgs = @()
-    if (-not [string]::IsNullOrWhiteSpace($HostIp)) { $dataArgs += "--from-literal=hostIP=$HostIp" }
-    if (-not [string]::IsNullOrWhiteSpace($KubeSwitchIP)) { $dataArgs += "--from-literal=kubeSwitchIP=$KubeSwitchIP" }
-    if (-not [string]::IsNullOrWhiteSpace($ApiServerEndpoint)) { $dataArgs += "--from-literal=apiServerEndpoint=$ApiServerEndpoint" }
-    if (-not [string]::IsNullOrWhiteSpace($ControlPlaneCIDR)) { $dataArgs += "--from-literal=controlPlaneCIDR=$ControlPlaneCIDR" }
-    if (-not [string]::IsNullOrWhiteSpace($ClusterPodCIDR)) { $dataArgs += "--from-literal=clusterPodCIDR=$ClusterPodCIDR" }
-    if (-not [string]::IsNullOrWhiteSpace($ServicesCIDR)) { $dataArgs += "--from-literal=servicesCIDR=$ServicesCIDR" }
-    if (-not [string]::IsNullOrWhiteSpace($FlannelBackend)) { $dataArgs += "--from-literal=flannelBackend=$FlannelBackend" }
-    if (-not [string]::IsNullOrWhiteSpace($MirrorRegistriesJson)) { $dataArgs += "--from-literal=mirrorRegistries=$MirrorRegistriesJson" }
-    if ($dataArgs.Count -eq 0) { return }
-
-    $yaml = Invoke-K2sClusterConfigKubectl -Params (@('create', 'configmap', 'k2s-cluster-info', '-n', 'kube-public') + $dataArgs + @('--dry-run=client', '-o', 'yaml'))
-    if ([string]::IsNullOrWhiteSpace($yaml)) { return }
+    $data = @{}
+    if (-not [string]::IsNullOrWhiteSpace($HostIp)) { $data['hostIP'] = $HostIp }
+    if (-not [string]::IsNullOrWhiteSpace($KubeSwitchIP)) { $data['kubeSwitchIP'] = $KubeSwitchIP }
+    if (-not [string]::IsNullOrWhiteSpace($ApiServerEndpoint)) { $data['apiServerEndpoint'] = $ApiServerEndpoint }
+    if (-not [string]::IsNullOrWhiteSpace($ControlPlaneCIDR)) { $data['controlPlaneCIDR'] = $ControlPlaneCIDR }
+    if (-not [string]::IsNullOrWhiteSpace($ClusterPodCIDR)) { $data['clusterPodCIDR'] = $ClusterPodCIDR }
+    if (-not [string]::IsNullOrWhiteSpace($ServicesCIDR)) { $data['servicesCIDR'] = $ServicesCIDR }
+    if (-not [string]::IsNullOrWhiteSpace($FlannelBackend)) { $data['flannelBackend'] = $FlannelBackend }
+    if (-not [string]::IsNullOrWhiteSpace($MirrorRegistriesJson)) { $data['mirrorRegistries'] = $MirrorRegistriesJson }
+    if ($data.Count -eq 0) { return }
 
     $kubeToolsPath = Get-KubeToolsPath
     $kubectlExe = Join-Path $kubeToolsPath 'kubectl.exe'
-    $yaml | & $kubectlExe apply -f - 2>$null | Out-Null
+    if (-not (Test-Path -LiteralPath $kubectlExe -PathType Leaf)) { return }
+
+    $cmObj = @{
+        apiVersion = 'v1'
+        kind       = 'ConfigMap'
+        metadata   = @{
+            name      = 'k2s-cluster-info'
+            namespace = 'kube-public'
+        }
+        data       = $data
+    }
+    ($cmObj | ConvertTo-Json -Depth 5 -Compress) | & $kubectlExe apply -f - 2>$null | Out-Null
 
     $rbacYaml = @"
 apiVersion: rbac.authorization.k8s.io/v1
@@ -341,7 +502,6 @@ function Add-NodeConfig {
     
     $json.nodes += $newNode
     Save-JsonContent -JsonObject $json -FilePath $clusterFilePath
-    Set-K8sNodeMetadata -Name $Name -NodeType $NodeType -Username $Username -VmName $VmName -Proxy $Proxy
     Write-Log "Node '$Name' configuration added successfully."
 }
 
@@ -414,11 +574,13 @@ function Update-NodeConfig {
     )
     $targetName = if ($Updates.ContainsKey('Name') -and -not [string]::IsNullOrWhiteSpace($Updates['Name'])) { [string]$Updates['Name'] } else { $Name }
     $existingNode = Get-NodeConfig -NodeName $Name
-    $nodeType = if ($Updates.ContainsKey('NodeType')) { [string]$Updates['NodeType'] } elseif ($existingNode) { [string]$existingNode.NodeType } else { '' }
-    $username = if ($Updates.ContainsKey('Username')) { [string]$Updates['Username'] } elseif ($existingNode) { [string]$existingNode.Username } else { '' }
-    $vmName = if ($Updates.ContainsKey('VmName')) { [string]$Updates['VmName'] } elseif ($existingNode -and $existingNode.PSObject.Properties['VmName']) { [string]$existingNode.VmName } else { '' }
-    $proxy = if ($Updates.ContainsKey('Proxy')) { [string]$Updates['Proxy'] } elseif ($existingNode) { [string]$existingNode.Proxy } else { '' }
-    Set-K8sNodeMetadata -Name $targetName -NodeType $nodeType -Username $username -VmName $vmName -Proxy $proxy
+    if ($null -ne $existingNode) {
+        $nodeType = if ($Updates.ContainsKey('NodeType')) { [string]$Updates['NodeType'] } else { [string]$existingNode.NodeType }
+        $username = if ($Updates.ContainsKey('Username')) { [string]$Updates['Username'] } else { [string]$existingNode.Username }
+        $vmName = if ($Updates.ContainsKey('VmName')) { [string]$Updates['VmName'] } elseif ($existingNode.PSObject.Properties['VmName']) { [string]$existingNode.VmName } else { '' }
+        $proxy = if ($Updates.ContainsKey('Proxy')) { [string]$Updates['Proxy'] } else { [string]$existingNode.Proxy }
+        [void](Set-K8sNodeMetadata -Name $targetName -NodeType $nodeType -Username $username -VmName $vmName -Proxy $proxy)
+    }
 
     $clusterFilePath = Get-ClusterDescriptorFilePath
     $json = Get-JsonContent -FilePath $clusterFilePath
@@ -450,4 +612,5 @@ function Update-NodeConfig {
 Export-ModuleMember -Function Add-NodeConfig, Remove-NodeConfig,
 Get-NodeConfig, Get-AllNodeConfigs, Update-NodeConfig,
 Get-ClusterDescriptorFilePath, Set-K8sNodeMetadata,
+Set-K8sNodeStoppedAnnotation, Test-IsManagedOrLegacyNode,
 Sync-LegacyClusterConfigToApi, Publish-K2sClusterInfoConfigMap

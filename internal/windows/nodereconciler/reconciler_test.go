@@ -5,6 +5,7 @@ package nodereconciler_test
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -33,8 +34,11 @@ type fakeHostNetworking struct {
 	forwardedIPs      []string
 	removedLoopback   []string
 	addedRoutes       map[string]string
+	ensureRouteCalls  int
 	deletedRoutes     []string
+	deletedVfpRules   []string
 	hnsReconcileCount int
+	hnsErr            error
 }
 
 func (f *fakeHostNetworking) EnableIPv4ForwardingForTarget(targetIP string) error {
@@ -48,6 +52,7 @@ func (f *fakeHostNetworking) RemoveConflictingLoopbackRoute(podCIDR string) erro
 }
 
 func (f *fakeHostNetworking) EnsureStaticRoute(podCIDR, nextHopIP string) error {
+	f.ensureRouteCalls++
 	f.addedRoutes[podCIDR] = nextHopIP
 	return nil
 }
@@ -60,6 +65,11 @@ func (f *fakeHostNetworking) DeleteStaticRoute(podCIDR string) error {
 
 func (f *fakeHostNetworking) ReconcileExistingHnsEndpoints() error {
 	f.hnsReconcileCount++
+	return f.hnsErr
+}
+
+func (f *fakeHostNetworking) DeleteVfpRuleOnHnsEndpoints(ruleName string) error {
+	f.deletedVfpRules = append(f.deletedVfpRules, ruleName)
 	return nil
 }
 
@@ -110,7 +120,6 @@ var _ = Describe("Reconciler", func() {
 		Expect(fakeNet.addedRoutes).To(HaveKeyWithValue("172.20.3.0/24", "192.168.10.25"))
 		Expect(fakeNet.hnsReconcileCount).To(Equal(1))
 
-		// Verify VFP route was added with incremented priority
 		var vfp nodereconciler.VfpRoutesFile
 		raw, err := os.ReadFile(vfpRulesPath)
 		Expect(err).NotTo(HaveOccurred())
@@ -122,21 +131,34 @@ var _ = Describe("Reconciler", func() {
 			Priority: "201",
 		}))
 
-		// Verify hnsproxyconfig and other top-level keys in vfprules.json are preserved
 		var rawDoc map[string]json.RawMessage
 		Expect(json.Unmarshal(raw, &rawDoc)).To(Succeed())
 		Expect(rawDoc).To(HaveKey("hnsproxyconfig"))
 		Expect(string(rawDoc["hnsproxyconfig"])).To(ContainSubstring(`"inboundproxyport": "4143"`))
 
-		// Reconciling the same node again does not duplicate the VFP route
 		Expect(reconciler.ReconcileNode(node)).To(Succeed())
+		Expect(fakeNet.ensureRouteCalls).To(Equal(1))
+		Expect(fakeNet.hnsReconcileCount).To(Equal(1))
+		raw, err = os.ReadFile(vfpRulesPath)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(json.Unmarshal(raw, &vfp)).To(Succeed())
+		Expect(vfp.Routes).To(HaveLen(2))
+
+		// Simulate a concurrent writer dropping the worker's VFP route; resync should repair it.
+		vfp.Routes = vfp.Routes[:1]
+		reencoded, err := json.Marshal(vfp)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(os.WriteFile(vfpRulesPath, reencoded, 0644)).To(Succeed())
+
+		Expect(reconciler.ReconcileNode(node)).To(Succeed())
+		Expect(fakeNet.hnsReconcileCount).To(Equal(2))
 		raw, err = os.ReadFile(vfpRulesPath)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(json.Unmarshal(raw, &vfp)).To(Succeed())
 		Expect(vfp.Routes).To(HaveLen(2))
 	})
 
-	It("cleans up static and VFP routes when a managed node is deleted", func() {
+	It("cleans up static and VFP routes when a managed node is deleted while preserving cluster.json cache", func() {
 		node := &corev1.Node{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: "worker-to-delete",
@@ -154,12 +176,68 @@ var _ = Describe("Reconciler", func() {
 		Expect(reconciler.DeleteNode(node)).To(Succeed())
 
 		Expect(fakeNet.deletedRoutes).To(Equal([]string{"172.20.4.0/24"}))
+		Expect(fakeNet.deletedVfpRules).To(Equal([]string{"worker-to-delete"}))
 
 		var vfp nodereconciler.VfpRoutesFile
 		raw, err := os.ReadFile(vfpRulesPath)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(json.Unmarshal(raw, &vfp)).To(Succeed())
 		Expect(vfp.Routes).To(HaveLen(1))
+
+		cached, err := clusterconfig.Read(configDir)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cached.Nodes).To(HaveLen(1))
+		Expect(cached.Nodes[0].Name).To(Equal("worker-to-delete"))
+	})
+
+	It("does not delete a shared PodCIDR static route when another tracked node still uses it (rename)", func() {
+		oldNode := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "worker-old",
+				Labels: map[string]string{clusterconfig.LabelManaged: clusterconfig.LabelManagedValue},
+			},
+			Spec:   corev1.NodeSpec{PodCIDR: "172.20.7.0/24"},
+			Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "192.168.10.70"}}},
+		}
+		newNode := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "worker-new",
+				Labels: map[string]string{clusterconfig.LabelManaged: clusterconfig.LabelManagedValue},
+			},
+			Spec:   corev1.NodeSpec{PodCIDR: "172.20.7.0/24"},
+			Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "192.168.10.70"}}},
+		}
+
+		Expect(reconciler.ReconcileNode(oldNode)).To(Succeed())
+		Expect(reconciler.ReconcileNode(newNode)).To(Succeed())
+		Expect(reconciler.DeleteNode(oldNode)).To(Succeed())
+
+		Expect(fakeNet.deletedRoutes).To(BeEmpty())
+		Expect(fakeNet.addedRoutes).To(HaveKeyWithValue("172.20.7.0/24", "192.168.10.70"))
+	})
+
+	It("respects k2s.io/stopped=true and retries failed HNS endpoint reconciliation on resync", func() {
+		node := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "worker-pause",
+				Labels: map[string]string{clusterconfig.LabelManaged: clusterconfig.LabelManagedValue},
+			},
+			Spec:   corev1.NodeSpec{PodCIDR: "172.20.8.0/24"},
+			Status: corev1.NodeStatus{Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: "192.168.10.80"}}},
+		}
+
+		fakeNet.hnsErr = errors.New("hns busy")
+		Expect(reconciler.ReconcileNode(node)).To(Succeed())
+		Expect(fakeNet.hnsReconcileCount).To(Equal(1))
+
+		fakeNet.hnsErr = nil
+		Expect(reconciler.ReconcileNode(node)).To(Succeed())
+		Expect(fakeNet.hnsReconcileCount).To(Equal(2))
+
+		stoppedNode := node.DeepCopy()
+		stoppedNode.Annotations = map[string]string{clusterconfig.AnnotationStopped: "true"}
+		Expect(reconciler.ReconcileNode(stoppedNode)).To(Succeed())
+		Expect(fakeNet.deletedRoutes).To(Equal([]string{"172.20.8.0/24"}))
 	})
 
 	It("skips unmanaged nodes and preserves legacy unmigrated entries in cluster.json cache", func() {
@@ -191,12 +269,6 @@ var _ = Describe("Reconciler", func() {
 		cached, err := clusterconfig.Read(configDir)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cached.Nodes).To(HaveLen(2))
-
-		Expect(reconciler.DeleteNode(managedNode)).To(Succeed())
-		cachedAfterDelete, err := clusterconfig.Read(configDir)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(cachedAfterDelete.Nodes).To(HaveLen(1))
-		Expect(cachedAfterDelete.Nodes[0].Name).To(Equal("legacy-worker"))
 	})
 
 	It("skips reconciliation safely when PodCIDR or InternalIP is not yet assigned", func() {

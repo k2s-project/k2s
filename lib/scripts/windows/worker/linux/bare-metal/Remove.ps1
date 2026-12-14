@@ -28,6 +28,12 @@ $ErrorActionPreference = 'Stop'
 $installationPath = Get-KubePath
 Set-Location $installationPath
 
+$k8sFormattedNodeName = $NodeName.ToLower()
+$ownership = Test-IsManagedOrLegacyNode -NodeName $k8sFormattedNodeName
+if ($ownership -eq 'Unmanaged') {
+    throw "Refusing to remove node '$k8sFormattedNodeName': it is not a K2s-managed additional worker node."
+}
+
 $node = Get-NodeConfig -NodeName $NodeName
 
 if ($null -ne $node) {
@@ -40,11 +46,8 @@ if ($null -ne $node) {
     }
 }
 
-# check if the computer is already part of the cluster
-$k8sFormattedNodeName = $NodeName.ToLower()
-$clusterState = (Invoke-Kubectl -Params @('get', 'nodes', '-o', 'wide')).Output
-if ($clusterState -notmatch $k8sFormattedNodeName) {
-    Write-Log "The node '$k8sFormattedNodeName' is not part of the cluster."
+if ($ownership -eq 'NotFound' -and [string]::IsNullOrWhiteSpace($UserName) -and [string]::IsNullOrWhiteSpace($IpAddress)) {
+    throw "Node '$k8sFormattedNodeName' was not found in the Kubernetes API or cluster.json. Pass --ip-addr and --username to clean up an orphaned node."
 }
 
 $isNodeReachable = $false
@@ -65,7 +68,11 @@ if ($isNodeReachable) {
     }
 
     Write-Log 'Stop the worker node'
-    & "$PSScriptRoot\Stop.ps1" -AdditionalHooksDir $AdditionalHooksDir -ShowLogs:$ShowLogs -SkipHeaderDisplay:$SkipHeaderDisplay -NodeName $NodeName
+    try {
+        & "$PSScriptRoot\Stop.ps1" -AdditionalHooksDir $AdditionalHooksDir -ShowLogs:$ShowLogs -SkipHeaderDisplay:$SkipHeaderDisplay -NodeName $NodeName
+    } catch {
+        Write-Log "[WARN] Stop step during remove for '$NodeName' reported: $($_.Exception.Message). Continuing with node cleanup." -Console
+    }
 } else {
     try {
         Stop-LinuxWorkerNode -NodeName $k8sFormattedNodeName -AdditionalHooksDir $AdditionalHooksDir -SkipHeaderDisplay:$SkipHeaderDisplay

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -26,6 +27,7 @@ type OS string
 
 type Node struct {
 	Name      string   `json:"Name"`
+	Uid       string   `json:"Uid,omitempty"`
 	IpAddress string   `json:"IpAddress"`
 	Proxy     string   `json:"Proxy"`
 	Username  string   `json:"Username"`
@@ -74,7 +76,6 @@ func Read(configDir string) (*Cluster, error) {
 	return config, nil
 }
 
-// WriteCache atomically refreshes the local cluster.json read-only fallback cache.
 func WriteCache(configDir string, cluster *Cluster) error {
 	if configDir == "" || cluster == nil {
 		return nil
@@ -135,55 +136,60 @@ func MergeIntoCache(configDir string, apiNodes []Node) error {
 	return WriteCache(configDir, &Cluster{Nodes: merged})
 }
 
-// RemoveFromCache removes a single node entry by name from the local cluster.json cache
-// while keeping all other cached nodes intact.
-func RemoveFromCache(configDir, nodeName string) error {
-	if configDir == "" || nodeName == "" {
-		return nil
-	}
-	existing, err := Read(configDir)
-	if err != nil || existing == nil {
-		return err
-	}
-	filtered := make([]Node, 0, len(existing.Nodes))
-	removed := false
-	for _, n := range existing.Nodes {
-		if n.Name == nodeName {
-			removed = true
-			continue
-		}
-		filtered = append(filtered, n)
-	}
-	if !removed {
-		return nil
-	}
-	return WriteCache(configDir, &Cluster{Nodes: filtered})
-}
-
 // ReadFromClientOrCache queries the Kubernetes API for nodes labeled k2s.io/managed=true,
-// merges results into the local cluster.json cache on success, and falls back to cluster.json
-// if the API is unreachable or has no labeled nodes yet (e.g., before legacy migration).
+// merges in any still-live unmigrated legacy nodes from cluster.json, refreshes the cache,
+// and falls back to cluster.json only when the API is unreachable.
 func ReadFromClientOrCache(ctx context.Context, client kubernetes.Interface, configDir string) (*Cluster, error) {
 	if client != nil {
 		list, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{
 			LabelSelector: ManagedLabelSelector,
 		})
 		if err == nil {
-			if len(list.Items) > 0 {
-				nodes := make([]Node, 0, len(list.Items))
-				for _, item := range list.Items {
-					nodes = append(nodes, NodeFromK8s(item))
-				}
-				sort.Slice(nodes, func(i, j int) bool {
-					return nodes[i].Name < nodes[j].Name
-				})
-				if cacheErr := MergeIntoCache(configDir, nodes); cacheErr != nil {
+			byName := make(map[string]Node, len(list.Items))
+			apiNodes := make([]Node, 0, len(list.Items))
+			for _, item := range list.Items {
+				mapped := NodeFromK8s(item)
+				byName[strings.ToLower(mapped.Name)] = mapped
+				apiNodes = append(apiNodes, mapped)
+			}
+			if len(apiNodes) > 0 {
+				if cacheErr := MergeIntoCache(configDir, apiNodes); cacheErr != nil {
 					slog.Warn("[ClusterConfig] Failed to refresh cluster.json cache from Kubernetes API", "err", cacheErr)
 				}
-				return &Cluster{Nodes: nodes}, nil
 			}
-			// Fall back to cache when no labeled nodes exist yet (preserves unmigrated cluster.json).
-			return Read(configDir)
+
+			// Retain live unmigrated legacy workers (no Uid recorded yet) while excluding deleted or replaced nodes.
+			if cached, readErr := Read(configDir); readErr == nil && cached != nil {
+				for _, legacy := range cached.Nodes {
+					key := strings.ToLower(strings.TrimSpace(legacy.Name))
+					if key == "" || legacy.Uid != "" {
+						continue
+					}
+					if _, exists := byName[key]; exists {
+						continue
+					}
+					liveNode, getErr := client.CoreV1().Nodes().Get(ctx, key, metav1.GetOptions{})
+					if getErr != nil {
+						continue
+					}
+					if _, isCP := liveNode.Labels["node-role.kubernetes.io/control-plane"]; isCP {
+						continue
+					}
+					if strings.EqualFold(liveNode.Labels["kubernetes.io/os"], OsTypeWindows) {
+						continue
+					}
+					byName[key] = legacy
+				}
+			}
+
+			nodes := make([]Node, 0, len(byName))
+			for _, n := range byName {
+				nodes = append(nodes, n)
+			}
+			sort.Slice(nodes, func(i, j int) bool {
+				return nodes[i].Name < nodes[j].Name
+			})
+			return &Cluster{Nodes: nodes}, nil
 		}
 		slog.Warn("[ClusterConfig] Kubernetes API unreachable when reading additional nodes; falling back to cluster.json cache", "err", err)
 	}
@@ -191,8 +197,6 @@ func ReadFromClientOrCache(ctx context.Context, client kubernetes.Interface, con
 	return Read(configDir)
 }
 
-// ReadFromKubeconfigOrCache builds a client-go clientset from kubeconfigPath and queries the
-// Kubernetes API first, falling back to cluster.json if the kubeconfig or API is unavailable.
 func ReadFromKubeconfigOrCache(ctx context.Context, kubeconfigPath, configDir string) (*Cluster, error) {
 	if kubeconfigPath != "" {
 		restCfg, err := clientcmd.BuildConfigFromFlags("", kubeconfigPath)

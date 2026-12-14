@@ -4,14 +4,11 @@
 package start
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	contracts "github.com/k2s-project/k2s/internal/contracts/config"
 
@@ -29,7 +26,6 @@ import (
 
 	cc "github.com/k2s-project/k2s/internal/core/clusterconfig"
 	"github.com/k2s-project/k2s/internal/core/config"
-	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/provider"
 )
 
@@ -196,15 +192,8 @@ func printStartBanner(targetNodeName string) {
 	pterm.Printfln("🤖 Starting K2s on %s", utils.Platform())
 }
 
-func readClusterConfig(cmdCtx *common.CmdContext) (*cc.Cluster, error) {
-	kubeconfigPath := filepath.Join(cmdCtx.Config().Host().KubeConfig().CurrentDir(), definitions.KubeconfigName)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	return cc.ReadFromKubeconfigOrCache(ctx, kubeconfigPath, cmdCtx.Config().Host().K2sSetupConfigDir())
-}
-
 func startNodeByName(cmdCtx *common.CmdContext, flags *pflag.FlagSet, nodeName string) error {
-	clusterConfig, err := readClusterConfig(cmdCtx)
+	clusterConfig, err := common.ReadClusterConfig(cmdCtx)
 	if err != nil {
 		return err
 	}
@@ -232,7 +221,7 @@ func findNodeByName(nodes []cc.Node, nodeName string) (cc.Node, bool) {
 }
 
 func startAdditionalNodes(cmdCtx *common.CmdContext, flags *pflag.FlagSet, config *cconfig.K2sRuntimeConfig) error {
-	clusterConfig, err := readClusterConfig(cmdCtx)
+	clusterConfig, err := common.ReadClusterConfig(cmdCtx)
 	if err != nil {
 		return err
 	}

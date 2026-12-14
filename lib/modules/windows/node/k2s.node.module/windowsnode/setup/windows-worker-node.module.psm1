@@ -11,18 +11,11 @@ Import-Module $infraModule, $clusterModule, $httpProxyModule
 
 
 function Enable-HostPhysicalIPv4Forwarding {
-    <#
-    .SYNOPSIS
-        Proactively enables IPv4 forwarding on active physical Windows host NICs.
-    .DESCRIPTION
-        Allows self-joining bare-metal Linux nodes on the LAN to reach the control-plane
-        API server (behind KubeSwitch) during 'kubeadm join' without running any k2s command
-        on the Windows host beforehand.
-    #>
+    param (
+        [array] $PhysicalSubnets = @()
+    )
     try {
-        $loopbackAdapter = Get-L2BridgeName
-        $physicalSubnets = @(Get-PhysicalNetworkSubnets -ExcludeNetworkInterfaceName $loopbackAdapter)
-        foreach ($subnet in $physicalSubnets) {
+        foreach ($subnet in $PhysicalSubnets) {
             if (-not [string]::IsNullOrWhiteSpace($subnet.InterfaceName)) {
                 netsh int ipv4 set int "$($subnet.InterfaceName)" forwarding=enabled 2>$null | Out-Null
                 Write-Log "[NodeReconciler] Enabled IPv4 forwarding on physical interface '$($subnet.InterfaceName)'"
@@ -38,21 +31,22 @@ function Invoke-PostClusterSelfJoinSetup {
         [switch] $MigrateLegacyConfig
     )
     try {
-        Enable-HostPhysicalIPv4Forwarding
+        $loopbackAdapter = Get-L2BridgeName
+        $physicalSubnets = @()
+        try {
+            $physicalSubnets = @(Get-PhysicalNetworkSubnets -ExcludeNetworkInterfaceName $loopbackAdapter)
+        } catch {
+        }
+
+        Enable-HostPhysicalIPv4Forwarding -PhysicalSubnets $physicalSubnets
 
         $mirrors = @(Get-MirrorRegistries)
         $mirrorJson = if ($mirrors.Count -gt 0) { ConvertTo-Json -InputObject $mirrors -Compress } else { '[]' }
 
         $kubeSwitchIp = Get-ConfiguredKubeSwitchIP
         $hostIp = $kubeSwitchIp
-        try {
-            $loopbackAdapter = Get-L2BridgeName
-            $physicalSubnets = @(Get-PhysicalNetworkSubnets -ExcludeNetworkInterfaceName $loopbackAdapter)
-            if ($physicalSubnets.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($physicalSubnets[0].IPAddress)) {
-                $hostIp = [string]$physicalSubnets[0].IPAddress
-            }
-        } catch {
-            # Fall back to KubeSwitch IP if no physical subnet is detected.
+        if ($physicalSubnets.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($physicalSubnets[0].IPAddress)) {
+            $hostIp = [string]$physicalSubnets[0].IPAddress
         }
 
         $masterIp = Get-ConfiguredIPControlPlane
@@ -720,6 +714,7 @@ Export-ModuleMember -Function Add-WindowsWorkerNodeOnWindowsHost,
 Remove-WindowsWorkerNodeOnWindowsHost,
 Start-WindowsWorkerNodeOnWindowsHost,
 Stop-WindowsWorkerNodeOnWindowsHost,
+Invoke-PostClusterSelfJoinSetup,
 Wait-NetworkL2BridgeReady,
 Test-NetworkL2BridgeReady,
 Write-NetworkL2BridgeDiagnostics,

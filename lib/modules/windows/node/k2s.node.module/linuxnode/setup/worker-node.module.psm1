@@ -377,8 +377,7 @@ function Add-LinuxWorkerNode {
         $k8sFormattedNodeName = $NodeName.ToLower()
         Join-LinuxNode -NodeName $k8sFormattedNodeName.ToLower() -NodeUserName $UserName -NodeIpAddress $IpAddress -PreStepHook $doBeforeJoining
 
-        # Now that the Node object exists in the Kubernetes API, persist k2s.io labels and annotations.
-        Set-K8sNodeMetadata -Name $k8sFormattedNodeName -NodeType $NodeType -Username $UserName -VmName $VmName -Proxy $Proxy
+        [void](Set-K8sNodeMetadata -Name $k8sFormattedNodeName -NodeType $NodeType -Username $UserName -VmName $VmName -Proxy $Proxy)
 
         # For bare-metal (HOST) nodes, create persistent routes so they survive reboots
         if ($NodeType -eq 'HOST') {
@@ -434,22 +433,27 @@ function Remove-LinuxWorkerNode {
     # Best-effort: an orphaned/unreachable node must not block config removal (#2789).
     if ($SkipRemoteCleanup) {
         Write-Log "[NodeRemove] SkipRemoteCleanup set (node/VM unreachable or no SSH credentials) - performing cluster-side cleanup only for '$NodeName'" -Console
-        try {
-            $clusterState = (Invoke-Kubectl -Params @('get', 'nodes', '-o', 'wide')).Output
-            if ($clusterState -match $k8sFormattedNodeName) {
-                (Invoke-Kubectl -Params @('drain', $k8sFormattedNodeName, '--ignore-daemonsets', '--delete-emptydir-data', '--force', '--timeout=30s')).Output | Write-Log
-                (Invoke-Kubectl -Params @('delete', 'node', $k8sFormattedNodeName, '--ignore-not-found')).Output | Write-Log
-                Write-Log "[NodeRemove] Removed node '$k8sFormattedNodeName' from Kubernetes API" -Console
-            }
+        $getNodeResult = Invoke-Kubectl -Params @('get', 'node', $k8sFormattedNodeName, '--ignore-not-found', '-o', 'name')
+        if (-not $getNodeResult.Success) {
+            throw "[NodeRemove] Failed to query node '$k8sFormattedNodeName' from Kubernetes API: $($getNodeResult.Output)"
         }
-        catch {
-            Write-Log "[NodeRemove] Cluster-side node delete for '$k8sFormattedNodeName' reported: $($_.Exception.Message)" -Console
+        if (-not [string]::IsNullOrWhiteSpace(($getNodeResult.Output -join ''))) {
+            (Invoke-Kubectl -Params @('drain', $k8sFormattedNodeName, '--ignore-daemonsets', '--delete-emptydir-data', '--force', '--timeout=30s')).Output | Write-Log
+            $deleteResult = Invoke-Kubectl -Params @('delete', 'node', $k8sFormattedNodeName, '--ignore-not-found')
+            $deleteResult.Output | Write-Log
+            if (-not $deleteResult.Success) {
+                throw "[NodeRemove] Failed to delete node '$k8sFormattedNodeName' from Kubernetes API: $($deleteResult.Output)"
+            }
+            Write-Log "[NodeRemove] Removed node '$k8sFormattedNodeName' from Kubernetes API" -Console
         }
     }
     else {
         try {
-            $clusterState = (Invoke-Kubectl -Params @('get', 'nodes', '-o', 'wide')).Output
-            if ($clusterState -match $k8sFormattedNodeName) {
+            $getNodeResult = Invoke-Kubectl -Params @('get', 'node', $k8sFormattedNodeName, '--ignore-not-found', '-o', 'name')
+            if (-not $getNodeResult.Success) {
+                throw "[NodeRemove] Failed to query node '$k8sFormattedNodeName' from Kubernetes API: $($getNodeResult.Output)"
+            }
+            if (-not [string]::IsNullOrWhiteSpace(($getNodeResult.Output -join ''))) {
                 Remove-LinuxNode -NodeName $k8sFormattedNodeName -NodeUserName $UserName -NodeIpAddress $IpAddress -PostStepHook $doAfterRemoving
                 Write-Log "Removed node from the cluster" -Console
             } else {
@@ -500,6 +504,7 @@ function Start-LinuxWorkerNode {
         }
     }
 
+    Set-K8sNodeStoppedAnnotation -Name $NodeName -Stopped:$false
     $clusterCIDRWorker = Get-ClusterCIDRWorker -NodeName $NodeName -ObtainCIDR:$ObtainCIDR
     Add-RouteToLinuxWorkerNode -NodeName $NodeName -IpAddress $IpAddress -ClusterCIDRWorker $clusterCIDRWorker
     Add-WorkerVFPRoute -NodeName $NodeName -ClusterCIDRWorker $clusterCIDRWorker
@@ -526,6 +531,7 @@ function Stop-LinuxWorkerNode {
 
     )
 
+    Set-K8sNodeStoppedAnnotation -Name $NodeName -Stopped:$true
     $clusterCIDRWorker = Get-ClusterCIDRWorker -NodeName $NodeName
     Remove-RouteToLinuxWorkerNode -NodeName $NodeName -ClusterCIDRWorker $clusterCIDRWorker
     Remove-VfpRoute -Name $NodeName

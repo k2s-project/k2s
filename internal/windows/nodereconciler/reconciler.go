@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -33,6 +32,7 @@ type HostNetworking interface {
 	EnsureStaticRoute(podCIDR, nextHopIP string) error
 	DeleteStaticRoute(podCIDR string) error
 	ReconcileExistingHnsEndpoints() error
+	DeleteVfpRuleOnHnsEndpoints(ruleName string) error
 }
 
 type VfpRoute struct {
@@ -56,9 +56,9 @@ type Config struct {
 }
 
 type nodeState struct {
-	podCIDR   string
-	ipAddress string
-	node      clusterconfig.Node
+	node         clusterconfig.Node
+	routeApplied bool
+	vfpApplied   bool
 }
 
 // Reconciler watches Kubernetes Nodes labeled k2s.io/managed=true and keeps Windows host
@@ -82,8 +82,18 @@ func New(cfg Config, hostNet HostNetworking) *Reconciler {
 	}
 }
 
-// ReconcileNode ensures host forwarding, Loopbackk2s conflict removal, static route,
-// VFP route, and cluster.json cache entry are up to date for a managed node.
+func (r *Reconciler) isPodCIDRUsedByOtherLocked(excludeName, podCIDR string) bool {
+	if podCIDR == "" {
+		return false
+	}
+	for name, st := range r.nodes {
+		if name != excludeName && st.routeApplied && st.node.PodCIDR == podCIDR {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Reconciler) ReconcileNode(k8sNode *corev1.Node) error {
 	if k8sNode == nil {
 		return nil
@@ -92,6 +102,11 @@ func (r *Reconciler) ReconcileNode(k8sNode *corev1.Node) error {
 		slog.Debug("[NodeReconciler] Skipping unmanaged node", "node", k8sNode.Name)
 		return nil
 	}
+
+	if k8sNode.Annotations[clusterconfig.AnnotationStopped] == "true" {
+		return r.pauseNode(k8sNode)
+	}
+
 	mapped := clusterconfig.NodeFromK8s(*k8sNode)
 	if mapped.PodCIDR == "" || mapped.IpAddress == "" {
 		slog.Debug("[NodeReconciler] Skipping node without PodCIDR or InternalIP", "node", mapped.Name, "podCIDR", mapped.PodCIDR, "ip", mapped.IpAddress)
@@ -102,22 +117,52 @@ func (r *Reconciler) ReconcileNode(k8sNode *corev1.Node) error {
 	defer r.mu.Unlock()
 
 	prev, hadPrev := r.nodes[mapped.Name]
-	if hadPrev && prev.podCIDR != "" && prev.podCIDR != mapped.PodCIDR {
-		if err := r.hostNet.DeleteStaticRoute(prev.podCIDR); err != nil {
-			slog.Warn("[NodeReconciler] Failed to delete previous static route", "node", mapped.Name, "podCIDR", prev.podCIDR, "err", err)
+	unchanged := hadPrev && prev.routeApplied &&
+		prev.node.PodCIDR == mapped.PodCIDR &&
+		prev.node.IpAddress == mapped.IpAddress
+
+	if unchanged && prev.vfpApplied {
+		vfpChanged, vfpErr := r.ensureVfpRouteLocked(mapped.Name, mapped.PodCIDR)
+		if vfpErr != nil {
+			return fmt.Errorf("verify VFP route for %s: %w", mapped.Name, vfpErr)
+		}
+		if vfpChanged {
+			if err := r.hostNet.ReconcileExistingHnsEndpoints(); err != nil {
+				slog.Warn("[NodeReconciler] Failed to repair existing HNS endpoints; will retry on resync", "node", mapped.Name, "err", err)
+				prev.vfpApplied = false
+			}
+			prev.node = mapped
+			r.nodes[mapped.Name] = prev
+			r.syncCacheLocked()
+			return nil
+		}
+		if prev.node != mapped {
+			prev.node = mapped
+			r.nodes[mapped.Name] = prev
+			r.syncCacheLocked()
+		}
+		return nil
+	}
+
+	if hadPrev && prev.node.PodCIDR != "" && prev.node.PodCIDR != mapped.PodCIDR &&
+		!r.isPodCIDRUsedByOtherLocked(mapped.Name, prev.node.PodCIDR) {
+		if err := r.hostNet.DeleteStaticRoute(prev.node.PodCIDR); err != nil {
+			slog.Warn("[NodeReconciler] Failed to delete previous static route", "node", mapped.Name, "podCIDR", prev.node.PodCIDR, "err", err)
 		}
 	}
 
-	if err := r.hostNet.EnableIPv4ForwardingForTarget(mapped.IpAddress); err != nil {
-		return fmt.Errorf("enable IPv4 forwarding for %s (%s): %w", mapped.Name, mapped.IpAddress, err)
-	}
+	if !unchanged {
+		if err := r.hostNet.EnableIPv4ForwardingForTarget(mapped.IpAddress); err != nil {
+			return fmt.Errorf("enable IPv4 forwarding for %s (%s): %w", mapped.Name, mapped.IpAddress, err)
+		}
 
-	if err := r.hostNet.RemoveConflictingLoopbackRoute(mapped.PodCIDR); err != nil {
-		slog.Warn("[NodeReconciler] Failed to remove conflicting Loopbackk2s route", "node", mapped.Name, "podCIDR", mapped.PodCIDR, "err", err)
-	}
+		if err := r.hostNet.RemoveConflictingLoopbackRoute(mapped.PodCIDR); err != nil {
+			slog.Warn("[NodeReconciler] Failed to remove conflicting Loopbackk2s route", "node", mapped.Name, "podCIDR", mapped.PodCIDR, "err", err)
+		}
 
-	if err := r.hostNet.EnsureStaticRoute(mapped.PodCIDR, mapped.IpAddress); err != nil {
-		return fmt.Errorf("ensure static route for %s (%s via %s): %w", mapped.Name, mapped.PodCIDR, mapped.IpAddress, err)
+		if err := r.hostNet.EnsureStaticRoute(mapped.PodCIDR, mapped.IpAddress); err != nil {
+			return fmt.Errorf("ensure static route for %s (%s via %s): %w", mapped.Name, mapped.PodCIDR, mapped.IpAddress, err)
+		}
 	}
 
 	vfpChanged, err := r.ensureVfpRouteLocked(mapped.Name, mapped.PodCIDR)
@@ -125,22 +170,54 @@ func (r *Reconciler) ReconcileNode(k8sNode *corev1.Node) error {
 		return fmt.Errorf("ensure VFP route for %s: %w", mapped.Name, err)
 	}
 
-	if vfpChanged || !hadPrev || prev.podCIDR != mapped.PodCIDR {
+	vfpApplied := prev.vfpApplied
+	if vfpChanged || !unchanged || !prev.vfpApplied {
 		if err := r.hostNet.ReconcileExistingHnsEndpoints(); err != nil {
-			slog.Warn("[NodeReconciler] Failed to reconcile existing HNS endpoints", "node", mapped.Name, "err", err)
+			slog.Warn("[NodeReconciler] Failed to reconcile existing HNS endpoints; will retry on resync", "node", mapped.Name, "err", err)
+			vfpApplied = false
+		} else {
+			vfpApplied = true
 		}
 	}
 
 	r.nodes[mapped.Name] = nodeState{
-		podCIDR:   mapped.PodCIDR,
-		ipAddress: mapped.IpAddress,
-		node:      mapped,
+		node:         mapped,
+		routeApplied: true,
+		vfpApplied:   vfpApplied,
 	}
 	r.syncCacheLocked()
 	return nil
 }
 
-// DeleteNode removes the static route, VFP route, and cache entry for a deleted managed node.
+func (r *Reconciler) pauseNode(k8sNode *corev1.Node) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	podCIDR := k8sNode.Spec.PodCIDR
+	if prev, ok := r.nodes[k8sNode.Name]; ok && podCIDR == "" {
+		podCIDR = prev.node.PodCIDR
+	}
+
+	if podCIDR != "" && !r.isPodCIDRUsedByOtherLocked(k8sNode.Name, podCIDR) {
+		if err := r.hostNet.DeleteStaticRoute(podCIDR); err != nil {
+			slog.Warn("[NodeReconciler] Failed to delete static route for stopped node", "node", k8sNode.Name, "podCIDR", podCIDR, "err", err)
+		}
+	}
+
+	if err := r.removeVfpRouteLocked(k8sNode.Name); err != nil {
+		return fmt.Errorf("remove VFP route for stopped node %s: %w", k8sNode.Name, err)
+	}
+	if err := r.hostNet.DeleteVfpRuleOnHnsEndpoints(k8sNode.Name); err != nil {
+		slog.Warn("[NodeReconciler] Failed to delete live VFP rule for stopped node", "node", k8sNode.Name, "err", err)
+	}
+
+	delete(r.nodes, k8sNode.Name)
+	return nil
+}
+
+// DeleteNode removes host routes and VFP config for a deleted managed node without removing
+// its cluster.json cache entry, so 'k2s node remove' retains fallback metadata after manual
+// 'kubectl delete node'.
 func (r *Reconciler) DeleteNode(k8sNode *corev1.Node) error {
 	if k8sNode == nil {
 		return nil
@@ -151,10 +228,10 @@ func (r *Reconciler) DeleteNode(k8sNode *corev1.Node) error {
 
 	podCIDR := k8sNode.Spec.PodCIDR
 	if prev, ok := r.nodes[k8sNode.Name]; ok && podCIDR == "" {
-		podCIDR = prev.podCIDR
+		podCIDR = prev.node.PodCIDR
 	}
 
-	if podCIDR != "" {
+	if podCIDR != "" && !r.isPodCIDRUsedByOtherLocked(k8sNode.Name, podCIDR) {
 		if err := r.hostNet.DeleteStaticRoute(podCIDR); err != nil {
 			slog.Warn("[NodeReconciler] Failed to delete static route", "node", k8sNode.Name, "podCIDR", podCIDR, "err", err)
 		}
@@ -163,18 +240,14 @@ func (r *Reconciler) DeleteNode(k8sNode *corev1.Node) error {
 	if err := r.removeVfpRouteLocked(k8sNode.Name); err != nil {
 		return fmt.Errorf("remove VFP route for %s: %w", k8sNode.Name, err)
 	}
+	if err := r.hostNet.DeleteVfpRuleOnHnsEndpoints(k8sNode.Name); err != nil {
+		slog.Warn("[NodeReconciler] Failed to delete live VFP rule", "node", k8sNode.Name, "err", err)
+	}
 
 	delete(r.nodes, k8sNode.Name)
-	if r.cfg.ConfigDir != "" {
-		if err := clusterconfig.RemoveFromCache(r.cfg.ConfigDir, k8sNode.Name); err != nil {
-			slog.Warn("[NodeReconciler] Failed to remove deleted node from cluster.json cache", "node", k8sNode.Name, "err", err)
-		}
-	}
 	return nil
 }
 
-// Run starts a Kubernetes Node informer filtered by k2s.io/managed=true and reconciles
-// until ctx is cancelled.
 func (r *Reconciler) Run(ctx context.Context, client kubernetes.Interface) error {
 	factory := informers.NewSharedInformerFactoryWithOptions(
 		client,
@@ -301,9 +374,6 @@ func (r *Reconciler) syncCacheLocked() {
 	for _, st := range r.nodes {
 		nodes = append(nodes, st.node)
 	}
-	sort.Slice(nodes, func(i, j int) bool {
-		return nodes[i].Name < nodes[j].Name
-	})
 	if err := clusterconfig.MergeIntoCache(r.cfg.ConfigDir, nodes); err != nil {
 		slog.Warn("[NodeReconciler] Failed to refresh cluster.json cache", "err", err)
 	}

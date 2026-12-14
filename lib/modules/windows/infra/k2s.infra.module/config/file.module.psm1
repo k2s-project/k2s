@@ -17,7 +17,22 @@ function Save-JsonContent {
         [object]$JsonObject,
         [string]$FilePath
     )
-    $JsonObject | ConvertTo-Json -Depth 32 | Set-Content -Path $FilePath
+    $parentDir = Split-Path -Path $FilePath -Parent
+    if (-not [string]::IsNullOrWhiteSpace($parentDir) -and -not (Test-Path -LiteralPath $parentDir)) {
+        New-Item -Path $parentDir -ItemType Directory -Force | Out-Null
+    }
+    $tmpPath = "$FilePath.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $content = $JsonObject | ConvertTo-Json -Depth 32
+        [System.IO.File]::WriteAllText($tmpPath, $content, [System.Text.UTF8Encoding]::new($false))
+        Move-Item -LiteralPath $tmpPath -Destination $FilePath -Force
+    }
+    catch {
+        if (Test-Path -LiteralPath $tmpPath) {
+            Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
+        }
+        throw
+    }
 }
 
 Export-ModuleMember -Function Get-JsonContent,

@@ -4,14 +4,11 @@
 package stop
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/pterm/pterm"
 	"github.com/spf13/cobra"
@@ -23,7 +20,6 @@ import (
 	cconfig "github.com/k2s-project/k2s/internal/contracts/config"
 	cc "github.com/k2s-project/k2s/internal/core/clusterconfig"
 	"github.com/k2s-project/k2s/internal/core/config"
-	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/provider"
 )
 
@@ -115,15 +111,8 @@ func stopk8s(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func readClusterConfig(cmdCtx *common.CmdContext) (*cc.Cluster, error) {
-	kubeconfigPath := filepath.Join(cmdCtx.Config().Host().KubeConfig().CurrentDir(), definitions.KubeconfigName)
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	return cc.ReadFromKubeconfigOrCache(ctx, kubeconfigPath, cmdCtx.Config().Host().K2sSetupConfigDir())
-}
-
 func stopNodeByName(cmdCtx *common.CmdContext, flags *pflag.FlagSet, nodeName string) error {
-	clusterConfig, err := readClusterConfig(cmdCtx)
+	clusterConfig, err := common.ReadClusterConfig(cmdCtx)
 	if err != nil {
 		return err
 	}
@@ -157,7 +146,7 @@ func stopAdditionalNodes(cmdCtx *common.CmdContext, flags *pflag.FlagSet) error 
 		return nil
 	}
 
-	clusterConfig, err := readClusterConfig(cmdCtx)
+	clusterConfig, err := common.ReadClusterConfig(cmdCtx)
 	if err != nil {
 		return err
 	}

@@ -4,53 +4,76 @@
 package clusterconfig
 
 import (
+	"log/slog"
+	"net"
+	"net/url"
+	"regexp"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 )
 
 const (
-	// LabelManaged marks additional K2s-managed worker nodes (excludes control plane and local Windows worker).
 	LabelManaged      = "k2s.io/managed"
 	LabelManagedValue = "true"
+	LabelNodeType     = "k2s.io/node-type"
 
-	// LabelNodeType stores the K2s node provisioning type ("HOST" or "VM-EXISTING").
-	LabelNodeType = "k2s.io/node-type"
-
-	// ManagedLabelSelector selects all K2s-managed additional nodes via the Kubernetes API.
 	ManagedLabelSelector = LabelManaged + "=" + LabelManagedValue
 
-	// AnnotationSSHUser stores the optional SSH username for host-initiated operations.
 	AnnotationSSHUser = "k2s.io/ssh-user"
-
-	// AnnotationVmName stores the Hyper-V VM name for VM-EXISTING nodes.
-	AnnotationVmName = "k2s.io/vm-name"
-
-	// AnnotationProxy stores the optional HTTP proxy configured on the node.
-	AnnotationProxy = "k2s.io/proxy"
-
-	// AnnotationNodeType is accepted as a fallback if a node carries node-type as an annotation instead of a label.
-	AnnotationNodeType = "k2s.io/node-type"
-
-	// ClusterInfoConfigMapNamespace and ClusterInfoConfigMapName publish non-secret cluster networking metadata
-	// for self-joining nodes.
-	ClusterInfoConfigMapNamespace = "kube-public"
-	ClusterInfoConfigMapName      = "k2s-cluster-info"
+	AnnotationVmName  = "k2s.io/vm-name"
+	AnnotationProxy   = "k2s.io/proxy"
+	AnnotationStopped = "k2s.io/stopped"
 )
 
-// NodeFromK8s maps a Kubernetes Node object with k2s.io metadata into a K2s clusterconfig.Node.
+// Must not start with '-' so SSH invocations cannot interpret a node-supplied value as an option flag.
+var sshUsernamePattern = regexp.MustCompile(`^[a-zA-Z0-9._][a-zA-Z0-9._-]*$`)
+
+func IsValidSSHUsername(username string) bool {
+	return sshUsernamePattern.MatchString(username)
+}
+
+func SanitizeProxyURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, "://") {
+		if at := strings.LastIndex(trimmed, "@"); at >= 0 {
+			return trimmed[at+1:]
+		}
+		return trimmed
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme == "" || parsed.Opaque != "" {
+		if at := strings.LastIndex(trimmed, "@"); at >= 0 {
+			return trimmed[at+1:]
+		}
+		return trimmed
+	}
+	if parsed.User != nil {
+		parsed.User = nil
+	}
+	return parsed.String()
+}
+
 func NodeFromK8s(n corev1.Node) Node {
 	node := Node{
 		Name:    n.Name,
+		Uid:     string(n.UID),
 		PodCIDR: n.Spec.PodCIDR,
 		Role:    RoleWorker,
 		OS:      OsTypeLinux,
 	}
 
 	for _, addr := range n.Status.Addresses {
-		if addr.Type == corev1.NodeInternalIP && addr.Address != "" {
-			node.IpAddress = addr.Address
-			break
+		if addr.Type == corev1.NodeInternalIP && strings.TrimSpace(addr.Address) != "" {
+			parsed := net.ParseIP(strings.TrimSpace(addr.Address))
+			if parsed != nil && parsed.To4() != nil {
+				node.IpAddress = parsed.String()
+				break
+			}
+			slog.Warn("[ClusterConfig] Ignoring invalid InternalIP on node", "node", n.Name)
 		}
 	}
 
@@ -67,14 +90,15 @@ func NodeFromK8s(n corev1.Node) Node {
 	}
 
 	if n.Annotations != nil {
-		if node.NodeType == "" {
-			if nt := strings.TrimSpace(n.Annotations[AnnotationNodeType]); nt != "" {
-				node.NodeType = NodeType(nt)
+		if rawUser := strings.TrimSpace(n.Annotations[AnnotationSSHUser]); rawUser != "" {
+			if IsValidSSHUsername(rawUser) {
+				node.Username = rawUser
+			} else {
+				slog.Warn("[ClusterConfig] Ignoring invalid k2s.io/ssh-user annotation", "node", n.Name)
 			}
 		}
-		node.Username = strings.TrimSpace(n.Annotations[AnnotationSSHUser])
 		node.VmName = strings.TrimSpace(n.Annotations[AnnotationVmName])
-		node.Proxy = strings.TrimSpace(n.Annotations[AnnotationProxy])
+		node.Proxy = SanitizeProxyURL(n.Annotations[AnnotationProxy])
 	}
 
 	if node.NodeType == "" {

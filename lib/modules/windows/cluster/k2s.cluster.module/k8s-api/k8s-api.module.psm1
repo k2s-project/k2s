@@ -120,7 +120,8 @@ function Get-NodeRole {
             return 'control-plane'
         }
 
-        if ($label.Name -eq 'kubernetes.io/role' -and $label.Value -eq 'worker') {
+        if (($label.Name -eq 'kubernetes.io/role' -and $label.Value -eq 'worker') -or
+            ($label.Name -eq 'k2s.io/managed' -and $label.Value -eq 'true')) {
             Write-Log "Role 'worker' found"
 
             return 'worker'

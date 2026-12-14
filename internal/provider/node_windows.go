@@ -7,9 +7,11 @@ package provider
 
 import (
 	"fmt"
+	"net"
 	"path/filepath"
 
 	"github.com/k2s-project/k2s/cmd/k2s/utils"
+	"github.com/k2s-project/k2s/internal/core/clusterconfig"
 	"github.com/k2s-project/k2s/internal/core/config"
 	"github.com/k2s-project/k2s/internal/output"
 	"github.com/k2s-project/k2s/internal/providers/powershell"
@@ -92,13 +94,20 @@ func (p *windowsNodeProvider) Remove(cfg NodeRemoveConfig) error {
 
 	var params string
 	if cfg.NodeName != "" {
-		params += " -NodeName " + cfg.NodeName
+		params += " -NodeName " + utils.EscapeWithSingleQuotes(cfg.NodeName)
 	}
 	if cfg.IpAddress != "" {
-		params += " -IpAddress " + cfg.IpAddress
+		parsed := net.ParseIP(cfg.IpAddress)
+		if parsed == nil {
+			return fmt.Errorf("invalid IP address %q", cfg.IpAddress)
+		}
+		params += " -IpAddress " + utils.EscapeWithSingleQuotes(parsed.String())
 	}
 	if cfg.UserName != "" {
-		params += " -UserName " + cfg.UserName
+		if !clusterconfig.IsValidSSHUsername(cfg.UserName) {
+			return fmt.Errorf("invalid SSH username %q", cfg.UserName)
+		}
+		params += " -UserName " + utils.EscapeWithSingleQuotes(cfg.UserName)
 	}
 	if cfg.ShowOutput {
 		params += " -ShowLogs"
@@ -108,14 +117,18 @@ func (p *windowsNodeProvider) Remove(cfg NodeRemoveConfig) error {
 }
 
 func (p *windowsNodeProvider) Start(cfg NodeStartConfig) error {
-	return powershell.ExecutePs(buildNodeStartScript(p.installDir, cfg), p.stdWriter)
+	script, err := buildNodeStartScript(p.installDir, cfg)
+	if err != nil {
+		return err
+	}
+	return powershell.ExecutePs(script, p.stdWriter)
 }
 
 func (p *windowsNodeProvider) Stop(cfg NodeStopConfig) error {
 	return powershell.ExecutePs(buildNodeStopScript(p.installDir, cfg), p.stdWriter)
 }
 
-func buildNodeStartScript(installDir string, cfg NodeStartConfig) string {
+func buildNodeStartScript(installDir string, cfg NodeStartConfig) (string, error) {
 	cmd := utils.FormatScriptFilePath(filepath.Join(installDir, "lib", "scripts", "windows", cfg.Role, cfg.OS, "bare-metal", "Start.ps1"))
 
 	if cfg.ShowOutput {
@@ -125,15 +138,19 @@ func buildNodeStartScript(installDir string, cfg NodeStartConfig) string {
 		cmd += " -AdditionalHooksDir " + utils.EscapeWithSingleQuotes(cfg.AdditionalHooksDir)
 	}
 	if cfg.IpAddress != "" {
-		cmd += " -IpAddress " + cfg.IpAddress
+		parsed := net.ParseIP(cfg.IpAddress)
+		if parsed == nil {
+			return "", fmt.Errorf("invalid IP address %q", cfg.IpAddress)
+		}
+		cmd += " -IpAddress " + utils.EscapeWithSingleQuotes(parsed.String())
 	}
 	if cfg.NodeName != "" {
-		cmd += " -NodeName " + cfg.NodeName
+		cmd += " -NodeName " + utils.EscapeWithSingleQuotes(cfg.NodeName)
 	}
 	if cfg.SingleNode {
 		cmd += " -SingleNode"
 	}
-	return cmd
+	return cmd, nil
 }
 
 func buildNodeStopScript(installDir string, cfg NodeStopConfig) string {
@@ -146,7 +163,7 @@ func buildNodeStopScript(installDir string, cfg NodeStopConfig) string {
 		cmd += " -AdditionalHooksDir " + utils.EscapeWithSingleQuotes(cfg.AdditionalHooksDir)
 	}
 	if cfg.NodeName != "" {
-		cmd += " -NodeName " + cfg.NodeName
+		cmd += " -NodeName " + utils.EscapeWithSingleQuotes(cfg.NodeName)
 	}
 	if cfg.SingleNode {
 		cmd += " -SingleNode"

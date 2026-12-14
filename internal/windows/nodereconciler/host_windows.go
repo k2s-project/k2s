@@ -6,14 +6,13 @@
 package nodereconciler
 
 import (
+	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"os/exec"
 	"strings"
 )
 
-// WindowsHostNetworking implements HostNetworking on a Windows K2s host.
 type WindowsHostNetworking struct {
 	LoopbackAdapterName string
 	VfpRulesExePath     string
@@ -80,6 +79,17 @@ func (w *WindowsHostNetworking) EnsureStaticRoute(podCIDR, nextHopIP string) err
 	if parsedHop == nil || parsedHop.To4() == nil {
 		return fmt.Errorf("invalid IPv4 next-hop %q", nextHopIP)
 	}
+
+	checkPS := fmt.Sprintf(
+		`$r = Get-NetRoute -DestinationPrefix '%s' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.NextHop -eq '%s' }; if ($r) { 'MATCH' }`,
+		parsedNet.String(), parsedHop.String(),
+	)
+	if out, checkErr := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", checkPS).Output(); checkErr == nil {
+		if strings.TrimSpace(string(out)) == "MATCH" {
+			return nil
+		}
+	}
+
 	_ = exec.Command("route", "delete", parsedNet.String()).Run()
 	out, err := exec.Command("route", "-p", "add", parsedNet.String(), parsedHop.String(), "METRIC", "4").CombinedOutput()
 	if err != nil {
@@ -97,23 +107,95 @@ func (w *WindowsHostNetworking) DeleteStaticRoute(podCIDR string) error {
 	return nil
 }
 
+func (w *WindowsHostNetworking) listCbr0HnsEndpoints() ([]string, error) {
+	ps := `Get-HnsEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.VirtualNetworkName -eq 'cbr0' } | Select-Object -ExpandProperty ID`
+	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps).Output()
+	if err != nil {
+		return nil, fmt.Errorf("list cbr0 HNS endpoints: %w", err)
+	}
+	var ids []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		portID := strings.ToLower(strings.TrimSpace(line))
+		if portID != "" {
+			ids = append(ids, portID)
+		}
+	}
+	return ids, nil
+}
+
 func (w *WindowsHostNetworking) ReconcileExistingHnsEndpoints() error {
 	if w.VfpRulesExePath == "" {
 		return nil
 	}
-	ps := `Get-HnsEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.VirtualNetworkName -eq 'cbr0' } | Select-Object -ExpandProperty ID`
-	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps).Output()
+	portIDs, err := w.listCbr0HnsEndpoints()
 	if err != nil {
-		return fmt.Errorf("list cbr0 HNS endpoints: %w", err)
+		return err
 	}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		portID := strings.ToLower(strings.TrimSpace(line))
-		if portID == "" {
+	var errs []error
+	for _, portID := range portIDs {
+		if runErr := exec.Command(w.VfpRulesExePath, "-portid", portID).Run(); runErr != nil {
+			errs = append(errs, fmt.Errorf("vfprules.exe -portid %s: %w", portID, runErr))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (w *WindowsHostNetworking) resolveVfpPortName(friendlyPortID string) (string, error) {
+	out, err := exec.Command(`C:\Windows\System32\vfpctrl.exe`, "/list-vmswitch-port").Output()
+	if err != nil {
+		return "", fmt.Errorf("vfpctrl /list-vmswitch-port: %w", err)
+	}
+	target := strings.ToLower(strings.TrimSpace(friendlyPortID))
+	lastPortName := ""
+	for _, line := range strings.Split(string(out), "\n") {
+		parts := strings.SplitN(line, ":", 2)
+		if len(parts) != 2 {
 			continue
 		}
-		if runErr := exec.Command(w.VfpRulesExePath, "-portid", portID).Run(); runErr != nil {
-			slog.Warn("[NodeReconciler] vfprules.exe failed for HNS endpoint", "portid", portID, "err", runErr)
+		key := strings.TrimSpace(parts[0])
+		val := strings.TrimSpace(parts[1])
+		switch key {
+		case "Port name":
+			lastPortName = val
+		case "Port Friendly name":
+			if strings.ToLower(val) == target && lastPortName != "" {
+				return lastPortName, nil
+			}
 		}
 	}
-	return nil
+	return "", fmt.Errorf("VFP port not found for HNS endpoint %s", friendlyPortID)
+}
+
+func (w *WindowsHostNetworking) DeleteVfpRuleOnHnsEndpoints(ruleName string) error {
+	trimmed := strings.TrimSpace(ruleName)
+	if trimmed == "" || w.VfpRulesExePath == "" {
+		return nil
+	}
+	portIDs, err := w.listCbr0HnsEndpoints()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, portID := range portIDs {
+		vfpPort, resolveErr := w.resolveVfpPortName(portID)
+		if resolveErr != nil {
+			errs = append(errs, resolveErr)
+			continue
+		}
+		out, runErr := exec.Command(
+			`C:\Windows\System32\vfpctrl.exe`,
+			"/port", vfpPort,
+			"/layer", "VNET_PA_ROUTE_LAYER",
+			"/group", "VNET_GROUP_PA_ROUTE_IPV4_OUT",
+			"/delete-rule", trimmed,
+		).CombinedOutput()
+		if runErr != nil {
+			msg := strings.ToLower(string(out))
+			if strings.Contains(msg, "not found") || strings.Contains(msg, "cannot find") || strings.Contains(msg, "does not exist") {
+				continue
+			}
+			errs = append(errs, fmt.Errorf("vfpctrl delete-rule %s on port %s: %w (%s)", trimmed, vfpPort, runErr, strings.TrimSpace(string(out))))
+		}
+	}
+	return errors.Join(errs...)
 }

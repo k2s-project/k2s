@@ -140,7 +140,7 @@ The Kubernetes API is the source of truth for additional K2s-managed worker node
 
 Standard fields (`Name`, `IpAddress`, `PodCIDR`, `OS`, `Role`) are read directly from the `Node` object (`metadata.name`, `status.addresses[InternalIP]`, `spec.podCIDR`, `kubernetes.io/os`, `node-role.kubernetes.io/*`).
 
-`cluster.json` (`C:\ProgramData\K2s\cluster.json` on Windows, `/var/lib/k2s/cluster.json` on Linux *(experimental)*) is kept as an automatically refreshed **read-only fallback cache** used only when the API server is unreachable or after a manual `kubectl delete node`. Existing installations with a legacy `cluster.json` are migrated to Node labels and annotations automatically on start/upgrade.
+`cluster.json` (`C:\ProgramData\K2s\cluster.json` on Windows, `/var/lib/k2s/cluster.json` on Linux *(experimental)*) is kept as an automatically refreshed fallback cache used when the API server is unreachable or after a manual `kubectl delete node` (entries are retained in the cache until `k2s node remove` succeeds). Existing installations with a legacy `cluster.json` are migrated to Node labels and annotations automatically on cluster start.
 
 ### Cached Node Properties (`cluster.json`)
 

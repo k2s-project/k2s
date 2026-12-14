@@ -679,6 +679,13 @@ k2s system dump [flags]
 
 Run read-only health checks for known causes of problems and print `pass`, `warn`, `fail` or `skip` for each, together with a suggested fix. Nothing on the system is changed. The command exits with a non-zero exit code if at least one check fails. See [Running Health Checks](../troubleshooting/diagnostics.md#running-health-checks) for the list of checks.
 
+| Status | Meaning |
+|--------|---------|
+| `pass` | No problem found |
+| `warn` | Problem that may cause issues |
+| `fail` | Problem likely to break the cluster |
+| `skip` | Not applicable or could not be evaluated |
+
 ```console
 k2s system check [flags]
 ```

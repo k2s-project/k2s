@@ -83,10 +83,6 @@ if [[ ! -x "$repo_root/k2s" ]]; then
   echo "error: native K2s CLI is missing: $repo_root/k2s" >&2
   exit 1
 fi
-if ! command -v kubectl >/dev/null 2>&1; then
-  echo "error: kubectl is not available on PATH" >&2
-  exit 1
-fi
 if ! command -v go >/dev/null 2>&1; then
   echo "error: Go is not available on PATH; install Go under /usr/local/go or configure the CI service PATH" >&2
   exit 1
@@ -102,10 +98,6 @@ if [[ -z "${KUBECONFIG:-}" ]]; then
       break
     fi
   done
-fi
-if [[ -z "${KUBECONFIG:-}" || ! -r "$KUBECONFIG" ]]; then
-  echo "error: no readable kubeadm admin kubeconfig found" >&2
-  exit 1
 fi
 internal_no_proxy="localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,.svc,.cluster.local"
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$internal_no_proxy"
@@ -176,7 +168,7 @@ fi
 ginkgo_args+=("${suites[@]}")
 
 echo "Running native Linux acceptance tests"
-echo "KUBECONFIG=$KUBECONFIG"
+echo "KUBECONFIG=${KUBECONFIG:-<default>}"
 echo "Label filter: $label_filter"
 echo "Suites: ${suites[*]}"
 echo "Result directory: $test_result_path"

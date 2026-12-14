@@ -49,29 +49,58 @@ func useProxy(addr string, getEnvFunc getEnvVarFunc) bool {
 		}
 	}
 
-	no_proxy := getEnvFunc("NO_PROXY")
-	if no_proxy == "*" {
-		return false
-	}
-
+	hostIP := net.ParseIP(host)
 	addr = strings.ToLower(strings.TrimSpace(addr))
 	if hasPort(addr) {
 		addr = addr[:strings.LastIndex(addr, ":")]
 	}
+	if hostIP != nil {
+		addr = hostIP.String()
+	}
 
-	for _, p := range strings.Split(no_proxy, ",") {
+	for _, p := range strings.Split(getEnvFunc("NO_PROXY"), ",") {
 		p = strings.ToLower(strings.TrimSpace(p))
 		if len(p) == 0 {
 			continue
 		}
-		if hasPort(p) {
+		if p == "*" {
+			return false
+		}
+		if _, cidr, err := net.ParseCIDR(p); err == nil {
+			if hostIP != nil && cidr.Contains(hostIP) {
+				return false
+			}
+			continue
+		}
+		if ip := net.ParseIP(strings.Trim(p, "[]")); ip != nil {
+			p = ip.String()
+		} else if hasPort(p) {
 			p = p[:strings.LastIndex(p, ":")]
+		}
+		// '*.example.com' is treated like '.example.com'
+		p = strings.TrimPrefix(p, "*")
+		if len(p) == 0 {
+			continue
 		}
 		if addr == p || (p[0] == '.' && (strings.HasSuffix(addr, p) || addr == p[1:])) {
 			return false
 		}
 	}
 	return true
+}
+
+// readForwardProxyFile returns the first non-empty line of the given file.
+func readForwardProxyFile(path string) (string, error) {
+	content, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(content), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			return line, nil
+		}
+	}
+	return "", nil
 }
 
 // canonicalAddr returns url.Host but always with a ":port" suffix

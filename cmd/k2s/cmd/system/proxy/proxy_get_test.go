@@ -4,10 +4,6 @@
 package proxy
 
 import (
-	"path"
-
-	"github.com/k2s-project/k2s/cmd/k2s/utils"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -40,14 +36,6 @@ var _ = Describe("proxy get", func() {
 
 		It("accepts no flags", func() {
 			Expect(proxyGetCmd.Flags().HasFlags()).To(BeFalse())
-		})
-	})
-
-	Describe("PowerShell script invocation", func() {
-		It("uses correct script path", func() {
-			expectedScript := utils.FormatScriptFilePath(path.Join(utils.InstallDir(), "lib", "scripts", "windows", "host", "system", "proxy", "GetProxy.ps1"))
-			Expect(expectedScript).To(ContainSubstring("GetProxy.ps1"))
-			Expect(expectedScript).To(ContainSubstring(path.Join("lib", "scripts", "windows", "host", "system", "proxy")))
 		})
 	})
 

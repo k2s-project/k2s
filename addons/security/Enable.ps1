@@ -395,6 +395,7 @@ try {
 		Clear-KubectlDiscoveryCache
 
 		Write-Log 'Creating linkerd control plane manifest' -Console
+		$defaultRegistry = Get-DefaultRegistry
 		$controlPlaneArguments = @(
 			'install',
 			'--disable-heartbeat',
@@ -405,7 +406,7 @@ try {
 			'--set', 'identity.externalCA=true',
 			'--set', 'identity.issuer.scheme=kubernetes.io/tls',
 			'--set', 'proxy.await=false',
-			'--set', 'proxy.image.name=shsk2s.azurecr.io/linkerd/proxy'
+			'--set', "proxy.image.name=$defaultRegistry/linkerd/proxy"
 		)
 		Invoke-LinkerdCliRender `
 			-LinkerdExe $clinkerdExe `

@@ -661,13 +661,22 @@ k2s system dump [flags]
 
 | Flag | Short | Description |
 |------|-------|-------------|
-| `--skip-open` | `-S` | Do not open the dump folder afterwards |
+| `--skip-open` | `-S` | Do not open the dump folder afterwards (best effort on Linux hosts, see [Opening the Dump Folder](../troubleshooting/diagnostics.md#opening-the-dump-folder)) |
 | `--node` | | Additional node name to collect diagnostics for (e.g. `worker-1`) |
-| `--nodes` | | Comma-separated additional node names to collect diagnostics for |
+| `--nodes` | | Comma-separated additional node names to collect diagnostics for (takes precedence over `--node`) |
+
+On Linux hosts, run the command with `sudo`. The path of the created zip is printed when the dump is complete. See [Dumping K2s Debug Information](../troubleshooting/diagnostics.md#dumping-k2s-debug-information).
 
 ### system check
 
 Run read-only health checks for known causes of problems and print `pass`, `warn`, `fail` or `skip` for each, together with a suggested fix. Nothing on the system is changed. The command exits with a non-zero exit code if at least one check fails. See [Running Health Checks](../troubleshooting/diagnostics.md#running-health-checks) for the list of checks.
+
+| Status | Meaning |
+|--------|---------|
+| `pass` | No problem found |
+| `warn` | Problem that may cause issues |
+| `fail` | Problem likely to break the cluster |
+| `skip` | Not applicable or could not be evaluated |
 
 ```console
 k2s system check [flags]
@@ -679,7 +688,9 @@ k2s system check [flags]
 
 ### system certificate renew
 
-Renew Kubernetes certificates.
+Renew Kubernetes certificates. The control plane must be running; the command does not start it. If `k2s start` fails because the certificates have expired, run this command afterwards. Without `--force`, the control-plane certificates are renewed only if one of them has expired. If a certificate is missing, the command fails without renewing any certificate, because `kubeadm certs renew` cannot create missing certificates. The ClusterIP webhook serving certificate is renewed and the K2s entries in the user kubeconfig are refreshed on every run.
+
+On a *Linux* host, run the command with `sudo`; it refreshes the invoking user's `~/.kube/config`. When the control-plane certificates are renewed, the command also renews the kubelet credentials, restarts the control-plane static pods and waits until the API server is ready. If the restart or the wait fails, the next run completes them, also without `--force`.
 
 ```console
 k2s system certificate renew [flags]
@@ -726,6 +737,10 @@ k2s system proxy get
 k2s system proxy show
 k2s system proxy reset
 ```
+
+On a Linux host, `set`, `reset` and the override changes update the `k2s-httpproxy` service,
+the container runtime proxy configuration and, on mixed-OS setups, the no-proxy list of the
+Windows worker. If the Windows worker is not running, it is updated on the next `k2s start`.
 
 #### system proxy override
 

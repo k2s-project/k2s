@@ -14,3 +14,7 @@ At least one `--allowed-cidr` is required. Requests from source addresses outsid
 ```console
 httpproxy.exe --allowed-cidr 172.20.0.0/16 --allowed-cidr 172.19.1.0/24 [--addr :8181] [--forwardproxy http://proxy.example:3128]
 ```
+
+Instead of `--forwardproxy`, `--forwardproxy-file <path>` reads the forward proxy from the first non-empty line of a file. Use it for authenticated proxies, because the command line of a running process is readable by other local users.
+
+Hosts matching the `NO_PROXY` environment variable (comma-separated host names, domains with a leading `.` or `*.`, IP addresses, CIDRs, or `*`) are contacted directly, for HTTP and HTTPS requests alike.

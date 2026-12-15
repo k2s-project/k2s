@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ var suite *framework.K2sTestSuite
 func TestDump(t *testing.T) {
 	os.Setenv("SYSTEM_TEST_TIMEOUT", "10m")
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "system dump CLI Commands Acceptance Tests", Label("cli", "system", "dump", "acceptance", "setup-required", "system-running"))
+	RunSpecs(t, "system dump CLI Commands Acceptance Tests", Label("cli", "system", "dump", "acceptance", "setup-required", "system-running", "linux-host"))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {
@@ -36,6 +37,9 @@ var _ = AfterSuite(func(ctx context.Context) {
 
 var _ = Describe("system dump", func() {
 	It("creates and verifies the system dump zip file with expected contents", func(ctx context.Context) {
+		if runtime.GOOS == "linux" {
+			Skip("Windows host dump layout; the Linux host dump is verified in dump_linux_test.go")
+		}
 		output := suite.K2sCli().MustExec(ctx, "system", "dump", "--skip-open")
 		Expect(output).NotTo(BeEmpty(), "system dump output should not be empty")
 

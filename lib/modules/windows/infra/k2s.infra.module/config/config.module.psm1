@@ -584,6 +584,11 @@ function Set-ConfigVMNodeHostname($hostname) {
 }
 
 function Get-DefaultRegistry {
+    $rootConfig = Get-RootConfigk2s
+    $defaultRegistry = $rootConfig.psobject.properties['defaultRegistry'].value
+    if (![string]::IsNullOrWhiteSpace($defaultRegistry)) {
+        return $defaultRegistry
+    }
     return Get-ConfigValue -Path $SetupJsonFile -Key 'defaultRegistry'
 }
 

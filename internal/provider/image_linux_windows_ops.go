@@ -732,9 +732,10 @@ func (p *linuxImageProvider) cleanWindowsImages(ctx context.Context, cfg ImageCl
 	}
 
 	baseline := p.loadK8sBaselineImages()
+	defaultRegistry := p.effectiveDefaultRegistry()
 	protectedIDs := make(map[string]bool)
 	for _, img := range images {
-		if img.ImageId != "" && (isK8sBaselineImage(img.Repository, img.Tag, baseline) || isWindowsPauseImage(img.Repository)) {
+		if img.ImageId != "" && (isK8sBaselineImage(img.Repository, img.Tag, baseline, defaultRegistry) || isWindowsPauseImage(img.Repository)) {
 			protectedIDs[img.ImageId] = true
 		}
 	}
@@ -745,7 +746,7 @@ func (p *linuxImageProvider) cleanWindowsImages(ctx context.Context, cfg ImageCl
 		if img.ImageId == "" || protectedIDs[img.ImageId] || seen[img.ImageId] {
 			continue
 		}
-		if isK8sBaselineImage(img.Repository, img.Tag, baseline) || isWindowsPauseImage(img.Repository) {
+		if isK8sBaselineImage(img.Repository, img.Tag, baseline, defaultRegistry) || isWindowsPauseImage(img.Repository) {
 			continue
 		}
 		seen[img.ImageId] = true

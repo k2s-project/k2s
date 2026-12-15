@@ -671,9 +671,11 @@ k2s system dump [flags]
 
 | Flag | Short | Description |
 |------|-------|-------------|
-| `--skip-open` | `-S` | Do not open the dump folder afterwards |
+| `--skip-open` | `-S` | Do not open the dump folder afterwards (best effort on Linux hosts, see [Opening the Dump Folder](../troubleshooting/diagnostics.md#opening-the-dump-folder)) |
 | `--node` | | Additional node name to collect diagnostics for (e.g. `worker-1`) |
-| `--nodes` | | Comma-separated additional node names to collect diagnostics for |
+| `--nodes` | | Comma-separated additional node names to collect diagnostics for (takes precedence over `--node`) |
+
+On Linux hosts, run the command with `sudo`. The path of the created zip is printed when the dump is complete. See [Dumping K2s Debug Information](../troubleshooting/diagnostics.md#dumping-k2s-debug-information).
 
 ### system check
 
@@ -738,6 +740,10 @@ k2s system proxy get
 k2s system proxy show
 k2s system proxy reset
 ```
+
+On a Linux host, `set`, `reset` and the override changes update the `k2s-httpproxy` service,
+the container runtime proxy configuration and, on mixed-OS setups, the no-proxy list of the
+Windows worker. If the Windows worker is not running, it is updated on the next `k2s start`.
 
 #### system proxy override
 

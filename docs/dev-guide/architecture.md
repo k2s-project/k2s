@@ -73,6 +73,7 @@ On Linux, the CLI is a native Go binary with **no PowerShell dependency**:
 - **Worker node join** (`k2s node add`) runs `lib/scripts/linux/debian/worker/bare-metal/Add.sh`, offline from a node package (`--node-package`) or online (the node downloads its packages); `k2s node remove`, `k2s start` and `k2s stop` run `Remove.sh`, `Start.sh` and `Stop.sh` next to it for added nodes.
 - **Image operations** dispatch to Bash scripts in `lib/scripts/linux/debian/host/image/` (CRI-O tooling and Buildah).
 - **Addons, health checks, system backup/restore, and certificate operations** are implemented in Go.
+- **System dump** (`k2s system dump`) is Go-native (`internal/provider/system_dump_linux*.go`) and requires root. It runs `kubectl` (including `kubectl cluster-info dump --all-namespaces`), host, networking and log collectors, and writes a `0600` zip to the K2s log folder. The zip has the same top-level folders as the Windows `dump.ps1` plus an `errors.txt` that lists failed steps and truncated data. Configuration and logs are redacted, and `cluster-info dump` output is bounded per file and in total, both while kubectl writes it (`prlimit --fsize` and a size monitor) and when it is archived. The managed Windows worker VM is collected over the existing SSH connection when it is running. Linux workers are collected only when they are requested with `--node`/`--nodes` and registered in `cluster.json`. Other requested nodes are reported with a console warning and an `errors.txt` entry. The dump never changes the state of a node, VM or cluster. Without `-S`, the folder of the zip is opened best effort with an already installed `xdg-open` when `DISPLAY` or `WAYLAND_DISPLAY` is set. `xdg-open` runs as the non-root `sudo` user (`SUDO_UID`/`SUDO_GID`, without root's groups, in a new session), never as root; otherwise the reason is printed (`system_dump_linux_open.go`).
 
 Linux host support is experimental: the Linux provider registry prints an `[EXPERIMENTAL]` warning on every CLI invocation. See [Linux Host Capability Status](#linux-host-capability-status) for operations that are not yet available.
 
@@ -143,6 +144,7 @@ The Go CLI uses a **provider pattern** to abstract all platform-specific operati
 │  NodeProvider      — node add/remove/rename/start/stop   │
 │  SystemProvider    — package, upgrade, backup, check ... │
 │  AddonProvider     — addon lifecycle and commands        │
+│  ProxyProvider     — upstream proxy and no-proxy list    │
 └──────────────┬────────────────────────────┬──────────────┘
                │                            │
 ┌──────────────▼─────────────┐ ┌────────────▼──────────────┐
@@ -169,10 +171,15 @@ The Go CLI uses a **provider pattern** to abstract all platform-specific operati
 | `node.go` | `NodeProvider` — Add, Remove, Rename, Start, Stop |
 | `system.go` | `SystemProvider` — Dump, Upgrade, Package, Reset, ResetNetwork, Compact, Backup, Restore, CertificateRenew, CertificateAutoRotation, Check |
 | `addon.go` | `AddonProvider` — Enable, Disable, List, Status, Export, Import, Backup, ValidateRestore, Restore, RunCommand |
+| `proxy.go` | `ProxyProvider` — Get, Show, ListOverrides, Set, Reset, AddOverrides, DeleteOverrides |
 | `errors.go` | `ErrNotSupported` sentinel, `UnsupportedOperationError`, `NotSupportedError()` helper, `ProviderFailure` |
 | `registry_windows.go` | Build-tagged factory creating Windows providers |
 | `registry_linux.go` | Build-tagged factory creating Linux providers (prints the experimental warning) |
 | `ps_result_windows.go` | Windows-only mirror of CLI result types (avoids an import cycle with `cmd/k2s/cmd/common`) |
+
+### No PowerShell on Linux hosts
+
+Linux provider implementations (`*_linux.go`) never import `internal/providers/powershell` and never run PowerShell on the host; they use Go or the Bash scripts and modules under `lib/scripts/linux/` and `lib/modules/linux/`. On mixed-OS Linux setups, commands for the managed Windows worker VM are sent over SSH by `lib/modules/linux/node/windows-worker.sh` and run inside that Windows VM. `test/native-linux-layout.sh` enforces this rule.
 
 ### How It Works
 

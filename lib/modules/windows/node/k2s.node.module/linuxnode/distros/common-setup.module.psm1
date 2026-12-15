@@ -968,9 +968,10 @@ Function Install-Tools {
     # The registry credential is copied to the VM as a file inside a private directory instead of being part of a
     # command line, so it appears neither in logs nor in process lists. auth.json is installed with mode 600.
     $token = Get-RegistryToken
+    $defaultRegistryHost = ((Get-DefaultRegistry) -split '/')[0]
     $jsonConfig = @{
         'auths' = @{
-            'shsk2s.azurecr.io' = @{
+            $defaultRegistryHost = @{
                 'auth' = "$token"
             }
         }
@@ -1235,7 +1236,8 @@ function Get-ClusterIPWebhookImages {
 
     Write-Log 'Get images used by clusterip-webhook'
 
-    &$executeRemoteCommand 'sudo crictl pull shsk2s.azurecr.io/clusterip-webhook:v1.3.20'
+    $defaultRegistry = Get-DefaultRegistry
+    &$executeRemoteCommand "sudo crictl pull $defaultRegistry/clusterip-webhook:v1.3.20"
 }
 
 function AddRegistryMirrors {

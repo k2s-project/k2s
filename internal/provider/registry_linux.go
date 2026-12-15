@@ -26,5 +26,6 @@ func NewRegistry(cfg ProviderConfig) *Registry {
 		Node:    newLinuxNodeProvider(cfg),
 		System:  newLinuxSystemProvider(cfg),
 		Addon:   newLinuxAddonProvider(cfg),
+		Proxy:   newLinuxProxyProvider(cfg),
 	}
 }

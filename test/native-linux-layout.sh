@@ -22,6 +22,7 @@ required_files=(
   "lib/scripts/linux/debian/linuxonly/ProvisionPackages.sh"
   "lib/scripts/linux/debian/host/addon/Import-Addon.sh"
   "lib/scripts/linux/debian/host/addon/Export-Addon.sh"
+  "lib/scripts/linux/debian/host/system/proxy/Update-Proxy.sh"
   "lib/modules/linux/cluster/addon-oci.sh"
   "lib/modules/linux/common/logging.sh"
   "lib/modules/linux/common/command.sh"
@@ -76,6 +77,23 @@ legacy_references=$(git -C "$repo_root" grep -nE 'lib/(scripts/(k2s|linuxonly|bu
 if [[ -n "$legacy_references" ]]; then
   printf '%s\n' 'error: active legacy automation references must not be reintroduced:' >&2
   printf '%s\n' "$legacy_references" >&2
+  exit 1
+fi
+
+# Never run PowerShell on a Linux host: Linux Go code must not use the PowerShell adapter.
+linux_powershell_imports=$(git -C "$repo_root" grep -nF 'internal/providers/powershell' -- '*_linux.go' || true)
+if [[ -n "$linux_powershell_imports" ]]; then
+  printf '%s\n' 'error: Linux Go code must not import the PowerShell adapter:' >&2
+  printf '%s\n' "$linux_powershell_imports" >&2
+  exit 1
+fi
+
+# Native Linux scripts must not invoke pwsh locally. powershell.exe is only valid inside
+# commands sent to the managed Windows worker VM over SSH.
+linux_pwsh_calls=$(git -C "$repo_root" grep -nwE 'pwsh' -- 'lib/scripts/linux' 'lib/modules/linux' || true)
+if [[ -n "$linux_pwsh_calls" ]]; then
+  printf '%s\n' 'error: native Linux scripts must not invoke pwsh:' >&2
+  printf '%s\n' "$linux_pwsh_calls" >&2
   exit 1
 fi
 

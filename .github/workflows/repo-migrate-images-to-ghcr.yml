@@ -1,0 +1,153 @@
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Temporary manual workflow to migrate container images from shsk2s.azurecr.io to ghcr.io/k2s-project (issue #3529).
+# Remove this workflow and the ACR_USERNAME / ACR_PASSWORD repository secrets once migration is complete.
+name: Repo - Migrate images to GHCR
+
+on:
+  workflow_dispatch:
+    inputs:
+      images:
+        description: "Comma-separated list of <repo>:<tag> images to migrate"
+        required: true
+        type: string
+        default: "clusterip-webhook:v1.3.20,pause-win:v1.8.0"
+      source_registry:
+        description: "Source container registry"
+        required: true
+        type: string
+        default: "shsk2s.azurecr.io"
+      target_registry:
+        description: "Target container registry namespace"
+        required: true
+        type: string
+        default: "ghcr.io/k2s-project"
+      dry_run:
+        description: "Verify source reachability and digests without copying"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: repo-migrate-images-to-ghcr
+  cancel-in-progress: false
+
+jobs:
+  migrate-images:
+    name: Copy images to GHCR
+    runs-on: ubuntu-latest
+    env:
+      CRANE_VERSION: "v0.20.2"
+      SOURCE_REGISTRY: ${{ inputs.source_registry }}
+      TARGET_REGISTRY: ${{ inputs.target_registry }}
+      INPUT_IMAGES: ${{ inputs.images }}
+      DRY_RUN: ${{ inputs.dry_run }}
+    steps:
+      - name: Install crane
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz" \
+            | tar -xz -C /usr/local/bin crane
+          crane version
+
+      - name: Log in to source and target registries
+        env:
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${ACR_USERNAME}" ] || [ -z "${ACR_PASSWORD}" ]; then
+            echo "::error::Missing ACR_USERNAME or ACR_PASSWORD repository secret."
+            exit 1
+          fi
+          source_host="${SOURCE_REGISTRY%%/*}"
+          target_host="${TARGET_REGISTRY%%/*}"
+          printf '%s' "${ACR_PASSWORD}" | crane auth login "${source_host}" -u "${ACR_USERNAME}" --password-stdin
+          printf '%s' "${GITHUB_TOKEN}" | crane auth login "${target_host}" -u "${GITHUB_ACTOR}" --password-stdin
+
+      - name: Copy and verify images
+        run: |
+          set -euo pipefail
+
+          {
+            echo "## GHCR Image Migration Summary"
+            echo ""
+            echo "- **Source**: \`${SOURCE_REGISTRY}\`"
+            echo "- **Target**: \`${TARGET_REGISTRY}\`"
+            echo "- **Dry run**: \`${DRY_RUN}\`"
+            echo ""
+            echo "| Image | Source Digest | Target Digest | Status |"
+            echo "|-------|---------------|---------------|--------|"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          IFS=',' read -ra raw_images <<< "${INPUT_IMAGES}"
+          failed=0
+
+          for raw in "${raw_images[@]}"; do
+            img="$(echo "${raw}" | xargs)"
+            if [ -z "${img}" ]; then
+              continue
+            fi
+
+            if [[ ! "${img}" =~ ^[a-zA-Z0-9._/-]+:[a-zA-Z0-9._-]+$ ]]; then
+              echo "::error::Invalid image reference '${img}' (expected <repo>:<tag>)."
+              echo "| \`${img}\` | - | - | INVALID |" >> "${GITHUB_STEP_SUMMARY}"
+              failed=1
+              continue
+            fi
+
+            src="${SOURCE_REGISTRY}/${img}"
+            dst="${TARGET_REGISTRY}/${img}"
+
+            echo "=== Checking ${src} ==="
+            if ! src_digest="$(crane digest "${src}")"; then
+              echo "::error::Failed to resolve digest for ${src}"
+              echo "| \`${img}\` | FAILED | - | SOURCE_ERROR |" >> "${GITHUB_STEP_SUMMARY}"
+              failed=1
+              continue
+            fi
+            echo "Source digest: ${src_digest}"
+
+            if [ "${DRY_RUN}" = "true" ]; then
+              echo "| \`${img}\` | \`${src_digest}\` | _(dry run)_ | OK (dry-run) |" >> "${GITHUB_STEP_SUMMARY}"
+              continue
+            fi
+
+            echo "=== Copying ${src} -> ${dst} ==="
+            if ! crane copy "${src}" "${dst}"; then
+              echo "::error::Failed to copy ${src} to ${dst}"
+              echo "| \`${img}\` | \`${src_digest}\` | FAILED | COPY_ERROR |" >> "${GITHUB_STEP_SUMMARY}"
+              failed=1
+              continue
+            fi
+
+            dst_digest="$(crane digest "${dst}")"
+            echo "Target digest: ${dst_digest}"
+
+            if [ "${src_digest}" != "${dst_digest}" ]; then
+              echo "::error::Digest mismatch for ${img}: source=${src_digest}, target=${dst_digest}"
+              echo "| \`${img}\` | \`${src_digest}\` | \`${dst_digest}\` | DIGEST_MISMATCH |" >> "${GITHUB_STEP_SUMMARY}"
+              failed=1
+              continue
+            fi
+
+            echo "| \`${img}\` | \`${src_digest}\` | \`${dst_digest}\` | COPIED |" >> "${GITHUB_STEP_SUMMARY}"
+          done
+
+          if [ "${failed}" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Log out of registries
+        if: always()
+        run: |
+          source_host="${SOURCE_REGISTRY%%/*}"
+          target_host="${TARGET_REGISTRY%%/*}"
+          crane auth logout "${source_host}" || true
+          crane auth logout "${target_host}" || true

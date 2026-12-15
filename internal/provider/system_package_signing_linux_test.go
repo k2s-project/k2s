@@ -6,12 +6,16 @@
 package provider
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -120,6 +124,47 @@ k2s_sign_linux_files "$3" "$4"`
 		cfg.PackageName = "unsafe.zip"
 		Expect((&linuxSystemProvider{installDir: root}).buildNodeDeltaPackage(cfg)).NotTo(Succeed())
 		Expect(filepath.Join(dir, "unsafe.zip")).NotTo(BeAnExistingFile())
+	})
+
+	It("compares node delta images by OCI manifest digest instead of archive bytes", func() {
+		for _, tool := range []string{"bash", "python3", "zip", "unzip"} {
+			if _, err := exec.LookPath(tool); err != nil {
+				Skip(tool + " is required for node delta tests")
+			}
+		}
+		root, err := filepath.Abs(filepath.Join("..", ".."))
+		Expect(err).NotTo(HaveOccurred())
+		dir := GinkgoT().TempDir()
+		GinkgoT().Setenv("K2S_LOG_FILE", filepath.Join(dir, "k2s.log"))
+		base, target := filepath.Join(dir, "base.zip"), filepath.Join(dir, "target.zip")
+		oldDigest, newDigest := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+		firstExport, secondExport := time.Unix(1000, 0), time.Unix(2000, 0)
+		signingDeltaZip(base, map[string]string{
+			"packages/debian13/keep_1_amd64.deb": "same",
+			"images/reexported.tar":              ociImageArchive(oldDigest, firstExport),
+			"images/updated.tar":                 ociImageArchive(oldDigest, firstExport),
+		})
+		signingDeltaZip(target, map[string]string{
+			"packages/debian13/keep_1_amd64.deb": "same",
+			"images/reexported.tar":              ociImageArchive(oldDigest, secondExport),
+			"images/updated.tar":                 ociImageArchive(newDigest, secondExport),
+		})
+		Expect(ociImageArchive(oldDigest, firstExport)).NotTo(Equal(ociImageArchive(oldDigest, secondExport)))
+		cfg := SystemPackageConfig{OutputDir: dir, PackageName: "delta.zip", BasePackagePath: base, TargetPackagePath: target, ForDeltaPackage: true}
+		Expect((&linuxSystemProvider{installDir: root}).buildNodeDeltaPackage(cfg)).To(Succeed())
+		extracted := filepath.Join(dir, "extracted")
+		signingCommand("unzip", "-q", filepath.Join(dir, "delta.zip"), "-d", extracted)
+		Expect(filepath.Join(extracted, "images", "updated.tar")).To(BeAnExistingFile())
+		Expect(filepath.Join(extracted, "images", "reexported.tar")).NotTo(BeAnExistingFile())
+		data, err := os.ReadFile(filepath.Join(extracted, "delta-manifest.json"))
+		Expect(err).NotTo(HaveOccurred())
+		var manifest struct {
+			Added   []string `json:"Added"`
+			Changed []string `json:"Changed"`
+		}
+		Expect(json.Unmarshal(data, &manifest)).To(Succeed())
+		Expect(manifest.Added).To(BeEmpty())
+		Expect(manifest.Changed).To(ConsistOf("images/updated.tar"))
 	})
 
 	It("selects only the Windows signing formats recursively", func() {
@@ -389,6 +434,21 @@ func signingZip(path, name string, mode os.FileMode) {
 	ExpectWithOffset(1, err).NotTo(HaveOccurred())
 	ExpectWithOffset(1, writer.Close()).To(Succeed())
 	ExpectWithOffset(1, file.Close()).To(Succeed())
+}
+
+// ociImageArchive returns an OCI archive (tar) whose index.json names manifestDigest; modTime only changes the archive bytes.
+func ociImageArchive(manifestDigest string, modTime time.Time) string {
+	var buffer bytes.Buffer
+	writer := tar.NewWriter(&buffer)
+	index := `{"schemaVersion":2,"manifests":[{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"` + manifestDigest + `","size":2}]}`
+	for _, file := range [][2]string{{"blobs/sha256/layer", "layer"}, {"index.json", index}, {"oci-layout", `{"imageLayoutVersion":"1.0.0"}`}} {
+		header := &tar.Header{Name: file[0], Mode: 0644, Size: int64(len(file[1])), ModTime: modTime}
+		ExpectWithOffset(1, writer.WriteHeader(header)).To(Succeed())
+		_, err := writer.Write([]byte(file[1]))
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	}
+	ExpectWithOffset(1, writer.Close()).To(Succeed())
+	return buffer.String()
 }
 
 func signingDeltaZip(path string, files map[string]string) {

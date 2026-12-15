@@ -45,9 +45,11 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import stat
 import sys
+import tarfile
 import zipfile
 from datetime import datetime, timezone
 
@@ -79,6 +81,26 @@ def digest(archive, entry):
             h.update(chunk)
     return h.digest()
 
+def image_identity(archive, entry):
+    """Returns the manifest digests from index.json of an OCI archive, or None if they cannot be read.
+
+    Re-exporting one image yields archives with different bytes, so images are compared by these digests.
+    """
+    try:
+        with archive.open(entry) as source, tarfile.open(fileobj=source, mode="r|") as image:
+            for member in image:
+                if member.isfile() and member.name in ("index.json", "./index.json"):
+                    if member.size > 1024 * 1024:
+                        return None
+                    manifests = json.load(image.extractfile(member))["manifests"]
+                    digests = sorted(manifest["digest"] for manifest in manifests)
+                    if digests and all(re.fullmatch(r"sha256:[0-9a-f]{64}", d) for d in digests):
+                        return digests
+                    return None
+    except (tarfile.TarError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
 with zipfile.ZipFile(base_path) as base, zipfile.ZipFile(target_path) as target:
     old, new = files(base), files(target)
     common = distributions(old) & distributions(new)
@@ -95,12 +117,18 @@ with zipfile.ZipFile(base_path) as base, zipfile.ZipFile(target_path) as target:
         return (path.startswith(prefix) and path.endswith(".deb")
                 or path.startswith("images/") and "/" not in path[len("images/"):]
                 and path.endswith(".tar"))
+    def is_changed(path):
+        if path.startswith("images/"):
+            old_image = image_identity(base, old_files[path])
+            new_image = image_identity(target, new_files[path])
+            if old_image and new_image:
+                return old_image != new_image
+        return digest(base, old_files[path]) != digest(target, new_files[path])
     old_files = {p: entry for p, entry in old.items() if selected_file(p)}
     new_files = {p: entry for p, entry in new.items() if selected_file(p)}
     added = sorted(new_files.keys() - old_files.keys())
     removed = sorted(old_files.keys() - new_files.keys())
-    changed = sorted(p for p in old_files.keys() & new_files.keys()
-                     if digest(base, old_files[p]) != digest(target, new_files[p]))
+    changed = sorted(p for p in old_files.keys() & new_files.keys() if is_changed(p))
     os.makedirs(os.path.join(stage, "packages", selected), exist_ok=True)
     # Preserve the OS folder even for an images-only or removals-only delta.
     pathlib.Path(stage, "packages", selected, ".k2s-node-delta").touch()

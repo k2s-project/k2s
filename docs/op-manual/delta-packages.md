@@ -202,6 +202,8 @@ k2s system package --node-package --os debian12 `
 
 A node delta package contains only the Debian packages and container images that changed between two node package versions — significantly reducing transfer size for incremental upgrades.
 
+On a Linux host, an image counts as changed when the OCI manifest digest in its archive differs, not when the archive bytes differ, because exporting the same image twice yields different archive files. An archive without a readable manifest digest is compared by its SHA-256 file hash.
+
 ```console
 k2s system package --node-package --delta-package `
   --package-version-from C:\packages\debian13-node-v1.7.0.zip `

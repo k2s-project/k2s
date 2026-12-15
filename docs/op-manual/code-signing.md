@@ -150,8 +150,8 @@ cd "$HOME/k2s-signing"
 openssl req -x509 -newkey rsa:3072 -nodes -days 365 \
   -keyout test-key.pem -out test-signer.pem \
   -subj "/CN=K2s Test Code Signing" \
-  -addext "basicConstraints=critical,CA:FALSE" \
-  -addext "keyUsage=critical,digitalSignature" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,digitalSignature,keyCertSign" \
   -addext "extendedKeyUsage=codeSigning"
 openssl pkcs12 -export -inkey test-key.pem -in test-signer.pem -out test-signer.pfx
 ```
@@ -177,6 +177,14 @@ unzip -q k2s-signed.zip -d k2s-extracted
 osslsigncode verify -CAfile trusted-signer.pem -in k2s-extracted/addons/autoscaling/Enable.ps1
 osslsigncode verify -CAfile trusted-signer.pem -in k2s-extracted/addons/addons.module.psm1
 ```
+
+You can also inspect the end of a PowerShell script for its signature block:
+
+```bash
+tail -n 10 k2s-extracted/addons/autoscaling/Enable.ps1
+```
+
+Look for `# SIG # End signature block`. This only shows that a signature block appears to be present; it does not verify the signature, file integrity or signer. Use `osslsigncode` and the Windows check below for verification.
 
 The example assumes the autoscaling addon is included. Verify every file you intend to use, including `.exe`, `.dll` and `.msi` files, and check the reported signer against the expected certificate. For CA-issued certificates use the appropriate trusted CA chain and your organization's verification policy. For files in `bin/WindowsNodeArtifacts.zip`, extract that archive separately and verify those files too.
 

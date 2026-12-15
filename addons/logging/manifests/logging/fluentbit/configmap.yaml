@@ -10,10 +10,10 @@ metadata:
   name: fluent-bit
   namespace: logging
   labels:
-    helm.sh/chart: fluent-bit-0.58.3
+    helm.sh/chart: fluent-bit-0.59.0
     app.kubernetes.io/name: fluent-bit
     app.kubernetes.io/instance: fluent-bit
-    app.kubernetes.io/version: "5.2.1"
+    app.kubernetes.io/version: "5.2.2"
     app.kubernetes.io/managed-by: Helm
 data:
   custom_parsers.conf: |

@@ -495,7 +495,21 @@ Set-ConfigL2BridgeAdapterName -Value \$adapter.Name
 Set-EnvVars
 
 # Populates C:\k2s\bin\windowsnode, which Initialize-WinNode consumes but never fills.
-Invoke-DeployWinArtifacts -KubernetesVersion (Get-DefaultK8sVersion) -Proxy 'http://$gateway:8181'
+# Mirror Test-WindowsPrerequisites: real-time scanning of the ~1 GB of artifacts being
+# downloaded, deployed and moved is what stalls this nested-virtualization guest for minutes
+# at a time (observed: sshd unresponsive long enough to trip the SSH keepalive). Failing to
+# add the exclusions only makes the join slower, so it is not fatal.
+try {
+    Add-K2sToDefenderExclusion
+}
+catch {
+    Write-Log "Could not add K2s to the Microsoft Defender exclusions: \$_"
+}
+
+# -SkipArchive moves the downloaded artifacts into place instead of compressing them into
+# WindowsNodeArtifacts.zip and expanding that again. The archive only matters for offline
+# packaging; on this throw-away worker it took over 20 minutes under nested virtualization.
+Invoke-DeployWinArtifacts -KubernetesVersion (Get-DefaultK8sVersion) -Proxy 'http://$gateway:8181' -SkipArchive \$true
 
 # The host put the kubeconfig at \$installationPath\config. Publish it the way
 # Add-K8sContext would, which cannot run yet because it needs kubectl.exe and that is
@@ -565,32 +579,132 @@ EOF
   k2s_windows_worker_wait_for_join_result
 }
 
-# Polls for the marker JoinWorker.ps1 writes, reconnecting as needed while the worker's
-# networking settles after a NIC rebind. Mirrors k2s_windows_worker_wait_for_start_result.
+# Path of the worker's K2s log as PowerShell and scp both accept it (forward slashes).
+k2s_windows_worker_guest_log_file() {
+  local log_dir
+  log_dir=$(k2s_cfg '.configDir.logs') || return 1
+  printf '%s/k2s.log' "${log_dir//\\//}"
+}
+
+# One SSH round trip that reports, in this order: the worker's log from byte $offset on,
+# how many copies of the script are still running, and the script's result marker.
+#   OFFSET=<new offset>
+#   <new log text>
+#   @@ALIVE@@<count>
+#   @@RESULT@@<marker content or empty>
+# A negative $offset means "the last 4 KB", for the first call. Only single quotes are used
+# inside the command because it travels through cmd.exe in a double-quoted powershell.exe
+# argument. The poll excludes its own PID, since its command line mentions the script name.
+k2s_windows_worker_poll_command() {
+  local log_file="$1" script_name="$2" result_file="$3" offset="$4"
+  printf '%s' "powershell.exe -NoProfile -Command \"\$o=$offset; \$s=''; \$p='$log_file'; if (Test-Path \$p) { \$f=[IO.File]::Open(\$p,'Open','Read','ReadWrite'); try { \$l=\$f.Length; if (\$o -lt 0) { \$o=[Math]::Max(0,\$l-4096) } elseif (\$o -gt \$l) { \$o=0 }; \$null=\$f.Seek(\$o,'Begin'); \$b=New-Object byte[] (\$l-\$o); \$n=\$f.Read(\$b,0,\$b.Length); \$s=[Text.Encoding]::UTF8.GetString(\$b,0,\$n); \$o+=\$n } finally { \$f.Dispose() } } else { \$o=0 }; 'OFFSET='+\$o; \$s; '@@ALIVE@@'+@(Get-CimInstance Win32_Process | Where-Object { \$_.Name -eq 'powershell.exe' -and \$_.ProcessId -ne \$PID -and \$_.CommandLine -like '*$script_name*' }).Count; '@@RESULT@@'; if (Test-Path '$result_file') { (Get-Content -Path '$result_file' -Raw).Trim() }\""
+}
+
+# Waits for the result marker a worker script (JoinWorker.ps1, StartWorker.ps1) writes, and
+# makes the worker's progress visible while it does.
+#
+# The scripts run in an SSH session that does not survive: the worker's NIC is rebound, or the
+# guest stalls long enough to trip ServerAliveInterval (it does under nested virtualization,
+# e.g. during a large Compress-Archive). The script keeps going on the worker, but everything it
+# writes with -ShowLogs went down with the session. So each poll also fetches whatever the
+# worker's own K2s log gained since the previous poll and prints it here.
+#
+# Failing early instead of waiting out a fixed deadline:
+#  - the marker says FAILED, or the script is gone without ever writing a marker (an SSH
+#    session that dies can take its processes with it), seen on two polls in a row;
+#  - the libvirt domain is no longer running;
+#  - the worker's log has not grown for K2S_WINDOWS_WORKER_IDLE_TIMEOUT_SECONDS (default 1800;
+#    slow guests have been silent for over 20 minutes during a single step), or the whole phase
+#    exceeds K2S_WINDOWS_WORKER_PHASE_TIMEOUT_SECONDS (default 3600). The CI workflow polls the
+#    install for 9000 s in total, so keep both phases within that.
+#
 # Each poll's own SSH call can itself stall for many minutes under nested virtualization
-# (see k2s_windows_worker_wait_for_ssh), so the deadline must tolerate more than one such
-# stall rather than just a handful of quick 15s retries.
-k2s_windows_worker_wait_for_join_result() {
-  local result_file outcome deadline=$((SECONDS + 2400))
-  result_file=$(k2s_windows_worker_join_result_file)
+# (see k2s_windows_worker_wait_for_ssh), hence the generous limits.
+k2s_windows_worker_wait_for_result() {
+  local label="$1" script_name="$2" result_file="$3" success_message="$4" failure_message="$5"
+  local idle_limit=${K2S_WINDOWS_WORKER_IDLE_TIMEOUT_SECONDS:-1800}
+  local phase_limit=${K2S_WINDOWS_WORKER_PHASE_TIMEOUT_SECONDS:-3600}
+  local started=$SECONDS last_progress=$SECONDS last_report=$SECONDS
+  local offset=-1 gone_polls=0 followed=false
+  local log_file raw clean rest new_offset log_part alive outcome reachable state
+  log_file=$(k2s_windows_worker_guest_log_file) || log_file='C:/var/log/k2s.log'
   while :; do
-    outcome=$(k2s_windows_worker_ssh "powershell.exe -NoProfile -Command \"if (Test-Path '$result_file') { Get-Content -Path '$result_file' -Raw }\"" 2>/dev/null | tr -d '\r\n')
-    case "$outcome" in
-      OK)
-        k2s_log INFO 'Windows worker joined the cluster.'
-        return 0
-        ;;
-      FAILED*)
-        k2s_log ERROR "Joining the Windows worker reported: $outcome"
+    raw=$(k2s_windows_worker_ssh "$(k2s_windows_worker_poll_command "$log_file" "$script_name" "$result_file" "$offset")" 2>/dev/null) || raw=''
+    clean=${raw//$'\r'/}
+    reachable=false
+    outcome=''
+    if [[ $clean == OFFSET=* && $clean == *'@@ALIVE@@'* && $clean == *'@@RESULT@@'* ]]; then
+      new_offset=${clean%%$'\n'*}
+      new_offset=${new_offset#OFFSET=}
+      rest=${clean#*$'\n'}
+      outcome=${rest##*@@RESULT@@}
+      outcome=${outcome//$'\n'/}
+      rest=${rest%@@RESULT@@*}
+      alive=${rest##*@@ALIVE@@}
+      alive=${alive%%$'\n'*}
+      log_part=${rest%@@ALIVE@@*}
+      if [[ $new_offset =~ ^[0-9]+$ && $alive =~ ^[0-9]+$ ]]; then
+        reachable=true
+      fi
+    fi
+    if [[ $reachable == true ]]; then
+      case "$outcome" in
+        OK)
+          k2s_log INFO "$success_message"
+          return 0
+          ;;
+        FAILED*)
+          k2s_log ERROR "$failure_message $outcome"
+          return 1
+          ;;
+      esac
+      if [[ $followed == false ]]; then
+        k2s_log INFO "The SSH session to the Windows worker ended before it finished; following its K2s log '$log_file' instead."
+        followed=true
+      fi
+      if [[ -n ${log_part//[[:space:]]/} ]]; then
+        printf '%s\n' "${log_part%$'\n'}"
+        last_progress=$SECONDS
+      fi
+      offset=$new_offset
+      if (( alive == 0 )); then
+        gone_polls=$((gone_polls + 1))
+        if (( gone_polls >= 2 )); then
+          k2s_log ERROR "$script_name is no longer running on the Windows worker and did not write its result marker '$result_file'. The script was most likely killed together with its SSH session."
+          return 1
+        fi
+      else
+        gone_polls=0
+      fi
+    else
+      state=$(virsh domstate "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null | tr -d '\r\n')
+      if [[ -n $state && $state != running ]]; then
+        k2s_log ERROR "The Windows worker domain '$K2S_WINDOWS_WORKER_NAME' is '$state' while waiting for it to $label."
+        k2s_windows_worker_log_ssh_diagnostics "$(k2s_windows_worker_ip)"
         return 1
-        ;;
-    esac
-    if (( SECONDS >= deadline )); then
-      k2s_log ERROR 'Timed out waiting for the Windows worker to report the result of its join.'
+      fi
+    fi
+    if (( SECONDS - last_progress >= idle_limit )); then
+      k2s_log ERROR "The Windows worker's K2s log did not grow for $((SECONDS - last_progress)) s while waiting for it to $label (limit ${idle_limit} s)."
       return 1
+    fi
+    if (( SECONDS - started >= phase_limit )); then
+      k2s_log ERROR "Timed out after $((SECONDS - started)) s waiting for the Windows worker to $label (limit ${phase_limit} s)."
+      return 1
+    fi
+    if (( SECONDS - last_report >= 300 )); then
+      k2s_log INFO "Still waiting for the Windows worker to $label: $((SECONDS - started)) s elapsed, $((SECONDS - last_progress)) s since its K2s log last grew, reachable over SSH: $reachable."
+      last_report=$SECONDS
     fi
     sleep 15
   done
+}
+
+# Polls for the marker JoinWorker.ps1 writes, reconnecting as needed while the worker's
+# networking settles after a NIC rebind. See k2s_windows_worker_wait_for_result.
+k2s_windows_worker_wait_for_join_result() {
+  k2s_windows_worker_wait_for_result 'join the cluster' 'JoinWorker.ps1' "$(k2s_windows_worker_join_result_file)" \
+    'Windows worker joined the cluster.' 'Joining the Windows worker reported:'
 }
 
 # Mirrors lib/scripts/windows/worker/windows-host/Start.ps1. Installing the worker
@@ -664,29 +778,11 @@ EOF
 }
 
 # Polls for the marker StartWorker.ps1 writes, reconnecting as needed while the worker's
-# networking settles after the l2 bridge is created. See k2s_windows_worker_wait_for_ssh
-# for why the deadline is this generous.
+# networking settles after the l2 bridge is created. See k2s_windows_worker_wait_for_result
+# for why the limits are this generous.
 k2s_windows_worker_wait_for_start_result() {
-  local result_file outcome deadline=$((SECONDS + 2400))
-  result_file=$(k2s_windows_worker_start_result_file)
-  while :; do
-    outcome=$(k2s_windows_worker_ssh "powershell.exe -NoProfile -Command \"if (Test-Path '$result_file') { Get-Content -Path '$result_file' -Raw }\"" 2>/dev/null | tr -d '\r\n')
-    case "$outcome" in
-      OK)
-        k2s_log INFO 'Kubernetes services started on the Windows worker.'
-        return 0
-        ;;
-      FAILED*)
-        k2s_log ERROR "Starting Kubernetes services on the Windows worker reported: $outcome"
-        return 1
-        ;;
-    esac
-    if (( SECONDS >= deadline )); then
-      k2s_log ERROR 'Timed out waiting for the Windows worker to report the result of its start.'
-      return 1
-    fi
-    sleep 15
-  done
+  k2s_windows_worker_wait_for_result 'start its Kubernetes services' 'StartWorker.ps1' "$(k2s_windows_worker_start_result_file)" \
+    'Kubernetes services started on the Windows worker.' 'Starting Kubernetes services on the Windows worker reported:'
 }
 
 k2s_windows_worker_wait_for_node() {
@@ -702,9 +798,36 @@ k2s_windows_worker_wait_for_node() {
   k2s_kubectl wait --for=condition=Ready "node/$node_name" --timeout=10m
 }
 
+# Device models of the worker. The defaults (emulated e1000 NIC, SATA disk) work with every
+# Windows image because Windows ships the drivers. virtio is much cheaper to emulate, which
+# matters under nested virtualization (the guest was observed spending ~40% of its CPU on
+# interrupts), but it only boots/networks if the image was built with the virtio drivers
+# (see -VirtioDrivers in windows-provisioning.module.psm1). Hence opt-in:
+#   K2S_WINDOWS_WORKER_NIC_MODEL = e1000 (default) | e1000e | virtio
+#   K2S_WINDOWS_WORKER_DISK_BUS  = sata (default) | virtio
+k2s_windows_worker_nic_model() {
+  local model=${K2S_WINDOWS_WORKER_NIC_MODEL:-e1000}
+  case "$model" in
+    e1000|e1000e|virtio) printf '%s' "$model" ;;
+    *) k2s_log_prereq_failure "Invalid K2S_WINDOWS_WORKER_NIC_MODEL '$model'. Use e1000, e1000e or virtio."; return 2 ;;
+  esac
+}
+
+k2s_windows_worker_disk_bus() {
+  local bus=${K2S_WINDOWS_WORKER_DISK_BUS:-sata}
+  case "$bus" in
+    sata|virtio) printf '%s' "$bus" ;;
+    *) k2s_log_prereq_failure "Invalid K2S_WINDOWS_WORKER_DISK_BUS '$bus'. Use sata or virtio."; return 2 ;;
+  esac
+}
+
 k2s_windows_worker_define() {
-  local disk="$1" memory_mb domain_xml boot_mode firmware variables nvram firmware_xml
+  local disk="$1" memory_mb domain_xml boot_mode firmware variables nvram firmware_xml nic_model disk_bus disk_dev cpu_features
   memory_mb=$(k2s_windows_worker_memory_mb) || return $?
+  nic_model=$(k2s_windows_worker_nic_model) || return $?
+  disk_bus=$(k2s_windows_worker_disk_bus) || return $?
+  disk_dev=sda
+  [[ "$disk_bus" == virtio ]] && disk_dev=vda
   boot_mode=$(k2s_windows_worker_detect_boot_mode "$disk") || return $?
   firmware_xml=''
   if [[ "$boot_mode" == uefi ]]; then
@@ -714,9 +837,58 @@ k2s_windows_worker_define() {
     nvram="/var/lib/libvirt/qemu/nvram/${K2S_WINDOWS_WORKER_NAME}_VARS.fd"
     firmware_xml="<loader readonly='yes' secure='no' type='pflash'>$firmware</loader><nvram template='$variables'>$nvram</nvram>"
   fi
+  # The worker only runs process-isolated Windows containers and never needs a hypervisor of its
+  # own. If the guest sees svm/vmx and its image has the Hyper-V role, Windows starts Hyper-V and
+  # runs as a third nesting level (VMI -> KVM -> Hyper-V), which is far slower than two. Hide the
+  # extensions unless explicitly asked not to.
+  cpu_features="<feature policy='disable' name='svm'/><feature policy='disable' name='vmx'/>"
+  [[ "${K2S_WINDOWS_WORKER_EXPOSE_VIRTUALIZATION:-false}" == true ]] && cpu_features=''
   domain_xml=$(mktemp)
+  # Enlightenments: reset, frequencies, tlbflush and ipi are paravirtual TLB shootdowns/IPIs and
+  # TSC/APIC frequency reporting, which avoid VM exits that are especially expensive when nested.
+  # Timers: rtc catchup and pit delay are libvirt's recommended Windows settings and avoid lost-tick
+  # compensation storms; hypervclock stays the preferred clocksource.
   cat > "$domain_xml" <<EOF
-<domain type='kvm'><name>$K2S_WINDOWS_WORKER_NAME</name><memory unit='MiB'>$memory_mb</memory><currentMemory unit='MiB'>$memory_mb</currentMemory><vcpu placement='static'>$K2S_WORKER_CPU_COUNT</vcpu><os><type arch='x86_64' machine='q35'>hvm</type>$firmware_xml<boot dev='hd'/></os><features><acpi/><apic/><hyperv mode='custom'><relaxed state='on'/><vapic state='on'/><spinlocks state='on' retries='8191'/><vpindex state='on'/><runtime state='on'/><synic state='on'/><stimer state='on'/></hyperv></features><cpu mode='host-passthrough' check='none'/><clock offset='utc'><timer name='hypervclock' present='yes'/><timer name='hpet' present='no'/></clock><devices><disk type='file' device='disk'><driver name='qemu' type='qcow2' discard='unmap'/><source file='$disk'/><target dev='sda' bus='sata'/></disk><interface type='network'><mac address='$K2S_WINDOWS_WORKER_MAC'/><source network='$K2S_WINDOWS_WORKER_NETWORK'/><model type='e1000'/></interface><serial type='pty'/><console type='pty'/><graphics type='vnc' autoport='yes' listen='127.0.0.1'><listen type='address' address='127.0.0.1'/></graphics><video><model type='vga' vram='16384' heads='1' primary='yes'/></video><rng model='virtio'><backend model='random'>/dev/urandom</backend></rng><memballoon model='virtio'/></devices></domain>
+<domain type='kvm'>
+  <name>$K2S_WINDOWS_WORKER_NAME</name>
+  <memory unit='MiB'>$memory_mb</memory>
+  <currentMemory unit='MiB'>$memory_mb</currentMemory>
+  <vcpu placement='static'>$K2S_WORKER_CPU_COUNT</vcpu>
+  <os><type arch='x86_64' machine='q35'>hvm</type>$firmware_xml<boot dev='hd'/></os>
+  <features>
+    <acpi/><apic/>
+    <hyperv mode='custom'>
+      <relaxed state='on'/><vapic state='on'/><spinlocks state='on' retries='8191'/><vpindex state='on'/>
+      <runtime state='on'/><synic state='on'/><stimer state='on'/><reset state='on'/>
+      <frequencies state='on'/><tlbflush state='on'/><ipi state='on'/>
+    </hyperv>
+  </features>
+  <cpu mode='host-passthrough' check='none'>$cpu_features</cpu>
+  <clock offset='utc'>
+    <timer name='rtc' tickpolicy='catchup'/>
+    <timer name='pit' tickpolicy='delay'/>
+    <timer name='hpet' present='no'/>
+    <timer name='hypervclock' present='yes'/>
+  </clock>
+  <devices>
+    <disk type='file' device='disk'>
+      <driver name='qemu' type='qcow2' discard='unmap'/>
+      <source file='$disk'/>
+      <target dev='$disk_dev' bus='$disk_bus'/>
+    </disk>
+    <interface type='network'>
+      <mac address='$K2S_WINDOWS_WORKER_MAC'/>
+      <source network='$K2S_WINDOWS_WORKER_NETWORK'/>
+      <model type='$nic_model'/>
+    </interface>
+    <serial type='pty'/>
+    <console type='pty'/>
+    <graphics type='vnc' autoport='yes' listen='127.0.0.1'><listen type='address' address='127.0.0.1'/></graphics>
+    <video><model type='vga' vram='16384' heads='1' primary='yes'/></video>
+    <rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>
+    <memballoon model='virtio'/>
+  </devices>
+</domain>
 EOF
   virsh define "$domain_xml"; local result=$?; rm -f "$domain_xml"; return "$result"
 }

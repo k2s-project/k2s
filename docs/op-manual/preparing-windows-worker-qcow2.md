@@ -124,3 +124,38 @@ Because `remote` is a local administrator, Windows OpenSSH applies its
 `Match Group administrators` rule. K2s installs the generated key in
 `C:\ProgramData\ssh\administrators_authorized_keys` with the ACL required by
 that rule; it does not use `C:\Users\remote\.ssh\authorized_keys`.
+## Tuning the Worker on Nested Virtualization
+
+When the Linux host is itself a virtual machine (for example a CI VMI), the worker
+runs under nested virtualization and is slow: a step that takes seconds on
+bare metal can take many minutes, and SSH may stop answering for over a minute.
+K2s therefore applies the following by default:
+
+- The worker's join script adds K2s to the Microsoft Defender exclusions
+  (as the Windows-host install does) and moves the downloaded Windows node
+  artifacts into place instead of compressing and expanding them
+  (`Invoke-DeployWinArtifacts -SkipArchive`).
+- The libvirt domain uses the Hyper-V enlightenments `reset`, `frequencies`,
+  `tlbflush` and `ipi`, the `rtc` (`catchup`) and `pit` (`delay`) timers, and
+  hides the `svm`/`vmx` CPU flags so that Windows cannot start Hyper-V as a
+  third nesting level.
+- While the worker joins and starts, K2s follows the worker's own K2s log when the
+  SSH session drops, and fails early if the worker script has died or the domain is
+  no longer running.
+
+The following environment variables, set in the process environment of
+`k2s install` like `K2S_WINDOWS_WORKER_PASSWORD`, adjust this behavior:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `K2S_WINDOWS_WORKER_NIC_MODEL` | `e1000` | NIC model: `e1000`, `e1000e` or `virtio`. |
+| `K2S_WINDOWS_WORKER_DISK_BUS` | `sata` | Disk bus: `sata` or `virtio`. |
+| `K2S_WINDOWS_WORKER_EXPOSE_VIRTUALIZATION` | `false` | Set to `true` to keep `svm`/`vmx` visible to the worker. |
+| `K2S_WINDOWS_WORKER_IDLE_TIMEOUT_SECONDS` | `1800` | Fail a join/start phase when the worker's K2s log has not grown for this long. |
+| `K2S_WINDOWS_WORKER_PHASE_TIMEOUT_SECONDS` | `3600` | Fail a join/start phase that takes longer than this in total. |
+
+`virtio` for the NIC or the disk is much cheaper to emulate than `e1000`/`sata`, but
+Windows can only use it if the image was built with the virtio drivers (see the
+`-VirtioDrivers` switch of the base image build). With a disk bus of `virtio` and an image
+without the `viostor` driver the worker does not boot, so keep the defaults unless you
+know the image contains the drivers.

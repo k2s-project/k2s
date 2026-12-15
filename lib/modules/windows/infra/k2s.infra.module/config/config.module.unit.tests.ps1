@@ -152,3 +152,43 @@ Describe "Get-SshConfigDir" {
         }
     }
 }
+
+Describe 'AdditionalNoProxy' -Tag 'unit', 'ci' {
+    BeforeAll {
+        Import-Module "$PSScriptRoot\config.module.psm1" -Force
+        # Write-Log comes from the caller; make it visible so it can be mocked.
+        Import-Module "$PSScriptRoot\..\log\log.module.psm1" -Force
+    }
+
+    Context 'Get-ConfigAdditionalNoProxy' {
+        It 'returns an empty array when the key is not set' {
+            Mock -ModuleName config.module Get-ConfigValue { return $null }
+
+            $result = Get-ConfigAdditionalNoProxy
+
+            @($result).Count | Should -Be 0
+        }
+
+        It 'splits and trims the persisted comma separated value' {
+            Mock -ModuleName config.module Get-ConfigValue { return '172.19.1.1, 172.22.8.221 ,' }
+
+            $result = Get-ConfigAdditionalNoProxy
+
+            $result | Should -Be @('172.19.1.1', '172.22.8.221')
+            Should -Invoke Get-ConfigValue -ModuleName config.module -ParameterFilter { $Key -eq 'AdditionalNoProxy' }
+        }
+    }
+
+    Context 'Set-ConfigAdditionalNoProxy' {
+        It 'persists the unique entries as one comma separated value' {
+            Mock -ModuleName config.module Write-Log { }
+            Mock -ModuleName config.module Set-ConfigValue { }
+
+            Set-ConfigAdditionalNoProxy -Value @('172.19.1.1', '172.22.8.221,172.19.1.1')
+
+            Should -Invoke Set-ConfigValue -ModuleName config.module -Exactly 1 -ParameterFilter {
+                $Key -eq 'AdditionalNoProxy' -and $Value -eq '172.19.1.1,172.22.8.221'
+            }
+        }
+    }
+}

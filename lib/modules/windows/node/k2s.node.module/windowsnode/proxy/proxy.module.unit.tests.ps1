@@ -13,6 +13,7 @@ BeforeAll {
     Mock -ModuleName $moduleName Get-ConfiguredClusterCIDR { return '172.20.0.0/16' }
     Mock -ModuleName $moduleName Get-ConfiguredClusterCIDRServices { return '172.21.0.0/16' }
     Mock -ModuleName $moduleName Get-ConfiguredControlPlaneCIDR { return '172.19.1.0/24' }
+    Mock -ModuleName $moduleName Get-ConfigAdditionalNoProxy { return @() }
 }
 
 Describe 'Get-K2sHosts' -Tag 'unit', 'ci', 'proxy' {
@@ -904,6 +905,31 @@ Describe 'Test-ProxyEnvVarsConfiguration' -Tag 'unit', 'ci', 'proxy' {
             [Environment]::SetEnvironmentVariable('https_proxy', 'http://proxy.example.com:8080', 'Machine')
 
             { Test-ProxyEnvVarsConfiguration } | Should -Throw '*NO_PROXY*'
+        }
+    }
+}
+
+Describe 'Get-K2sHosts with additional NO_PROXY entries' -Tag 'unit', 'ci', 'proxy' {
+    It 'includes the control plane addresses of a Linux host that config.json does not know' {
+        Mock -ModuleName $moduleName Get-ConfigAdditionalNoProxy { return @('172.19.1.1', '172.22.8.221') }
+
+        InModuleScope $moduleName {
+            $result = Get-K2sHosts
+
+            $result | Should -Contain '172.22.8.221'
+            $result | Should -Contain '172.19.1.1'
+            $result | Should -Contain '172.19.1.100'
+        }
+    }
+
+    It 'returns the same list as before when nothing is configured' {
+        Mock -ModuleName $moduleName Get-ConfigAdditionalNoProxy { return @() }
+
+        InModuleScope $moduleName {
+            $result = Get-K2sHosts
+
+            $result | Should -Not -Contain '172.22.8.221'
+            $result | Should -Contain '172.19.1.100'
         }
     }
 }

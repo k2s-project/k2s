@@ -436,11 +436,25 @@ k2s_windows_worker_diagnose_node() {
 k2s_windows_worker_join_result_file() { printf '%s' 'C:\ProgramData\K2s\JoinWorker.result'; }
 
 k2s_windows_worker_join_cluster() {
-  local join_command join_script escaped_join gateway worker_ip result_file
+  local join_command join_script escaped_join gateway worker_ip result_file control_plane_endpoint no_proxy_hosts
   join_command=$(kubeadm token create --ttl 30m --print-join-command) || return 1
   escaped_join=${join_command//\'/\'\'}
   gateway=$(k2s_windows_worker_gateway) || return 1
   worker_ip=$(k2s_windows_worker_ip) || return 1
+  # The worker's kubelet, kube-proxy and flanneld run with HTTP_PROXY=http://<gateway>:8181, so every
+  # address they use to reach the API server must be in their NO_PROXY, or the proxy answers
+  # '502 Bad Gateway' and the node never registers. The worker derives NO_PROXY from the control plane
+  # IP in its cfg\config.json, which is the VM of a Windows host and does not exist here. The API server
+  # is the host itself: reachable on the gateway, and under the endpoint of the join command
+  # ('kubeadm join <host>:<port> ...'), which is the host's own address on its primary NIC.
+  no_proxy_hosts=$gateway
+  control_plane_endpoint=$(awk '{print $3}' <<<"$join_command")
+  control_plane_endpoint=${control_plane_endpoint%:*}
+  if [[ $control_plane_endpoint =~ ^[A-Za-z0-9._-]+$ ]]; then
+    no_proxy_hosts+=",$control_plane_endpoint"
+  else
+    k2s_log WARN "Could not determine the API server host from the join command ('$control_plane_endpoint'); only the gateway $gateway is excluded from the worker's proxy."
+  fi
   result_file=$(k2s_windows_worker_join_result_file)
   join_script=$(mktemp)
   cat > "$join_script" <<EOF
@@ -472,6 +486,10 @@ Set-Location \$installationPath
 # here, so the worker has to do it for itself.
 Set-ConfigProductVersion -Value (Get-ProductVersion)
 Set-ConfigInstallFolder -Value \$installationPath
+
+# Must be in place before any service is installed: Get-K2sHosts feeds their NO_PROXY (see the
+# host-side comment on no_proxy_hosts).
+Set-ConfigAdditionalNoProxy -Value '$no_proxy_hosts'
 try {
     Set-ConfigLogRoot -Value (Get-ConfiguredLogDirectory)
     Update-LogFilePathFromConfig -Force

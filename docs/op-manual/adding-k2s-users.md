@@ -4,6 +4,13 @@ SPDX-License-Identifier: Apache-2.0
 -->
 
 # Adding *K2s* Users
+
+## Linux Hosts
+
+`k2s system users add` is not supported on Linux hosts: host access is managed through Linux accounts and sudo, and Kubernetes authentication is configured separately.
+
+## Windows Hosts
+
 A *K2s* user is a *Windows* user that:
 
 - has administrative access to the *K8s* nodes (authN/authZ)

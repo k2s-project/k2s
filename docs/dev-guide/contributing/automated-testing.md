@@ -471,7 +471,7 @@ The preceding example would execute all *PowerShell*-based tests tagged with `un
     See [Commonly Used Tags](tags-labels.md#commonly-used-tags) for commonly used labels/tags.
 
 ## Native Linux Host: execute_all_tests.sh
-On a native *Linux* host, `test/execute_all_tests.sh` runs the *Ginkgo* e2e suites labelled `linux-host`, i.e. the suites verified on *Linux*. Without `--tags`, all of them run; `--tags` (any of the given labels) and `--exclude-tags` narrow the selection. To run a suite on *Linux* hosts, add the `linux-host` label to its `RunSpecs` call.
+On a native *Linux* host, `test/execute_all_tests.sh` runs the *Ginkgo* e2e suites labelled `linux-host`, i.e. the suites verified to also run on *Linux* in addition to *Windows*. Without `--tags`, all of them run; `--tags` (any of the given labels) and `--exclude-tags` narrow the selection. Packages are filtered before compilation; any excluded label skips the whole package, matching the PowerShell runner. To run a suite on *Linux* hosts, add the `linux-host` label to its `RunSpecs` call.
 
 Prerequisites: the `k2s` CLI built at the repository root (`./build.sh`) and *Go* in `/usr/local/go`. Installed-cluster suites also require `kubectl`. Like `execute_all_tests.ps1`, the script does not start or stop the cluster; select suites that match its state, e.g. with the `system-running` or `system-stopped` label. Run the script as root, because several suites change the cluster:
 

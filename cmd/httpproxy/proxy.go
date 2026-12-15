@@ -64,6 +64,10 @@ func newProxyConfig(verbose *bool, listenAddress *string, forwardProxy *string, 
 func configureForwardProxyInProxyHttpServer(proxy *goproxy.ProxyHttpServer, forwardProxy string) {
 	// use the forward transparent proxy
 	proxy.Tr.Proxy = func(req *http.Request) (*url.URL, error) {
+		if !useProxy(canonicalAddr(req.URL), getenvEitherCase) {
+			log.Printf("For request %s don't use proxy", req.URL.String())
+			return nil, nil
+		}
 		return url.Parse(forwardProxy)
 	}
 	// for SSL conection forwarding is needed

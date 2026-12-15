@@ -1211,30 +1211,36 @@ Function Install-Tools {
         }
     }
 
+    # The registry credential is copied to the VM as a file inside a private directory instead of being part of a
+    # command line, so it appears neither in logs nor in process lists. auth.json is installed with mode 600.
     $token = Get-RegistryToken
-    if ($PSVersionTable.PSVersion.Major -gt 5) {
-        $jsonConfig = @{
-            'auths' = @{
-                'shsk2s.azurecr.io' = @{
-                    'auth' = "$token"
-                }
+    $defaultRegistryHost = ((Get-DefaultRegistry) -split '/')[0]
+    $jsonConfig = @{
+        'auths' = @{
+            $defaultRegistryHost = @{
+                'auth' = "$token"
             }
         }
     }
-    else {
-        $jsonConfig = @{
-            '"auths"' = @{
-                '"shsk2s.azurecr.io"' = @{
-                    '"auth"' = """$token"""
-                }
-            }
-        }
-    }
-
     $jsonString = ConvertTo-Json -InputObject $jsonConfig
-    &$executeRemoteCommand "echo -e '$jsonString' | sudo tee /tmp/auth.json" | Out-Null
-    &$executeRemoteCommand 'sudo mkdir -p /root/.config/containers'
-    &$executeRemoteCommand 'sudo mv /tmp/auth.json /root/.config/containers/auth.json'
+
+    $remoteSecretDirectory = "/tmp/k2s-secret-$([guid]::NewGuid().ToString('N'))"
+    $localAuthFile = [System.IO.Path]::GetTempFileName()
+    try {
+        [System.IO.File]::WriteAllText($localAuthFile, $jsonString, [System.Text.UTF8Encoding]::new($false))
+        &$executeRemoteCommand "mkdir -p -m 700 $remoteSecretDirectory"
+        Copy-ToRemoteComputerViaUserAndPwd -Source $localAuthFile -Target "$remoteSecretDirectory/auth.json" -IpAddress $IpAddress -UserName $UserName -UserPwd $UserPwd
+        &$executeRemoteCommand "sudo install -m 600 -D $remoteSecretDirectory/auth.json /root/.config/containers/auth.json"
+    }
+    finally {
+        Remove-Item -Path $localAuthFile -Force -ErrorAction SilentlyContinue
+        try {
+            &$executeRemoteCommand "rm -rf $remoteSecretDirectory" -IgnoreErrors | Out-Null
+        }
+        catch {
+            Write-Log "[Tools] Could not remove the secret directory '$remoteSecretDirectory' on '$IpAddress': $($_.Exception.Message)"
+        }
+    }
 
     Write-Log 'Need to update registry conf file which is added as part of buildah installation'
     # Encode the TOML payload so Windows native argument parsing cannot strip its quotes.
@@ -1479,8 +1485,9 @@ function Get-ClusterIPWebhookImages {
 
     Write-Log 'Get images used by clusterip-webhook'
 
+    $defaultRegistry = Get-DefaultRegistry
     $crictl = if ($CriSocket) { "sudo crictl --runtime-endpoint $CriSocket" } else { 'sudo crictl' }
-    &$executeRemoteCommand "$crictl pull shsk2s.azurecr.io/clusterip-webhook:v1.3.20"
+    &$executeRemoteCommand "$crictl pull $defaultRegistry/clusterip-webhook:v1.3.20"
 }
 
 function AddRegistryMirrors {

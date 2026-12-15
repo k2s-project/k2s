@@ -340,6 +340,8 @@ k2s addons enable gpu-node --node my-gpu-worker
 
 Installs the NVIDIA Container Toolkit on the Linux VM and deploys the NVIDIA Device Plugin DaemonSet. For Hyper-V setups, also configures GPU-PV passthrough and installs the WSL2 kernel. For WSL2 setups, the GPU libraries are already available via the shared dxcore stack.
 
+`gpu-node` has no `--infra-node-selector`: its only workloads are node agents (the NVIDIA device plugin DaemonSets), which have to run on the GPU nodes and are therefore not part of the central infrastructure that the selector pins (for example to the control plane). Select the GPU nodes with their labels (`gpu=true`) or with `--node`. Pinning other addons with `--infra-node-selector` does not affect the GPU nodes.
+
 See [GPU Node](gpu-node.md) for full usage details including how to write GPU pod specs, time-slicing, offline workflow, and known limitations.
 
 ### autoscaling

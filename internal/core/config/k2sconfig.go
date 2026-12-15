@@ -46,6 +46,7 @@ type smallSetup struct {
 	ServicesCIDR         string `json:"servicesCIDR"`
 	ServicesCIDRLinux    string `json:"servicesCIDRLinux"`
 	ServicesCIDRWindows  string `json:"servicesCIDRWindows"`
+	DefaultRegistry      string `json:"defaultRegistry"`
 }
 
 // KubeSwitchConfig contains the K2s host gateway address and network from the
@@ -180,6 +181,17 @@ func ReadServiceCIDRConfig(k2sInstallDir string) (ServiceCIDRConfig, error) {
 		LinuxCIDR:   configJson.SmallSetup.ServicesCIDRLinux,
 		WindowsCIDR: configJson.SmallSetup.ServicesCIDRWindows,
 	}, nil
+}
+
+// ReadDefaultRegistry loads the configured default container registry from cfg/config.json.
+func ReadDefaultRegistry(k2sInstallDir string) (string, error) {
+	configFilePath := filepath.Join(k2sInstallDir, configFileRelDir, configFileName)
+
+	configJson, err := json.FromFile[configJson](configFilePath)
+	if err != nil {
+		return "", fmt.Errorf("error reading config file: %w", err)
+	}
+	return configJson.SmallSetup.DefaultRegistry, nil
 }
 
 // ReadKubeSwitchConfig loads and validates the configured KubeSwitch address

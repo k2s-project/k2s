@@ -42,7 +42,7 @@ var _ = Describe("APIPA check", func() {
 		result := runSingle(check)
 
 		Expect(result.Status).To(Equal(healthcheck.StatusWarn))
-		Expect(result.Message).To(Equal("APIPA address found on 'Ethernet', 'vEthernet (Loopbackk2s)'"))
+		Expect(result.Message).To(Equal("found on 'Ethernet', 'vEthernet (Loopbackk2s)'"))
 		Expect(result.Hint).To(ContainSubstring("FixAutoconfiguration.ps1"))
 	})
 

@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +38,8 @@ const (
 	manifestDir = "../../lib/manifests/clusterip-webhook"
 
 	// imagePullScript pulls the webhook image into the control plane image.
+	configFile = "../../cfg/config.json"
+
 	imagePullScript = "../../lib/modules/windows/node/k2s.node.module/linuxnode/distros/common-setup.module.psm1"
 )
 
@@ -134,7 +137,7 @@ var _ = Describe("webhook manifests", func() {
 		Expect(err).NotTo(HaveOccurred())
 		pulled := regexp.MustCompile(`crictl pull (\S*/clusterip-webhook:[^\s'"]+)`).FindAllStringSubmatch(string(script), -1)
 		Expect(pulled).To(HaveLen(1))
-		Expect(pulled[0][1]).To(Equal(webhook.Image))
+		Expect(strings.Replace(pulled[0][1], "$defaultRegistry", defaultRegistry(), 1)).To(Equal(webhook.Image))
 	})
 
 	It("pass only arguments that the webhook accepts", func() {
@@ -248,6 +251,23 @@ func loadManifest(name string, objects ...any) {
 	for i, object := range objects {
 		Expect(yaml.UnmarshalStrict(documents[i], object)).To(Succeed(), name)
 	}
+}
+
+// defaultRegistry returns the registry that the control plane image pull expands at run time.
+func defaultRegistry() string {
+	GinkgoHelper()
+
+	data, err := os.ReadFile(filepath.FromSlash(configFile))
+	Expect(err).NotTo(HaveOccurred())
+
+	var config struct {
+		Smallsetup struct {
+			DefaultRegistry string `json:"defaultRegistry"`
+		} `json:"smallsetup"`
+	}
+	Expect(json.Unmarshal(data, &config)).To(Succeed())
+	Expect(config.Smallsetup.DefaultRegistry).NotTo(BeEmpty())
+	return config.Smallsetup.DefaultRegistry
 }
 
 // argument returns the value of the --name=value argument of a container.

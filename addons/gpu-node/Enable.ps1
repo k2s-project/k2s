@@ -36,6 +36,20 @@ $linuxNodeModule = "$PSScriptRoot/../../lib/modules/windows/node/k2s.node.module
 
 Import-Module $clusterModule, $infraModule, $addonsModule, $linuxNodeModule
 
+# Waits for both device plugin DaemonSets and returns the result of the first one that fails, otherwise of the last.
+# The second one serves nodes labeled gpu-platform=bare-metal (native NVIDIA driver); it has no pods on a cluster
+# without such nodes, which rolls out immediately.
+function Wait-GpuDevicePluginRollouts {
+    foreach ($daemonSet in 'nvidia-device-plugin', 'nvidia-device-plugin-baremetal') {
+        $rollout = Invoke-Kubectl -Params 'rollout', 'status', 'daemonset', $daemonSet, '-n', 'gpu-node', '--timeout', '180s'
+        Write-Log $rollout.Output
+        if (!$rollout.Success) {
+            return $rollout
+        }
+    }
+    return $rollout
+}
+
 Initialize-Logging -ShowLogs:$ShowLogs
 
 Write-Log 'Checking cluster status' -Console
@@ -160,8 +174,7 @@ if ($targetNodes.Count -gt 0) {
         Write-Log 'Installing Nvidia Device Plugin' -Console
         (Invoke-Kubectl -Params 'apply', '-f', "$PSScriptRoot\manifests\nvidia-device-plugin.yaml").Output | Write-Log
 
-        $kubectlCmd = (Invoke-Kubectl -Params 'rollout', 'status', 'daemonset', 'nvidia-device-plugin', '-n', 'gpu-node', '--timeout', '180s')
-        Write-Log $kubectlCmd.Output
+        $kubectlCmd = Wait-GpuDevicePluginRollouts
         if (!$kubectlCmd.Success) {
             $errMsg = 'Nvidia device plugin could not be started!'
             if ($EncodeStructuredOutput -eq $true) {
@@ -465,7 +478,8 @@ else {
 
     # Apply WSL2 Kernel
     Write-Log 'Changing linux kernel' -Console
-    $microsoftStandardWSL2 = 'shsk2s.azurecr.io/microsoft-standard-wsl2:6.18.64.1'
+    $defaultRegistry = Get-DefaultRegistry
+    $microsoftStandardWSL2 = "$defaultRegistry/microsoft-standard-wsl2:6.18.64.2"
     (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute 'mkdir -p .microsoft-standard-wsl2').Output | Write-Log
     $command = "container=`$(sudo buildah from $microsoftStandardWSL2 2> /dev/null)  && mountpoint=`$(sudo buildah mount `$container) && sudo find `$mountpoint -iname *.deb | xargs sudo cp -t .microsoft-standard-wsl2 && sudo buildah unmount `$container && sudo buildah rm `$container > /dev/null 2>&1"
     (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -CmdToExecute $command).Output | Write-Log
@@ -666,8 +680,7 @@ foreach ($targetNode in $additionalGpuLabelNodes) {
 Write-Log 'Installing Nvidia Device Plugin' -Console
 (Invoke-Kubectl -Params 'apply', '-f', "$PSScriptRoot\manifests\nvidia-device-plugin.yaml").Output | Write-Log
 
-$kubectlCmd = (Invoke-Kubectl -Params 'rollout', 'status', 'daemonset', 'nvidia-device-plugin', '-n', 'gpu-node', '--timeout', '180s')
-Write-Log $kubectlCmd.Output
+$kubectlCmd = Wait-GpuDevicePluginRollouts
 if (!$kubectlCmd.Success) {
     $errMsg = 'Nvidia device plugin could not be started!'
     if ($EncodeStructuredOutput -eq $true) {

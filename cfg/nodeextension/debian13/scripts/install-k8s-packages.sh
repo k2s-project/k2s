@@ -189,7 +189,8 @@ fi
 # Container registry authentication (shsk2s.azurecr.io)
 # ---------------------------------------------------------------------------
 echo "[InstallK8s] Configuring container registry authentication"
-cat <<EOF | sudo tee /tmp/auth.json > /dev/null
+sudo mkdir -p /root/.config/containers
+(umask 077; cat <<EOF | sudo tee /root/.config/containers/auth.json > /dev/null
 {
   "auths": {
     "shsk2s.azurecr.io": {
@@ -198,8 +199,8 @@ cat <<EOF | sudo tee /tmp/auth.json > /dev/null
   }
 }
 EOF
-sudo mkdir -p /root/.config/containers
-sudo mv /tmp/auth.json /root/.config/containers/auth.json
+)
+sudo chmod 600 /root/.config/containers/auth.json
 
 # ---------------------------------------------------------------------------
 # Configure CRI-O: lower priority of default CNI bridge

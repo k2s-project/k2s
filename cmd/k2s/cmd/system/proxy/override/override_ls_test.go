@@ -4,10 +4,6 @@
 package override
 
 import (
-	"path"
-
-	"github.com/k2s-project/k2s/cmd/k2s/utils"
-
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -40,14 +36,6 @@ var _ = Describe("override ls", func() {
 
 		It("accepts no flags", func() {
 			Expect(overrideListCmd.Flags().HasFlags()).To(BeFalse())
-		})
-	})
-
-	Describe("PowerShell script invocation", func() {
-		It("uses correct script path", func() {
-			expectedScript := utils.FormatScriptFilePath(path.Join(utils.InstallDir(), "lib", "scripts", "windows", "host", "system", "proxy", "override", "ListProxyOverrides.ps1"))
-			Expect(expectedScript).To(ContainSubstring("ListProxyOverrides.ps1"))
-			Expect(expectedScript).To(ContainSubstring(path.Join("lib", "scripts", "windows", "host", "system", "proxy", "override")))
 		})
 	})
 

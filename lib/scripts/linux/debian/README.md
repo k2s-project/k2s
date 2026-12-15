@@ -22,6 +22,11 @@ cluster from an offline node package. It is invoked by `k2s node add` and uses
 `host/image/` and `host/addon/` contain the native counterparts of the Windows image and addon
 scripts; the `k2s` CLI calls them for `k2s image ...` and `k2s addons export|import` on a Linux host.
 
+`host/system/proxy/Update-Proxy.sh` applies `k2s system proxy set|reset|override add|delete`
+on a Linux host: it updates `proxy.conf`, the `k2s-httpproxy` unit and the CRI-O/containers
+proxy drop-ins, restarts the affected services, and propagates the no-proxy list to a running
+Windows worker VM (otherwise the worker is updated on the next `k2s start`).
+
 For direct operational invocation, use the Linux-only entry points, for example:
 
 ```console

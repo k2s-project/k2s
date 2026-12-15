@@ -25,6 +25,10 @@ On a Linux host the control plane runs natively (no VM). An optional Windows VM 
 
 `k2s addons export` and `k2s addons import` are implemented by the Bash scripts `Export-Addon.sh` and `Import-Addon.sh` in `lib/scripts/linux/debian/host/addon/`, the counterparts of `addons/Export.ps1` and `addons/Import.ps1`; they share the OCI format helpers of `lib/modules/linux/cluster/addon-oci.sh`, and the CLI only passes the command line on. Windows hosts keep using the PowerShell scripts; on Linux-only installations they skip the Windows images on export and import, and the Windows packages on export.
 
+## *GPU Nodes (gpu-node addon)*
+- **Windows host**: The addon configures the KubeMaster VM (GPU-PV) and, with external workers, all workers that have a GPU.
+- **Linux host** *(experimental)*: External bare-metal workers with a native NVIDIA driver (several GPUs possible) are configured by `k2s node add`; `k2s addons enable gpu-node` deploys the device plugin to them (Bash, no PowerShell); `--node` prepares named workers that are not yet GPU nodes (toolkit, CRI-O, labels, online install) before deploying. Covered by the e2e workflow `ci-e2e-linux-cluster-node-gpu.yml` on a self-hosted GPU runner.
+
 ## *Image Commands*
 Container image lifecycle operations (`build`, `clean`, `export`, `import`, `ls`, `pull`, `push`, `rm`, `tag`, `registry add`, `registry rm`, `registry ls`) are supported across all active hosting variants:
 - **Windows host**: Delegated to PowerShell automation managing the host Windows node and remote Linux VM.

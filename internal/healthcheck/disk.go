@@ -36,7 +36,7 @@ type DiskInfoFunc func(path string) (DiskInfo, error)
 func NewDiskSpaceCheck(paths []string, diskInfoFunc DiskInfoFunc) Check {
 	return Check{
 		Name:        "host-disk-space",
-		Description: "Enough free disk space on the host",
+		Description: "Host disk space",
 		Run: func() Outcome {
 			return checkDiskSpace(paths, diskInfoFunc)
 		},

@@ -338,6 +338,95 @@ k2s_windows_worker_sync_clock() {
   return 1
 }
 
+# Runs PowerShell on the worker. The remote shell is cmd.exe, so the script is passed as
+# -EncodedCommand (base64 of UTF-16LE) instead of fighting cmd.exe quoting.
+k2s_windows_worker_powershell() {
+  local encoded
+  encoded=$(printf '%s' "$1" | iconv -f UTF-8 -t UTF-16LE | base64 -w0) || return 1
+  k2s_windows_worker_ssh "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+}
+
+# The worker image is a Windows *evaluation* build. When its evaluation period has expired,
+# wlms.exe shuts the OS down about an hour after every boot ("The license period for this
+# installation of Windows has expired"), which silently kills any run that outlasts that hour.
+# Detect this up front, re-arm the evaluation timer (slmgr /rearm, effective after a restart)
+# and fail with a clear message if the worker still would not survive the run. The worker disk
+# is an overlay on the base image, so re-arming never touches the shared base image, and the
+# base image's re-arm count is not consumed.
+#   K2S_WINDOWS_WORKER_LICENSE_MIN_MINUTES  remaining evaluation time that is considered healthy (default 240)
+#   K2S_WINDOWS_WORKER_LICENSE_REARM        false = only report, never re-arm (default true)
+k2s_windows_worker_license_query() {
+  local script
+  script=$(cat <<'POWERSHELL'
+$ErrorActionPreference = 'Stop'
+try {
+  $p = Get-CimInstance -ClassName SoftwareLicensingProduct -Filter "ApplicationId='55c92734-d682-4d71-983e-d6ec3f16059f' AND PartialProductKey IS NOT NULL" | Select-Object -First 1
+  $s = Get-CimInstance -ClassName SoftwareLicensingService
+  if (-not $p) { 'LICENSE|unknown'; exit 0 }
+  $eval = [int](($p.Description -match 'EVAL') -or ($p.Name -match 'Evaluation'))
+  'LICENSE|{0}|{1}|{2}|{3}' -f $p.LicenseStatus, [int64]$p.GracePeriodRemaining, $eval, $s.RemainingWindowsReArmCount
+} catch { 'LICENSE|unknown' }
+POWERSHELL
+)
+  k2s_windows_worker_powershell "$script" 2>/dev/null | tr -d '\r' | grep -a '^LICENSE|' | tail -n 1
+}
+
+# Succeeds (0) when the worker's licence allows it to run long enough; 1 when it does not;
+# 2 when the state could not be determined (never blocks the install).
+k2s_windows_worker_license_state() {
+  local line status grace is_eval rearms min_minutes=${K2S_WINDOWS_WORKER_LICENSE_MIN_MINUTES:-240}
+  line=$(k2s_windows_worker_license_query) || line=''
+  IFS='|' read -r _ status grace is_eval rearms <<<"$line"
+  if [[ -z $line || $status == unknown || -z $grace ]]; then
+    k2s_log WARN 'Could not determine the Windows worker licence state; continuing.'
+    return 2
+  fi
+  if [[ $is_eval != 1 ]]; then
+    k2s_log INFO 'The Windows worker is not an evaluation installation; no licence expiry to guard against.'
+    return 0
+  fi
+  if [[ $status == 1 ]] && (( grace >= min_minutes )); then
+    k2s_log INFO "The Windows worker evaluation licence is valid for another $grace minutes."
+    return 0
+  fi
+  K2S_WINDOWS_WORKER_LICENSE_GRACE=$grace
+  K2S_WINDOWS_WORKER_LICENSE_STATUS=$status
+  K2S_WINDOWS_WORKER_LICENSE_REARMS=$rearms
+  return 1
+}
+
+k2s_windows_worker_ensure_license() {
+  K2S_WINDOWS_WORKER_LICENSE_GRACE=0 K2S_WINDOWS_WORKER_LICENSE_STATUS='' K2S_WINDOWS_WORKER_LICENSE_REARMS=''
+  k2s_windows_worker_license_state
+  case $? in 0|2) return 0 ;; esac
+  local min_minutes=${K2S_WINDOWS_WORKER_LICENSE_MIN_MINUTES:-240}
+  k2s_log WARN "The Windows worker evaluation licence is short or expired (status ${K2S_WINDOWS_WORKER_LICENSE_STATUS}, ${K2S_WINDOWS_WORKER_LICENSE_GRACE} minutes left, ${K2S_WINDOWS_WORKER_LICENSE_REARMS:-?} re-arms left; healthy is >= $min_minutes minutes). An expired evaluation shuts the worker down about an hour after each boot."
+  if [[ ${K2S_WINDOWS_WORKER_LICENSE_REARM:-true} == true ]] && [[ ${K2S_WINDOWS_WORKER_LICENSE_REARMS:-1} != 0 ]]; then
+    k2s_log INFO 'Re-arming the Windows worker evaluation licence (slmgr /rearm) and restarting the worker.'
+    local output
+    output=$(k2s_windows_worker_ssh 'cscript //nologo %windir%\system32\slmgr.vbs /rearm' 2>&1 | tr -d '\r') || true
+    k2s_log INFO "slmgr /rearm: ${output//$'\n'/ }"
+    # The new evaluation period only takes effect after a restart. The SSH session dies with it.
+    k2s_windows_worker_ssh 'shutdown /r /t 5 /c "K2s: licence re-arm"' >/dev/null 2>&1 || true
+    sleep 45
+    k2s_windows_worker_wait_for_ssh || return $?
+    k2s_windows_worker_sync_clock || return $?
+    K2S_WINDOWS_WORKER_LICENSE_GRACE=0 K2S_WINDOWS_WORKER_LICENSE_STATUS='' K2S_WINDOWS_WORKER_LICENSE_REARMS=''
+    k2s_windows_worker_license_state
+    case $? in 0|2) k2s_log INFO 'Windows worker evaluation licence re-armed.'; return 0 ;; esac
+    k2s_log WARN "After re-arming, the licence still has only ${K2S_WINDOWS_WORKER_LICENSE_GRACE} minutes left."
+  else
+    k2s_log WARN 'Not re-arming (disabled, or no re-arms left).'
+  fi
+  # Less than an hour left (or an expired licence) means the worker is shut down mid-run.
+  if [[ ${K2S_WINDOWS_WORKER_LICENSE_STATUS} != 1 ]] || (( K2S_WINDOWS_WORKER_LICENSE_GRACE < 60 )); then
+    k2s_log ERROR 'The Windows worker image has an expired evaluation licence that cannot be re-armed; it would be shut down by Windows during the run. Provide a licensed or freshly built worker image (see docs/op-manual/preparing-windows-worker-qcow2.md).'
+    return 1
+  fi
+  k2s_log WARN "Continuing: ${K2S_WINDOWS_WORKER_LICENSE_GRACE} minutes of evaluation time remain."
+  return 0
+}
+
 k2s_windows_worker_log_ssh_diagnostics() {
   local worker_ip="$1"
   k2s_log ERROR "Windows worker SSH diagnostics for $worker_ip"
@@ -730,9 +819,36 @@ k2s_windows_worker_wait_for_join_result() {
 # containerd, flanneld, kubelet and kubeproxy, so the node can become Ready.
 k2s_windows_worker_start_result_file() { printf '%s' 'C:\ProgramData\K2s\StartWorker.result'; }
 
+# Hook run by Start-WindowsWorkerNode right after the l2 bridge (cbr0) has been created, still
+# before the long wait for the API server. If the new host vNIC ('vEthernet (<NIC>)') did not
+# take over the worker's address, set it again. It runs inside StartWorker.ps1 and reads
+# the $global:K2sWorker* values defined there.
+k2s_windows_worker_address_hook_script() {
+  cat <<'POWERSHELL'
+$workerIp = $global:K2sWorkerIp
+$gateway = $global:K2sWorkerGateway
+$nic = $global:K2sWorkerNicAlias
+if (-not $workerIp -or -not $nic) { return }
+$vnic = 'vEthernet (' + $nic + ')'
+$address = Get-NetIPAddress -IPAddress $workerIp -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($address) {
+    Write-Log "The worker address $workerIp is on '$($address.InterfaceAlias)' after the l2 bridge was created."
+    return
+}
+if (-not (Get-NetAdapter -Name $vnic -ErrorAction SilentlyContinue)) {
+    Write-Log "[WARNING] The worker address $workerIp is missing and there is no adapter '$vnic' to restore it on."
+    return
+}
+Write-Log "[WARNING] '$vnic' lost the worker address $workerIp after the l2 bridge was created; setting it statically."
+netsh interface ip set address ('name=' + $vnic) source=static ('addr=' + $workerIp) mask=255.255.255.0 ('gateway=' + $gateway) gwmetric=1 | Out-String | Write-Log
+netsh interface ip set dnsservers ('name=' + $vnic) source=static ('address=' + $gateway) validate=no | Out-String | Write-Log
+POWERSHELL
+}
+
 k2s_windows_worker_start_node() {
-  local start_script gateway result_file
+  local start_script gateway result_file worker_ip
   gateway=$(k2s_windows_worker_gateway) || return 1
+  worker_ip=$(k2s_windows_worker_ip) || return 1
   result_file=$(k2s_windows_worker_start_result_file)
   start_script=$(mktemp)
   cat > "$start_script" <<EOF
@@ -761,6 +877,29 @@ Set-EnvVars
     PodSubnetworkNumber = '1'
     DnsServers          = '$gateway'
     SkipHeaderDisplay   = \$true
+    AdditionalHooksDir  = 'C:\\ProgramData\\K2s\\hooks'
+}
+
+# The l2 bridge moves the NIC's IP configuration to a new host vNIC. With a DHCP lease the
+# vNIC has to win a fresh DHCP exchange, and that was observed to stall (DISCOVER/OFFER, but
+# never a REQUEST), leaving the worker without any network. The address is reserved on the
+# host (libvirt maps the worker's MAC to it), so make it static first: a static configuration
+# migrates with the NIC and needs no DHCP. netsh changes DHCP to static in place, so the SSH
+# session running this script survives.
+\$global:K2sWorkerIp = '$worker_ip'
+\$global:K2sWorkerGateway = '$gateway'
+\$global:K2sWorkerNicAlias = ''
+\$workerAddress = Get-NetIPAddress -IPAddress \$global:K2sWorkerIp -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+if (\$workerAddress) {
+    \$global:K2sWorkerNicAlias = \$workerAddress.InterfaceAlias
+    if (\$workerAddress.PrefixOrigin -ne 'Manual') {
+        Write-Log "Making the DHCP address \$global:K2sWorkerIp of '\$global:K2sWorkerNicAlias' static before the l2 bridge is created."
+        netsh interface ip set address ('name=' + \$global:K2sWorkerNicAlias) source=static ('addr=' + \$global:K2sWorkerIp) mask=255.255.255.0 ('gateway=' + \$global:K2sWorkerGateway) gwmetric=1 | Out-String | Write-Log
+        netsh interface ip set dnsservers ('name=' + \$global:K2sWorkerNicAlias) source=static ('address=' + \$global:K2sWorkerGateway) validate=no | Out-String | Write-Log
+    }
+}
+else {
+    Write-Log "[WARNING] No IPv4 address \$global:K2sWorkerIp found on the worker; leaving its network configuration unchanged."
 }
 
 # Creating the cbr0 l2 bridge rebinds the worker's only NIC and drops the SSH session
@@ -782,6 +921,12 @@ catch {
 EOF
   scp -i "$(k2s_ssh_private_key)" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$(k2s_windows_worker_known_hosts)" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$start_script" "remote@$(k2s_windows_worker_ip):C:/ProgramData/K2s/StartWorker.ps1"
   local result=$?; rm -f "$start_script"; (( result == 0 )) || return "$result"
+  local hook_script result
+  hook_script=$(mktemp)
+  k2s_windows_worker_address_hook_script > "$hook_script"
+  k2s_windows_worker_ssh "powershell.exe -NoProfile -Command \"New-Item -ItemType Directory -Path 'C:\ProgramData\K2s\hooks' -Force | Out-Null\"" || { rm -f "$hook_script"; return 1; }
+  scp -i "$(k2s_ssh_private_key)" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$(k2s_windows_worker_known_hosts)" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$hook_script" "remote@$(k2s_windows_worker_ip):C:/ProgramData/K2s/hooks/EnsureWorkerAddress.BeforeStartK8sNetwork.ps1"
+  result=$?; rm -f "$hook_script"; (( result == 0 )) || return "$result"
   # The worker disk persists across stop/start, so remove any previous result before launching.
   k2s_windows_worker_ssh "powershell.exe -NoProfile -Command \"if (Test-Path '$result_file') { Remove-Item -Path '$result_file' -Force -ErrorAction Stop }\"" || return 1
   # A transport error (255) is ambiguous because the worker may have disconnected after
@@ -932,6 +1077,7 @@ k2s_windows_worker_provision() {
   virsh start "$K2S_WINDOWS_WORKER_NAME" || return 1
   k2s_windows_worker_wait_for_ssh || return $?
   k2s_windows_worker_sync_clock || return $?
+  k2s_windows_worker_ensure_license || return $?
   k2s_windows_worker_copy_runtime || return $?
   k2s_windows_worker_trust_zscaler_root || return $?
   k2s_windows_worker_copy_kubeconfig || return $?
@@ -1006,6 +1152,7 @@ k2s_windows_worker_start() {
   virsh start "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null || true
   k2s_windows_worker_wait_for_ssh || return $?
   k2s_windows_worker_sync_clock || return $?
+  k2s_windows_worker_ensure_license || return $?
   # Applies proxy override changes made while the worker was stopped.
   k2s_windows_worker_update_no_proxy "$(k2s_proxy_config_no_proxy)" || k2s_log WARN '[Proxy] Could not update the no-proxy list of the Windows worker.'
   k2s_windows_worker_start_node

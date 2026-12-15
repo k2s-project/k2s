@@ -142,6 +142,11 @@ K2s therefore applies the following by default:
 - While the worker joins and starts, K2s follows the worker's own K2s log when the
   SSH session drops, and fails early if the worker script has died or the domain is
   no longer running.
+- Before the l2 bridge (`cbr0`) is created, the worker's DHCP address is converted to a
+  static address (the libvirt network reserves it for the worker's MAC anyway). The
+  bridge moves the NIC's IP configuration to a new host vNIC; relying on a fresh DHCP
+  exchange there was observed to stall, leaving the worker without a network. A hook
+  re-applies the address if the new vNIC does not carry it.
 
 The following environment variables, set in the process environment of
 `k2s install` like `K2S_WINDOWS_WORKER_PASSWORD`, adjust this behavior:
@@ -159,3 +164,32 @@ Windows can only use it if the image was built with the virtio drivers (see the
 `-VirtioDrivers` switch of the base image build). With a disk bus of `virtio` and an image
 without the `viostor` driver the worker does not boot, so keep the defaults unless you
 know the image contains the drivers.
+
+## Evaluation Licence of the Worker Image
+
+An image built from a Windows *Evaluation* ISO stops working when the evaluation period
+(90 days from the first start, counted from the build) has expired: `wlms.exe` then shuts the
+operating system down about one hour after every boot ("The license period for this
+installation of Windows has expired"). A worker that outlives that hour disappears in the
+middle of a run.
+
+K2s checks the licence after the worker boots (during install and start):
+
+- A non-evaluation installation, or an evaluation with at least
+  `K2S_WINDOWS_WORKER_LICENSE_MIN_MINUTES` (default `240`) left, is left alone.
+- Otherwise K2s runs `slmgr /rearm`, restarts the worker and checks again. The worker disk is
+  an overlay on the cached base image, so the re-arm only affects this worker; the re-arm
+  count of the base image is not used up, and the next worker starts from the base image
+  again and is re-armed again.
+- If the licence still has less than 60 minutes left (or is expired), the install fails with
+  a clear message instead of losing the worker an hour later. With 60 minutes or more left it
+  continues with a warning.
+
+Re-arming requires that the image still has re-arms left (K2s logs the count). When it
+reports none, or the install reports an expired licence that cannot be re-armed, rebuild the
+base image from a new evaluation ISO or use a licensed ISO.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `K2S_WINDOWS_WORKER_LICENSE_MIN_MINUTES` | `240` | Remaining evaluation time that is considered healthy. |
+| `K2S_WINDOWS_WORKER_LICENSE_REARM` | `true` | Set to `false` to only report the licence state and never re-arm. |

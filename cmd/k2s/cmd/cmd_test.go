@@ -94,3 +94,20 @@ var _ = Describe("formatLinuxCLIInvocation", func() {
 	})
 })
 
+
+var _ = Describe("formatCLIInvocation", func() {
+	DescribeTable("redacts credentials of proxy URIs",
+		func(proxy, want string) {
+			actual := formatCLIInvocation([]string{"k2s", "system", "proxy", "set", proxy})
+
+			Expect(actual).To(ContainSubstring(want))
+			Expect(actual).ToNot(ContainSubstring("secret"))
+		},
+		Entry("with scheme", "http://user:"+"secret"+"@proxy.example:3128", "http://[REDACTED]@proxy.example:3128"),
+		Entry("without scheme", "user:secret@proxy.example:3128", "[REDACTED]@proxy.example:3128"),
+	)
+
+	It("keeps arguments without credentials", func() {
+		Expect(formatCLIInvocation([]string{"k2s", "system", "proxy", "set", "http://proxy.example:3128"})).To(HaveSuffix(" http://proxy.example:3128"))
+	})
+})

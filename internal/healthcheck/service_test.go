@@ -33,7 +33,7 @@ var _ = Describe("Hyper-V service check", func() {
 		result := runSingle(check)
 
 		Expect(result.Status).To(Equal(healthcheck.StatusFail))
-		Expect(result.Message).To(Equal("service 'vmms' is not running"))
+		Expect(result.Message).To(Equal("not running"))
 		Expect(result.Hint).To(ContainSubstring("Start-Service vmms"))
 	})
 

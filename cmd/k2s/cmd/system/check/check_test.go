@@ -63,13 +63,27 @@ func TestCheck(t *testing.T) {
 }
 
 var mixedReport = healthcheck.Report{Results: []healthcheck.Result{
-	{Name: "host-disk-space", Description: "Enough free disk space on the host", Status: healthcheck.StatusPass, Message: "C:\\: 50GiB free"},
-	{Name: "apipa-address", Description: "No APIPA address", Status: healthcheck.StatusWarn, Message: "APIPA address found on 'Ethernet'", Hint: "renew the address"},
-	{Name: "hyperv-vmms", Description: "Hyper-V service is running", Status: healthcheck.StatusFail, Message: "service 'vmms' is not running", Hint: "start the service"},
-	{Name: "cluster-certificates", Description: "Cluster certificates are valid", Status: healthcheck.StatusSkip, Message: "not applicable"},
+	{Name: "host-disk-space", Description: "Host disk space", Status: healthcheck.StatusPass, Message: "C:\\: 50GiB free"},
+	{Name: "apipa-address", Description: "APIPA addresses", Status: healthcheck.StatusWarn, Message: "found on 'Ethernet'", Hint: "renew the address"},
+	{Name: "hyperv-vmms", Description: "Hyper-V service", Status: healthcheck.StatusFail, Message: "not running", Hint: "start the service"},
+	{Name: "cluster-certificates", Description: "Cluster certificates", Status: healthcheck.StatusSkip, Message: "not applicable"},
 }}
 
 var _ = Describe("system check", func() {
+	It("explains the possible statuses in help", func() {
+		output := &bytes.Buffer{}
+		CheckCmd.SetOut(output)
+		DeferCleanup(func() { CheckCmd.SetOut(nil) })
+
+		Expect(CheckCmd.Help()).To(Succeed())
+		Expect(output.String()).To(SatisfyAll(
+			ContainSubstring("pass  No problem found"),
+			ContainSubstring("warn  Problem that may cause issues"),
+			ContainSubstring("fail  Problem likely to break the cluster"),
+			ContainSubstring("skip  Not applicable or could not be evaluated"),
+		))
+	})
+
 	Describe("runChecks", func() {
 		var (
 			setupDir     string
@@ -224,6 +238,21 @@ var _ = Describe("system check", func() {
 
 			Expect(printer.PrintReport(mixedReport)).To(MatchError("marshal error"))
 		})
+
+		It("keeps skipped checks separate in JSON", func() {
+			var output string
+			printer := newJsonPrinter(func(m ...any) { output = m[0].(string) }, json.Marshal)
+			results := []healthcheck.Result{
+				{Name: "kvm", Description: "KVM", Status: healthcheck.StatusSkip, Message: "no Windows worker"},
+				{Name: "libvirt", Description: "libvirt", Status: healthcheck.StatusSkip, Message: "no Windows worker"},
+			}
+
+			Expect(printer.PrintReport(healthcheck.Report{Results: results})).To(Succeed())
+			var printed PrintCheck
+			Expect(json.Unmarshal([]byte(output), &printed)).To(Succeed())
+			Expect(printed.Results).To(Equal(results))
+			Expect(printed.Summary.Skipped).To(Equal(2))
+		})
 	})
 
 	Describe("UserFriendlyPrinter", func() {
@@ -238,12 +267,12 @@ var _ = Describe("system check", func() {
 
 			Expect(terminalPrinter.lines).To(Equal([]string{
 				"K2s SYSTEM CHECK",
-				"[PASS] Enough free disk space on the host: C:\\: 50GiB free",
-				"[WARN] No APIPA address: APIPA address found on 'Ethernet'",
+				"[PASS] Host disk space: C:\\: 50GiB free",
+				"[WARN] APIPA addresses: found on 'Ethernet'",
 				"       Hint: renew the address",
-				"[FAIL] Hyper-V service is running: service 'vmms' is not running",
+				"[FAIL] Hyper-V service: not running",
 				"       Hint: start the service",
-				"[SKIP] Cluster certificates are valid: not applicable",
+				"[SKIP] Cluster certificates: not applicable",
 				"",
 				"1 passed, 1 warning(s), 1 failed, 1 skipped",
 			}))
@@ -253,6 +282,47 @@ var _ = Describe("system check", func() {
 			Expect(failure.Code).To(Equal(checkFailedCode))
 			Expect(failure.Message).To(Equal("1 of 4 check(s) failed"))
 			Expect(failure.SuppressCliOutput).To(BeFalse())
+		})
+
+		It("prints consecutive skips with the same reason separately", func() {
+			terminalPrinter := &fakeTerminalPrinter{}
+			printer := newUserFriendlyPrinter(terminalPrinter)
+			report := healthcheck.Report{Results: []healthcheck.Result{
+				{Name: "kvm", Description: "KVM", Status: healthcheck.StatusSkip, Message: "no Windows worker"},
+				{Name: "libvirt", Description: "libvirt", Status: healthcheck.StatusSkip, Message: "no Windows worker"},
+				{Name: "service", Description: "service", Status: healthcheck.StatusFail, Message: "stopped", Hint: "start service"},
+				{Name: "network", Description: "network", Status: healthcheck.StatusSkip, Message: "permission denied"},
+			}}
+
+			err := printer.PrintReport(report)
+
+			Expect(err).To(HaveOccurred())
+			Expect(terminalPrinter.lines).To(Equal([]string{
+				"K2s SYSTEM CHECK",
+				"[SKIP] KVM: no Windows worker",
+				"[SKIP] libvirt: no Windows worker",
+				"[FAIL] service: stopped",
+				"       Hint: start service",
+				"[SKIP] network: permission denied",
+				"",
+				"0 passed, 0 warning(s), 1 failed, 3 skipped",
+			}))
+		})
+
+		It("keeps skipped checks with hints separate", func() {
+			terminalPrinter := &fakeTerminalPrinter{}
+			printer := newUserFriendlyPrinter(terminalPrinter)
+			report := healthcheck.Report{Results: []healthcheck.Result{
+				{Description: "first", Status: healthcheck.StatusSkip, Message: "unavailable", Hint: "inspect first"},
+				{Description: "second", Status: healthcheck.StatusSkip, Message: "unavailable"},
+			}}
+
+			Expect(printer.PrintReport(report)).To(Succeed())
+			Expect(terminalPrinter.lines).To(ContainElements(
+				"[SKIP] first: unavailable",
+				"       Hint: inspect first",
+				"[SKIP] second: unavailable",
+			))
 		})
 
 		It("returns no error when no check failed", func() {

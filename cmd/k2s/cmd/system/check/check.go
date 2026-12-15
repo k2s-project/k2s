@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/common"
-	cconfig "github.com/k2s-project/k2s/internal/contracts/config"
+	cConfig "github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/core/config"
 	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/healthcheck"
@@ -38,7 +38,13 @@ const (
 var CheckCmd = &cobra.Command{
 	Use:   "check",
 	Short: "Runs read-only health checks on the host and the cluster and suggests fixes",
-	Long: `Runs a set of read-only health checks for known causes of K2s problems and prints pass, warn, fail or skip for each, together with a suggested fix.
+	Long: `Runs read-only health checks for known causes of K2s problems.
+
+Each check reports:
+  pass  No problem found
+  warn  Problem that may cause issues
+  fail  Problem likely to break the cluster
+  skip  Not applicable or could not be evaluated
 
 No changes are made to the system. The command exits with a non-zero exit code if at least one check fails.`,
 	Example: checkCommandExample,
@@ -74,11 +80,11 @@ func runChecks(cmd *cobra.Command, args []string) error {
 
 	runtimeConfig, err := config.ReadRuntimeConfig(context.Config().Host().K2sSetupConfigDir())
 	if err != nil {
-		if errors.Is(err, cconfig.ErrSystemInCorruptedState) {
-			return printer.PrintSystemError(cconfig.ErrSystemInCorruptedState, common.CreateSystemInCorruptedStateCmdFailure())
+		if errors.Is(err, cConfig.ErrSystemInCorruptedState) {
+			return printer.PrintSystemError(cConfig.ErrSystemInCorruptedState, common.CreateSystemInCorruptedStateCmdFailure())
 		}
-		if errors.Is(err, cconfig.ErrSystemNotInstalled) {
-			return printer.PrintSystemError(cconfig.ErrSystemNotInstalled, common.CreateSystemNotInstalledCmdFailure())
+		if errors.Is(err, cConfig.ErrSystemNotInstalled) {
+			return printer.PrintSystemError(cConfig.ErrSystemNotInstalled, common.CreateSystemNotInstalledCmdFailure())
 		}
 		return err
 	}

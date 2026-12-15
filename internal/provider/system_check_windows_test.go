@@ -92,7 +92,7 @@ func TestWindowsHealthChecksSkipCertificatesAndApipaForBuildOnlySetup(t *testing
 
 	results := resultsByName(healthcheck.Run(checks))
 
-	if result := results["cluster-certificates"]; result.Status != healthcheck.StatusSkip || result.Message != "not applicable, the build-only setup has no Kubernetes cluster" {
+	if result := results["cluster-certificates"]; result.Status != healthcheck.StatusSkip || result.Message != "not applicable (build-only setup)" {
 		t.Fatalf("expected certificates check to be skipped for build-only setup, got %q (%s)", result.Status, result.Message)
 	}
 	if result := results["apipa-address"]; result.Status != healthcheck.StatusSkip {
@@ -114,7 +114,7 @@ func TestWindowsHealthChecksSkipApipaForLinuxOnlySetup(t *testing.T) {
 	checks := windowsHealthChecks(SystemCheckConfig{SetupName: definitions.SetupNameK2s, LinuxOnly: true}, `C:\k2s`, `C:\ProgramData\K2s`, funcs)
 
 	result := resultsByName(healthcheck.Run(checks))["apipa-address"]
-	if result.Status != healthcheck.StatusSkip || result.Message != "not applicable, the setup has no Windows node" {
+	if result.Status != healthcheck.StatusSkip || result.Message != "not applicable (no Windows node)" {
 		t.Fatalf("expected APIPA check to be skipped for Linux-only setup, got %q (%s)", result.Status, result.Message)
 	}
 }

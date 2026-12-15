@@ -5,13 +5,11 @@ package proxy
 
 import (
 	"errors"
-	"path"
 
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/common"
-	"github.com/k2s-project/k2s/cmd/k2s/utils"
 	cconfig "github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/core/config"
-	"github.com/k2s-project/k2s/internal/providers/powershell"
+	"github.com/k2s-project/k2s/internal/provider"
 	"github.com/k2s-project/k2s/internal/terminal"
 	"github.com/spf13/cobra"
 )
@@ -42,9 +40,12 @@ func showProxyConfig(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	psCmd := utils.FormatScriptFilePath(path.Join(utils.InstallDir(), "lib", "scripts", "windows", "host", "system", "proxy", "ShowProxy.ps1"))
-	var params []string
-	proxyInfo, err := powershell.ExecutePsWithStructuredResult[*ProxyInfo](psCmd, "ShowProxyResult", common.NewPtermWriter(), params...)
+	showOutput, err := cmd.Flags().GetBool(common.OutputFlagName)
+	if err != nil {
+		return err
+	}
+
+	proxyInfo, err := context.Providers().Proxy.Show(provider.ProxyQueryConfig{ShowOutput: showOutput})
 	if err != nil {
 		return err
 	}
@@ -52,8 +53,8 @@ func showProxyConfig(cmd *cobra.Command, args []string) error {
 	printer := terminal.NewTerminalPrinter()
 
 	// Display proxy configuration
-	if proxyInfo.Proxy != nil && *proxyInfo.Proxy != "" {
-		printer.Println("Proxy: " + *proxyInfo.Proxy)
+	if proxyInfo.Proxy != "" {
+		printer.Println("Proxy: " + proxyInfo.Proxy)
 	} else {
 		printer.Println("Proxy: <not configured>")
 	}

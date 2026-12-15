@@ -59,6 +59,18 @@ Describe "Get-MinimalProvisioningBaseImageDiskSize" {
     }
 }
 
+Describe "Get-DefaultRegistry" -Tag "unit", "ci" {
+    BeforeAll {
+        Import-Module "$PSScriptRoot\config.module.psm1" -Force
+    }
+
+    It "should return defaultRegistry from cfg/config.json" {
+        $result = Get-DefaultRegistry
+        $result | Should -Not -BeNullOrEmpty
+        $result | Should -Be 'shsk2s.azurecr.io'
+    }
+}
+
 Describe "Get-SSHKeyControlPlane" {
     Context "When default key file exists" {
         It "should return the default SSH control plane key path" {

@@ -14,7 +14,7 @@ $containerRuntimeModule = "$PSScriptRoot\..\..\..\node\k2s.node.module\linuxnode
 Import-Module $configModule, $k8sApiModule, $registryFunctionsModule, $vmModule, $statusModule, $pathModule, $vmNodeModule, $clusterConfigModule, $containerRuntimeModule
 
 $kubernetesImagesJson = Get-KubernetesImagesFilePath
-$windowsPauseImageRepository = 'shsk2s.azurecr.io/pause-win'
+$windowsPauseImageRepository = "$(Get-DefaultRegistry)/pause-win"
 $kubeBinPath = Get-KubeBinPath
 $dockerExe = "$kubeBinPath\docker\docker.exe"
 $nerdctlExe = "$kubeBinPath\nerdctl.exe"

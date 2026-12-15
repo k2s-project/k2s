@@ -62,7 +62,7 @@ func GetNetworkInterfaces() ([]NetworkInterface, error) {
 func NewApipaCheck(interfacesFunc NetworkInterfacesFunc) Check {
 	return Check{
 		Name:        "apipa-address",
-		Description: "No APIPA (169.254.x.x) address on active network adapters",
+		Description: "APIPA addresses",
 		Run: func() Outcome {
 			return checkApipa(interfacesFunc)
 		},
@@ -86,9 +86,9 @@ func checkApipa(interfacesFunc NetworkInterfacesFunc) Outcome {
 	}
 
 	if len(affected) > 0 {
-		return warn(fmt.Sprintf("APIPA address found on %s", strings.Join(affected, ", ")), apipaHint)
+		return warn(fmt.Sprintf("found on %s", strings.Join(affected, ", ")), apipaHint)
 	}
-	return pass("no active network adapter uses an APIPA address")
+	return pass("none on active network adapters")
 }
 
 func isApipaAddress(ip net.IP) bool {

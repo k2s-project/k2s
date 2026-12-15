@@ -151,7 +151,7 @@ $script:terminatingError = $null
     }
 }
 
-if ($null -ne $script:terminatingError -and ($Script -notmatch ".*\\Uninstall.*\.ps1") -and ($Script -notmatch ".*\\Reset-System.*\.ps1")) {
+if ($null -ne $script:terminatingError -and ($Script -notmatch ".*\\Reset-System.*\.ps1")) {
     if ($Script -match ".*\\Start.*\.ps1") {
         Write-Log "Startup failed!"
     }

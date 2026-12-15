@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Native Linux acceptance-test runner. The Windows runner remains
-# execute_all_tests.ps1; this script runs the portable Go/Ginkgo e2e suites.
+# execute_all_tests.ps1; this script runs the Go/Ginkgo e2e suites labelled
+# linux-host, i.e. the suites verified on a native Linux host.
 
 set -euo pipefail
 
@@ -11,12 +12,14 @@ usage() {
   cat <<'EOF'
 Usage: execute_all_tests.sh [options]
 
+Runs the e2e suites labelled linux-host. Without --tags, all of them run.
+
 Options:
   -v                         Enable verbose Ginkgo output.
   --throw-on-failure         Kept for CI-service compatibility.
   --proxy URL                Proxy for tests that require internet access.
   --test-result-path PATH    Directory for Ginkgo reports.
-  --tags TAGS                Comma-separated Ginkgo labels to include.
+  --tags TAGS                Comma-separated Ginkgo labels to include (any of them).
   --exclude-tags TAGS        Comma-separated Ginkgo labels to exclude.
   --offline-mode             Skip tests requiring internet access.
   --keep-resources-in-case-of-error
@@ -80,10 +83,6 @@ if [[ ! -x "$repo_root/k2s" ]]; then
   echo "error: native K2s CLI is missing: $repo_root/k2s" >&2
   exit 1
 fi
-if ! command -v kubectl >/dev/null 2>&1; then
-  echo "error: kubectl is not available on PATH" >&2
-  exit 1
-fi
 if ! command -v go >/dev/null 2>&1; then
   echo "error: Go is not available on PATH; install Go under /usr/local/go or configure the CI service PATH" >&2
   exit 1
@@ -99,10 +98,6 @@ if [[ -z "${KUBECONFIG:-}" ]]; then
       break
     fi
   done
-fi
-if [[ -z "${KUBECONFIG:-}" || ! -r "$KUBECONFIG" ]]; then
-  echo "error: no readable kubeadm admin kubeconfig found" >&2
-  exit 1
 fi
 internal_no_proxy="localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,.svc,.cluster.local"
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$internal_no_proxy"
@@ -120,6 +115,11 @@ mkdir -p "$test_result_path"
 # cluster. This check is read-only and catches missing script/module paths.
 bash "$repo_root/test/native-linux-layout.sh"
 
+ginkgo_dir="$(mktemp -d)"
+trap 'rm -rf "$ginkgo_dir"' EXIT
+ginkgo="$ginkgo_dir/ginkgo"
+go build -o "$ginkgo" github.com/onsi/ginkgo/v2/ginkgo
+
 label_terms=()
 if [[ -n "$tags" ]]; then
   IFS=',' read -ra include_tags <<< "$tags"
@@ -128,16 +128,16 @@ if [[ -n "$tags" ]]; then
     [[ -n "$tag" ]] && label_terms+=("$tag")
   done
 fi
+label_filter="linux-host"
 if [[ ${#label_terms[@]} -gt 0 ]]; then
-  label_filter="${label_terms[0]}"
+  include_filter="${label_terms[0]}"
   for tag in "${label_terms[@]:1}"; do
-    label_filter+=" || $tag"
+    include_filter+=" || $tag"
   done
-else
-  label_filter="acceptance"
+  label_filter+=" && ($include_filter)"
 fi
 if [[ "$offline_mode" == true ]]; then
-  label_filter="($label_filter) && !internet-required"
+  label_filter+=" && !internet-required"
 fi
 if [[ -n "$exclude_tags" ]]; then
   IFS=',' read -ra excluded <<< "$exclude_tags"
@@ -147,12 +147,18 @@ if [[ -n "$exclude_tags" ]]; then
   done
 fi
 
-# Start with the portable core suite and Linux system restore suite. Both
-# suites are labelled sanity and skip Windows workloads when LinuxOnly is set.
-suites=(
-  ./test/e2e/cluster/core
-  ./test/e2e/cli/cmd/system/setuprequired/systemrunning/restore
-)
+# Only suites labelled linux-host are compiled and run; 'ginkgo labels' reads the labels without compiling.
+suites=()
+while IFS= read -r suite_dir; do
+  suite_labels="$("$ginkgo" labels "$suite_dir" 2>/dev/null || true)"
+  if [[ "$suite_labels" == *'"linux-host"'* ]]; then
+    suites+=("$suite_dir")
+  fi
+done < <(find ./test/e2e -name '*_test.go' -printf '%h\n' | sort -u)
+if [[ ${#suites[@]} -eq 0 ]]; then
+  echo "error: no e2e suites labelled linux-host found" >&2
+  exit 1
+fi
 
 ginkgo_args=(--label-filter "$label_filter" --output-dir "$test_result_path" --json-report "linux-acceptance-report.json")
 if [[ "$verbose" == true ]]; then
@@ -162,7 +168,8 @@ fi
 ginkgo_args+=("${suites[@]}")
 
 echo "Running native Linux acceptance tests"
-echo "KUBECONFIG=$KUBECONFIG"
+echo "KUBECONFIG=${KUBECONFIG:-<default>}"
 echo "Label filter: $label_filter"
+echo "Suites: ${suites[*]}"
 echo "Result directory: $test_result_path"
-go run github.com/onsi/ginkgo/v2/ginkgo "${ginkgo_args[@]}"
+"$ginkgo" "${ginkgo_args[@]}"

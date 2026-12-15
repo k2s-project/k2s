@@ -910,6 +910,11 @@ function Set-K2sInstallationHome {
 		Import-Module $containerdModule -Force
 		Set-RootPathForImagesInConfig $containerdTomlPath | Out-Null
 		Set-InstallationDirectory $containerdTomlPath | Out-Null
+		if ((Test-Path -LiteralPath $containerdTomlPath) -and
+			((Get-Content -LiteralPath $containerdTomlPath -Raw) -match '%CONTAINERD_TOKEN%') -and
+			(Get-Command -Name 'Set-UserTokenForRegistryInConfig' -ErrorAction SilentlyContinue)) {
+			Set-UserTokenForRegistryInConfig $containerdTomlPath | Out-Null
+		}
 		Write-Log '[Update] Regenerated containerd config.toml for new installation path' -Console:$consoleSwitch
 	} catch {
 		# A containerd config.toml left pointing at the source path is a broken state, so fail hard.

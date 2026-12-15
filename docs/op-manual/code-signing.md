@@ -121,11 +121,13 @@ k2s system package --target-dir "C:\tmp" --name "k2s-complete.zip" --for-offline
 
 ## Linux full package signing
 
-Linux full, delta, node and node-delta package signing requires `openssl`, `osslsigncode`, `zip`, and `python3` on the packaging host. System delta creation also requires `unzip`. Linux full system package creation checks for `zip` and `unzip`, and, when signing is requested, for `openssl`, `osslsigncode` and `python3`. If any are missing, it attempts to install them online when run as root with APT; it fails if installation fails or a tool is still missing. This also applies when creating an offline installation package. Other package types require their tools to be installed beforehand. For example, on Debian 13:
+Signing a package on a Linux host (full, delta, node and node-delta) needs `openssl`, `osslsigncode`, `zip`, `unzip` and `python3` on the packaging host. These tools are not installed by *K2s*; install them before packaging, for example on Debian 13:
 
 ```console
 sudo apt-get install openssl osslsigncode zip unzip python3
 ```
+
+When `--certificate` is given, the tools are checked before anything is downloaded or built. If one is missing, the command stops with an error that names the missing tools and the `apt-get install` command; *K2s* does not download or install them.
 
 The PFX must contain a certificate and private key and be stored **outside** the K2s installation directory, without hard links to it inside that directory. Signed full packages reject symbolic links in the staged tree, preventing external files from being included through links. Supply `--password` alongside `--certificate`; Linux passwords must not contain line breaks. Unsigned packages remain supported. Node package signing on a Windows host is not supported.
 

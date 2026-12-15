@@ -4,12 +4,25 @@
 
 # Sourced by the package scripts. The password remains in the parent shell and is
 # passed to signing tools through pipes, never through arguments or environment.
-k2s_initialize_signing() {
-  local signing_tool install_root pfx_link
-  [[ -f "$certificate" ]] || { k2s_log ERROR "[Signing] PFX file not found: $certificate"; return 1; }
-  for signing_tool in openssl osslsigncode realpath python3; do
-    command -v "$signing_tool" >/dev/null 2>&1 || { k2s_log ERROR "[Signing] Required command not found: $signing_tool"; return 1; }
+
+# Signing tools are never installed by K2s; a missing tool stops the packaging.
+k2s_require_signing_tools() {
+  local -A tool_packages=([openssl]=openssl [osslsigncode]=osslsigncode [zip]=zip [unzip]=unzip [python3]=python3 [realpath]=coreutils)
+  local tool missing_cmds="" missing_pkgs=""
+  for tool in openssl osslsigncode zip unzip python3 realpath; do
+    command -v "$tool" >/dev/null 2>&1 && continue
+    missing_cmds+="${missing_cmds:+, }$tool"
+    missing_pkgs+="${missing_pkgs:+ }${tool_packages[$tool]}"
   done
+  [[ -n "$missing_cmds" ]] || return 0
+  k2s_log ERROR "[Signing] signing a package needs $missing_cmds on this host; install it with 'sudo apt-get install $missing_pkgs'"
+  return 1
+}
+
+k2s_initialize_signing() {
+  local install_root pfx_link
+  k2s_require_signing_tools || return 1
+  [[ -f "$certificate" ]] || { k2s_log ERROR "[Signing] PFX file not found: $certificate"; return 1; }
   certificate="$(realpath "$certificate")" \
     || { k2s_log ERROR '[Signing] Could not resolve the PFX path.'; return 1; }
   install_root="$(realpath "$K2S_INSTALL_DIR")" \

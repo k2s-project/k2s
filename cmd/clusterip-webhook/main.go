@@ -7,16 +7,13 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -24,13 +21,9 @@ import (
 
 	"github.com/k2s-project/k2s/internal/cli"
 	ve "github.com/k2s-project/k2s/internal/version"
-	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/serializer"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -44,10 +37,11 @@ const (
 	defaultWindowsSubnet = "172.21.1.0/24"
 	defaultReservedIPs   = 50 // IPs 0-49 are reserved by K2s
 
+	// defaultWebhookName is the MutatingWebhookConfiguration of the webhook.
+	defaultWebhookName = "k2s-webhook"
+
 	certFile = "/certs/tls.crt"
 	keyFile  = "/certs/tls.key"
-
-	cacheTTL = 30 * time.Second
 
 	// inFlightTTL: hold time between webhook response and API persistence. 10s is conservative; normal < 1s.
 	inFlightTTL = 10 * time.Second
@@ -56,18 +50,16 @@ const (
 	inFlightCleanupInterval = 5 * time.Second
 )
 
-var (
-	scheme = runtime.NewScheme()
-	codecs = serializer.NewCodecFactory(scheme)
-)
-
 func main() {
 	var addr string
+	var healthAddr string
 	var linuxSubnet string
 	var windowsSubnet string
 	var reservedIPs int
 	var tlsCert string
 	var tlsKey string
+	var clientCAFile string
+	var reconcileWindow time.Duration
 
 	var initCert bool
 	var webhookName string
@@ -76,13 +68,16 @@ func main() {
 
 	versionFlag := cli.NewVersionFlag(cliName)
 	flag.StringVar(&addr, "addr", ":8443", "address to listen on")
+	flag.StringVar(&healthAddr, "health-addr", defaultHealthAddr, "address of the plain HTTP listener that serves /healthz")
 	flag.StringVar(&linuxSubnet, "linux-subnet", defaultLinuxSubnet, "CIDR for Linux service ClusterIPs")
 	flag.StringVar(&windowsSubnet, "windows-subnet", defaultWindowsSubnet, "CIDR for Windows service ClusterIPs")
 	flag.IntVar(&reservedIPs, "reserved-ips", defaultReservedIPs, "number of IPs reserved at the start of each subnet")
 	flag.StringVar(&tlsCert, "tls-cert", certFile, "path to TLS certificate")
 	flag.StringVar(&tlsKey, "tls-key", keyFile, "path to TLS private key")
+	flag.StringVar(&clientCAFile, "client-ca-file", defaultClientCAFile, "path to the CA certificate that the client certificate of the kube-apiserver must chain to")
+	flag.DurationVar(&reconcileWindow, "reconcile-window", defaultReconcileWindow, "how long after its creation a Service whose ClusterIP was defaulted to the Linux subnet is moved to the Windows subnet when only Windows workloads back it; 0 disables the reconciliation")
 	flag.BoolVar(&initCert, "init-cert", false, "generate TLS certificate and patch webhook config, then exit")
-	flag.StringVar(&webhookName, "webhook-name", "k2s-webhook", "name of the MutatingWebhookConfiguration to patch (init-cert mode)")
+	flag.StringVar(&webhookName, "webhook-name", defaultWebhookName, "name of the MutatingWebhookConfiguration to patch (init-cert mode) and to publish the marker keys on")
 	flag.StringVar(&serviceName, "service-name", "clusterip-webhook", "service name for TLS certificate SANs (init-cert mode)")
 	flag.StringVar(&namespace, "namespace", "k2s-webhook", "namespace of the webhook service (init-cert mode)")
 	flag.Parse()
@@ -110,7 +105,19 @@ func main() {
 
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
 	slog.Info("Starting", "name", cliName, "version", ve.GetVersion().String(), "addr", addr,
-		"linuxSubnet", linuxSubnet, "windowsSubnet", windowsSubnet, "reservedIPs", reservedIPs)
+		"linuxSubnet", linuxSubnet, "windowsSubnet", windowsSubnet, "reservedIPs", reservedIPs,
+		"reconcileWindow", reconcileWindow.String())
+
+	if reconcileWindow < 0 {
+		slog.Error("Invalid reconcile window, it must not be negative", "reconcileWindow", reconcileWindow.String())
+		os.Exit(1)
+	}
+
+	clientCAs, err := loadClientCAs(clientCAFile)
+	if err != nil {
+		slog.Error("Failed to load client CA", "error", err, "clientCA", clientCAFile)
+		os.Exit(1)
+	}
 
 	config, err := rest.InClusterConfig()
 	if err != nil {
@@ -130,23 +137,14 @@ func main() {
 		os.Exit(1)
 	}
 
-	cleanupCtx, cleanupCancel := context.WithCancel(context.Background())
-	defer cleanupCancel()
-	allocator.StartCleanupLoop(cleanupCtx)
+	backgroundCtx, cancelBackground := context.WithCancel(context.Background())
+	defer cancelBackground()
+	allocator.StartCleanupLoop(backgroundCtx)
 
 	handler := &WebhookHandler{
 		clientset: clientset,
 		allocator: allocator,
-		cache:     NewOSCache(cacheTTL),
 	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/mutate", handler.handleMutate)
-	mux.HandleFunc("/mutate-workload", handler.handleMutateWorkload)
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		fmt.Fprint(w, "ok")
-	})
 
 	tlsCertPair, err := tls.LoadX509KeyPair(tlsCert, tlsKey)
 	if err != nil {
@@ -154,15 +152,31 @@ func main() {
 		os.Exit(1)
 	}
 
-	server := &http.Server{
-		Addr:    addr,
-		Handler: mux,
-		TLSConfig: &tls.Config{
-			Certificates: []tls.Certificate{tlsCertPair},
-			MinVersion:   tls.VersionTLS12,
-		},
-		ReadTimeout:  10 * time.Second,
-		WriteTimeout: 10 * time.Second,
+	server, err := newAdmissionServer(addr, handler, tlsCertPair, clientCAs)
+	if err != nil {
+		slog.Error("Failed to create admission server", "error", err)
+		os.Exit(1)
+	}
+	healthServer := newHealthServer(healthAddr)
+
+	if reconcileWindow > 0 {
+		signer, err := newMarkerSigner()
+		if err != nil {
+			slog.Error("Failed to create marker key", "error", err)
+			os.Exit(1)
+		}
+		handler.markers = newMarkerKeys(signer, clientset, webhookName)
+		if err := handler.markers.publish(backgroundCtx); err != nil {
+			slog.Warn("[Marker] Failed to publish marker key, serving without marker issuance",
+				"error", err, "keyID", signer.id, "webhookName", webhookName)
+		}
+		go handler.markers.run(backgroundCtx)
+
+		handler.reconciler = newReconciler(clientset, allocator, handler.markers, reconcileWindow)
+		handler.reconciler.start()
+		go handler.reconciler.startupSweep()
+	} else {
+		slog.Warn("[Reconcile] Reconciliation of defaulted ClusterIPs is disabled")
 	}
 
 	stop := make(chan os.Signal, 1)
@@ -176,8 +190,22 @@ func main() {
 		}
 	}()
 
+	go func() {
+		slog.Info("Serving health checks", "addr", healthAddr)
+		if err := healthServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			slog.Error("Health server failed", "error", err)
+			os.Exit(1)
+		}
+	}()
+
 	<-stop
 	slog.Info("Shutting down")
+
+	// The reconciler stops first: a recreate in progress needs the admission
+	// server for the create of the Service.
+	if handler.reconciler != nil {
+		handler.reconciler.shutdown(reconcilerShutdownTimeout)
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -187,148 +215,13 @@ func main() {
 	}
 }
 
-// WebhookHandler handles admission review requests for Service resources.
+// WebhookHandler handles admission review requests for Services and workloads.
 type WebhookHandler struct {
 	clientset kubernetes.Interface
 	allocator *IPAllocator
-	cache     *OSCache
-}
-
-func (h *WebhookHandler) handleMutate(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		slog.Error("Failed to read request body", "error", err)
-		http.Error(w, "failed to read body", http.StatusBadRequest)
-		return
-	}
-
-	admissionReview := admissionv1.AdmissionReview{}
-	if err := json.Unmarshal(body, &admissionReview); err != nil {
-		slog.Error("Failed to unmarshal AdmissionReview", "error", err)
-		http.Error(w, "failed to unmarshal", http.StatusBadRequest)
-		return
-	}
-
-	request := admissionReview.Request
-	if request == nil {
-		slog.Error("AdmissionReview request is nil")
-		http.Error(w, "empty request", http.StatusBadRequest)
-		return
-	}
-
-	slog.Info("Received admission request",
-		"uid", request.UID,
-		"kind", request.Kind.Kind,
-		"namespace", request.Namespace,
-		"name", request.Name,
-		"operation", request.Operation)
-
-	response := h.mutateService(request)
-
-	admissionReview.Response = response
-	admissionReview.Response.UID = request.UID
-
-	respBytes, err := json.Marshal(admissionReview)
-	if err != nil {
-		slog.Error("Failed to marshal response", "error", err)
-		http.Error(w, "failed to marshal response", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(respBytes)
-}
-
-func (h *WebhookHandler) mutateService(request *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
-	// Only process Service CREATE requests
-	if request.Kind.Kind != "Service" || request.Operation != admissionv1.Create {
-		return &admissionv1.AdmissionResponse{Allowed: true}
-	}
-
-	var service corev1.Service
-	if err := json.Unmarshal(request.Object.Raw, &service); err != nil {
-		slog.Error("Failed to unmarshal Service", "error", err)
-		return &admissionv1.AdmissionResponse{
-			Allowed: false,
-			Result: &metav1.Status{
-				Message: fmt.Sprintf("failed to unmarshal service: %v", err),
-			},
-		}
-	}
-
-	// Skip if clusterIP is already set explicitly
-	if service.Spec.ClusterIP != "" && service.Spec.ClusterIP != "None" {
-		slog.Info("Service already has clusterIP, skipping",
-			"name", service.Name, "namespace", service.Namespace, "clusterIP", service.Spec.ClusterIP)
-		return &admissionv1.AdmissionResponse{Allowed: true}
-	}
-
-	// Skip headless services (check both singular and plural fields)
-	if service.Spec.ClusterIP == "None" || containsNone(service.Spec.ClusterIPs) {
-		slog.Info("Service is headless, skipping", "name", service.Name, "namespace", service.Namespace)
-		return &admissionv1.AdmissionResponse{Allowed: true}
-	}
-
-	// Skip non-ClusterIP service types (ExternalName has no clusterIP)
-	if service.Spec.Type == corev1.ServiceTypeExternalName {
-		slog.Info("Service is ExternalName, skipping", "name", service.Name, "namespace", service.Namespace)
-		return &admissionv1.AdmissionResponse{Allowed: true}
-	}
-
-	// Determine target OS by inspecting workloads that match the Service selector
-	targetOS := h.detectTargetOS(service.Namespace, service.Spec.Selector)
-	slog.Info("Detected target OS", "os", targetOS, "name", service.Name, "namespace", service.Namespace)
-
-	// Serialize with concurrent admissions to prevent duplicate IP allocation.
-	h.allocator.mu.Lock()
-
-	usedIPs, err := h.getUsedClusterIPs()
-	if err != nil {
-		h.allocator.mu.Unlock()
-		slog.Error("Failed to list existing services", "error", err)
-		return &admissionv1.AdmissionResponse{
-			Allowed: false,
-			Result: &metav1.Status{
-				Message: fmt.Sprintf("failed to list existing services: %v", err),
-			},
-		}
-	}
-
-	// Include IPs allocated by concurrent in-flight admissions not yet persisted.
-	h.allocator.cleanupExpiredInFlight()
-	for ip := range h.allocator.inFlight {
-		usedIPs[ip] = true
-	}
-
-	ip, err := h.allocator.AllocateIP(targetOS, usedIPs)
-	if err != nil {
-		h.allocator.mu.Unlock()
-		slog.Error("Failed to allocate IP", "error", err, "os", targetOS,
-			"name", service.Name, "namespace", service.Namespace)
-		return &admissionv1.AdmissionResponse{
-			Allowed: false,
-			Result: &metav1.Status{
-				Message: fmt.Sprintf("failed to allocate ClusterIP for %s service: %v", targetOS, err),
-			},
-		}
-	}
-
-	h.allocator.markInFlight(ip)
-	h.allocator.mu.Unlock()
-
-	slog.Info("Allocating ClusterIP",
-		"name", service.Name, "namespace", service.Namespace,
-		"os", targetOS, "clusterIP", ip)
-
-	// Create JSON patch to set spec.clusterIP
-	patch := fmt.Sprintf(`[{"op": "add", "path": "/spec/clusterIP", "value": "%s"}]`, ip)
-	patchType := admissionv1.PatchTypeJSONPatch
-
-	return &admissionv1.AdmissionResponse{
-		Allowed:   true,
-		PatchType: &patchType,
-		Patch:     []byte(patch),
-	}
+	// markers and reconciler are nil if the reconciliation is disabled.
+	markers    *markerKeys
+	reconciler *reconciler
 }
 
 func (h *WebhookHandler) getUsedClusterIPs() (map[string]bool, error) {
@@ -361,38 +254,34 @@ func (h *WebhookHandler) getUsedClusterIPs() (map[string]bool, error) {
 	return used, nil
 }
 
-// detectTargetOS discovers the OS for a Service by checking in order:
-//  1. In-memory cache (populated by recent workload admissions)
-//  2. Existing workloads' nodeSelector (Deployments/StatefulSets/DaemonSets)
-//  3. Running Pods → their Node's kubernetes.io/os label
-//  4. Defaults to "linux"
-func (h *WebhookHandler) detectTargetOS(namespace string, selector map[string]string) string {
+// detectTargetOS discovers the OS for a Service from persisted state, checking in order:
+//  1. Existing workloads' nodeSelector (Deployments/StatefulSets/DaemonSets)
+//  2. Running Pods → their Node's kubernetes.io/os label
+//  3. Defaults to "linux"
+//
+// evidence reports whether the OS was derived from a workload or a Pod; it is
+// false if the OS was defaulted.
+func (h *WebhookHandler) detectTargetOS(namespace string, selector map[string]string) (targetOS string, evidence bool) {
 	if len(selector) == 0 {
 		slog.Info("Service has no selector, defaulting to linux", "namespace", namespace)
-		return "linux"
-	}
-
-	// Strategy 1: Check in-memory cache from recent workload admissions
-	if os := h.cache.Lookup(namespace, selector); os != "" {
-		slog.Info("OS found in cache", "os", os, "namespace", namespace)
-		return os
+		return "linux", false
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Strategy 2: Check workload nodeSelectors
+	// Strategy 1: Check workload nodeSelectors
 	if os := h.detectOSFromWorkloads(ctx, namespace, selector); os != "" {
-		return os
+		return os, true
 	}
 
-	// Strategy 3: Check running pods → node labels
+	// Strategy 2: Check running pods → node labels
 	if os := h.detectOSFromPods(ctx, namespace, selector); os != "" {
-		return os
+		return os, true
 	}
 
-	slog.Info("No OS detected from cache, workloads, or pods, defaulting to linux", "namespace", namespace)
-	return "linux"
+	slog.Info("No OS detected from workloads or pods, defaulting to linux", "namespace", namespace)
+	return "linux", false
 }
 
 // detectOSFromWorkloads checks Deployments, StatefulSets, and DaemonSets in the
@@ -493,255 +382,6 @@ func (h *WebhookHandler) detectOSFromPods(ctx context.Context, namespace string,
 	return ""
 }
 
-// handleMutateWorkload intercepts Deployment/StatefulSet/DaemonSet CREATE requests.
-// It caches the OS from the workload's nodeSelector and, if the workload targets
-// Windows, reconciles any matching Services that may have been assigned a Linux ClusterIP.
-func (h *WebhookHandler) handleMutateWorkload(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		slog.Error("Failed to read request body", "error", err)
-		http.Error(w, "failed to read body", http.StatusBadRequest)
-		return
-	}
-
-	admissionReview := admissionv1.AdmissionReview{}
-	if err := json.Unmarshal(body, &admissionReview); err != nil {
-		slog.Error("Failed to unmarshal AdmissionReview", "error", err)
-		http.Error(w, "failed to unmarshal", http.StatusBadRequest)
-		return
-	}
-
-	request := admissionReview.Request
-	if request == nil {
-		slog.Error("AdmissionReview request is nil")
-		http.Error(w, "empty request", http.StatusBadRequest)
-		return
-	}
-
-	slog.Info("Received workload admission request",
-		"uid", request.UID,
-		"kind", request.Kind.Kind,
-		"namespace", request.Namespace,
-		"name", request.Name,
-		"operation", request.Operation)
-
-	response := h.processWorkload(request)
-
-	admissionReview.Response = response
-	admissionReview.Response.UID = request.UID
-
-	respBytes, err := json.Marshal(admissionReview)
-	if err != nil {
-		slog.Error("Failed to marshal response", "error", err)
-		http.Error(w, "failed to marshal response", http.StatusInternalServerError)
-		return
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(respBytes)
-}
-
-// processWorkload extracts the nodeSelector and pod template labels from a workload,
-// caches the OS, and reconciles mismatched Services if the workload targets Windows.
-func (h *WebhookHandler) processWorkload(request *admissionv1.AdmissionRequest) *admissionv1.AdmissionResponse {
-	if request.Operation != admissionv1.Create {
-		return &admissionv1.AdmissionResponse{Allowed: true}
-	}
-
-	podLabels, nodeSelector, err := extractWorkloadInfo(request)
-	if err != nil {
-		slog.Warn("Failed to extract workload info", "error", err,
-			"kind", request.Kind.Kind, "name", request.Name)
-		return &admissionv1.AdmissionResponse{Allowed: true}
-	}
-
-	os, hasOS := nodeSelector[nodeOSKey]
-	if !hasOS {
-		return &admissionv1.AdmissionResponse{Allowed: true}
-	}
-
-	os = strings.ToLower(os)
-	h.cache.Store(request.Namespace, podLabels, os)
-	slog.Info("Cached OS from workload",
-		"os", os, "kind", request.Kind.Kind, "name", request.Name, "namespace", request.Namespace)
-
-	// Only reconcile for Windows workloads — Linux is the default, so Services
-	// already got the correct IP. Skip reconciliation on dry-run requests.
-	if os == "windows" && (request.DryRun == nil || !*request.DryRun) {
-		h.reconcileMismatchedServices(request.Namespace, podLabels)
-	}
-
-	return &admissionv1.AdmissionResponse{Allowed: true}
-}
-
-// extractWorkloadInfo returns the pod template labels and nodeSelector from a
-// Deployment, StatefulSet, or DaemonSet admission request.
-func extractWorkloadInfo(request *admissionv1.AdmissionRequest) (podLabels, nodeSelector map[string]string, err error) {
-	switch request.Kind.Kind {
-	case "Deployment":
-		var d appsv1.Deployment
-		if err := json.Unmarshal(request.Object.Raw, &d); err != nil {
-			return nil, nil, fmt.Errorf("unmarshal Deployment: %w", err)
-		}
-		return d.Spec.Template.Labels, d.Spec.Template.Spec.NodeSelector, nil
-	case "StatefulSet":
-		var s appsv1.StatefulSet
-		if err := json.Unmarshal(request.Object.Raw, &s); err != nil {
-			return nil, nil, fmt.Errorf("unmarshal StatefulSet: %w", err)
-		}
-		return s.Spec.Template.Labels, s.Spec.Template.Spec.NodeSelector, nil
-	case "DaemonSet":
-		var d appsv1.DaemonSet
-		if err := json.Unmarshal(request.Object.Raw, &d); err != nil {
-			return nil, nil, fmt.Errorf("unmarshal DaemonSet: %w", err)
-		}
-		return d.Spec.Template.Labels, d.Spec.Template.Spec.NodeSelector, nil
-	default:
-		return nil, nil, fmt.Errorf("unsupported kind: %s", request.Kind.Kind)
-	}
-}
-
-// reconcileMismatchedServices finds Services in the namespace whose selector
-// matches the workload's pod labels and whose ClusterIP is in the Linux subnet
-// (assigned by default before the Windows workload existed). It deletes each
-// such Service and recreates it without a ClusterIP so the webhook can reassign
-// the correct Windows IP on the new CREATE admission.
-func (h *WebhookHandler) reconcileMismatchedServices(namespace string, podLabels map[string]string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	services, err := h.clientset.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		slog.Error("Failed to list services for reconciliation", "error", err, "namespace", namespace)
-		return
-	}
-
-	podLabelSet := labels.Set(podLabels)
-
-	for _, svc := range services.Items {
-		if svc.Spec.ClusterIP == "" || svc.Spec.ClusterIP == "None" {
-			continue
-		}
-		if svc.Spec.Type == corev1.ServiceTypeExternalName {
-			continue
-		}
-
-		// Check if the service selector matches the workload's pod labels
-		svcSelector := labels.Set(svc.Spec.Selector)
-		if len(svcSelector) == 0 || !svcSelector.AsSelector().Matches(podLabelSet) {
-			continue
-		}
-
-		// Check if the ClusterIP is in the Linux subnet (wrong for a Windows workload)
-		if !h.allocator.IsInLinuxSubnet(svc.Spec.ClusterIP) {
-			continue
-		}
-
-		slog.Info("Reconciling mismatched Service",
-			"service", svc.Name, "namespace", namespace,
-			"currentIP", svc.Spec.ClusterIP, "reason", "workload targets windows")
-
-		if err := h.deleteAndRecreateService(ctx, &svc); err != nil {
-			slog.Error("Failed to reconcile Service",
-				"error", err, "service", svc.Name, "namespace", namespace)
-		}
-	}
-}
-
-// deleteAndRecreateService deletes a Service and recreates it without a ClusterIP,
-// allowing the webhook to assign the correct IP on the new CREATE.
-func (h *WebhookHandler) deleteAndRecreateService(ctx context.Context, svc *corev1.Service) error {
-	namespace := svc.Namespace
-	name := svc.Name
-
-	if err := h.clientset.CoreV1().Services(namespace).Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
-		return fmt.Errorf("delete service %s/%s: %w", namespace, name, err)
-	}
-
-	newSvc := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        name,
-			Namespace:   namespace,
-			Labels:      svc.Labels,
-			Annotations: svc.Annotations,
-		},
-		Spec: corev1.ServiceSpec{
-			Selector: svc.Spec.Selector,
-			Ports:    svc.Spec.Ports,
-			Type:     svc.Spec.Type,
-		},
-	}
-
-	if _, err := h.clientset.CoreV1().Services(namespace).Create(ctx, newSvc, metav1.CreateOptions{}); err != nil {
-		return fmt.Errorf("recreate service %s/%s: %w", namespace, name, err)
-	}
-
-	slog.Info("Service recreated for correct ClusterIP assignment",
-		"service", name, "namespace", namespace)
-	return nil
-}
-
-// OSCache is a thread-safe, TTL-based cache mapping workload pod labels to
-// their target OS. It bridges the timing gap when Services and workloads are
-// applied simultaneously — the workload admission populates the cache, and
-// the recreated Service admission reads it.
-type OSCache struct {
-	mu      sync.RWMutex
-	entries map[string]osCacheEntry
-	ttl     time.Duration
-}
-
-type osCacheEntry struct {
-	os        string
-	expiresAt time.Time
-}
-
-func NewOSCache(ttl time.Duration) *OSCache {
-	return &OSCache{
-		entries: make(map[string]osCacheEntry),
-		ttl:     ttl,
-	}
-}
-
-// Store caches the OS for a given namespace + pod label combination.
-func (c *OSCache) Store(namespace string, podLabels map[string]string, os string) {
-	key := cacheKey(namespace, podLabels)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.entries[key] = osCacheEntry{os: os, expiresAt: time.Now().Add(c.ttl)}
-}
-
-// Lookup returns the cached OS for the given namespace + service selector.
-// Returns "" if no matching entry exists or the entry has expired.
-func (c *OSCache) Lookup(namespace string, selector map[string]string) string {
-	key := cacheKey(namespace, selector)
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	entry, ok := c.entries[key]
-	if !ok || time.Now().After(entry.expiresAt) {
-		return ""
-	}
-	return entry.os
-}
-
-// cacheKey produces a deterministic key from namespace and labels.
-func cacheKey(namespace string, lbls map[string]string) string {
-	keys := make([]string, 0, len(lbls))
-	for k := range lbls {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var b strings.Builder
-	b.WriteString(namespace)
-	for _, k := range keys {
-		b.WriteByte('/')
-		b.WriteString(k)
-		b.WriteByte('=')
-		b.WriteString(lbls[k])
-	}
-	return b.String()
-}
-
 // IsInLinuxSubnet checks whether the given IP falls within the Linux ClusterIP range.
 func (a *IPAllocator) IsInLinuxSubnet(ip string) bool {
 	parsed := net.ParseIP(ip)
@@ -758,6 +398,7 @@ func (a *IPAllocator) IsInLinuxSubnet(ip string) bool {
 // IPAllocator manages IP allocation from Linux and Windows subnets.
 //
 // Thread safety: mu serializes all allocation; inFlight bridges the gap between webhook response and API persistence, expiring after inFlightTTL.
+// It also holds the clusterIP of a Service that the reconciler deleted until the Service is replaced or restored.
 //
 // Single-replica only -- inFlight is in-process; scale to >1 requires a shared store (e.g. IPPool CRD).
 type IPAllocator struct {
@@ -819,6 +460,31 @@ func (a *IPAllocator) AllocateIP(osType string, usedIPs map[string]bool) (string
 // markInFlight records ip as in-flight. Must be called with mu held.
 func (a *IPAllocator) markInFlight(ip string) {
 	a.inFlight[ip] = time.Now().Add(inFlightTTL)
+}
+
+// reserve keeps ip from being allocated until expiry. release ends the hold
+// and restores a shorter hold that it extended; a hold that outlasts this one,
+// e.g. that of an admission after this hold expired, stays untouched.
+func (a *IPAllocator) reserve(ip string, expiry time.Time) (release func()) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	previous, held := a.inFlight[ip]
+	if held && !previous.Before(expiry) {
+		return func() {}
+	}
+	a.inFlight[ip] = expiry
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if current, ok := a.inFlight[ip]; !ok || current.After(expiry) {
+			return
+		}
+		if held {
+			a.inFlight[ip] = previous
+		} else {
+			delete(a.inFlight, ip)
+		}
+	}
 }
 
 // cleanupExpiredInFlight evicts in-flight entries whose TTL has elapsed.

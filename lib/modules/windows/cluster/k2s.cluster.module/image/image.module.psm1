@@ -13,7 +13,7 @@ $clusterConfigModule = "$PSScriptRoot\..\..\..\infra\k2s.infra.module\config\clu
 Import-Module $configModule, $k8sApiModule, $registryFunctionsModule, $vmModule, $statusModule, $pathModule, $vmNodeModule, $clusterConfigModule
 
 $kubernetesImagesJson = Get-KubernetesImagesFilePath
-$windowsPauseImageRepository = 'shsk2s.azurecr.io/pause-win'
+$windowsPauseImageRepository = "$(Get-DefaultRegistry)/pause-win"
 $kubeBinPath = Get-KubeBinPath
 $dockerExe = "$kubeBinPath\docker\docker.exe"
 $nerdctlExe = "$kubeBinPath\nerdctl.exe"
@@ -502,18 +502,22 @@ function Remove-ImageOnLinuxViaSSH {
         foreach ($imageSelector in $imageSelectors) {
             $containersResult = & $invokeCmd "sudo crictl ps -a -q --image '$imageSelector' 2>/dev/null"
             $containersOutput = @($containersResult.Output)
-            foreach ($containerId in @($containersOutput | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)) {
-                Write-Log "[ImageRm] Stopping container $containerId on '$NodeName' (selector='$imageSelector')"
-                & $invokeCmd "sudo crictl stop $containerId 2>/dev/null" | Out-Null
-                & $invokeCmd "sudo crictl rm $containerId 2>/dev/null" | Out-Null
+            if ($containersResult.Success) {
+                foreach ($containerId in @($containersOutput | Where-Object { $_ -match '^[a-f0-9]{1,64}$' } | Select-Object -Unique)) {
+                    Write-Log "[ImageRm] Stopping container $containerId on '$NodeName' (selector='$imageSelector')"
+                    & $invokeCmd "sudo crictl stop $containerId 2>/dev/null" | Out-Null
+                    & $invokeCmd "sudo crictl rm $containerId 2>/dev/null" | Out-Null
+                }
             }
 
             $podsResult = & $invokeCmd 'sudo crictl pods -q 2>/dev/null'
+            if (-not $podsResult.Success) {
+                continue
+            }
             $podsOutput = @($podsResult.Output)
-            foreach ($podId in @($podsOutput | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+            foreach ($podId in @($podsOutput | Where-Object { $_ -match '^[a-f0-9]{1,64}$' })) {
                 $podContainersResult = & $invokeCmd "sudo crictl ps -a -q -p $podId --image '$imageSelector' 2>/dev/null"
-                $podContainers = @($podContainersResult.Output)
-                if ($podContainers.Count -gt 0) {
+                if ($podContainersResult.Success -and ($podContainersResult.Output -match '^[a-f0-9]{1,64}$')) {
                     Write-Log "[ImageRm] Stopping pod $podId on '$NodeName' (selector='$imageSelector')"
                     & $invokeCmd "sudo crictl stopp $podId 2>/dev/null" | Out-Null
                     & $invokeCmd "sudo crictl rmp $podId 2>/dev/null" | Out-Null

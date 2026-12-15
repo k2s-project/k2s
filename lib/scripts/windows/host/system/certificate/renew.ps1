@@ -7,8 +7,9 @@
 .SYNOPSIS
 Renews the kubernetes certificates
 .DESCRIPTION
-Renews the kubernetes certificates. The renewal is performed only if the certificate is about to expire.
-However, the renewal can be enforced explicitly by the user.
+Renews the kubernetes certificates. The renewal is performed only if a certificate has expired.
+However, the renewal can be enforced explicitly by the user. Missing certificates are reported and nothing is renewed.
+The control plane must be running.
 .PARAMETER Force
 If set to $true, then the certificate renewal is performed irrespective of expiration.
 .EXAMPLE
@@ -37,64 +38,9 @@ Import-Module $infraModule, $nodeModule, $clusterModule
 
 Initialize-Logging -ShowLogs:$ShowLogs
 
-$global:isControlPlaneStartedByMe = $false
-$global:isControlPlaneSwitchCreatedByMe = $false
 $global:isWsl = Get-ConfigWslFlag
 $global:controlPlaneVMHostName = Get-ConfigControlPlaneNodeHostname
 $global:controlPlaneVMHostNameLower = $global:controlPlaneVMHostName.ToLower()
-$global:controlPlaneSwitchName = Get-ControlPlaneNodeDefaultSwitchName
-
-function Start-ControlPlaneIfNotRunning {
-    if ($global:isWsl) {
-        if ((Get-IsWslRunning -Name $controlPlaneNodeName) -ne $true) {
-            Write-Log "Starting control plane WSL instance '$global:controlPlaneVMHostName'..."
-            Start-WSL
-            Wait-ForSSHConnectionToLinuxVMViaSshKey
-            $global:isControlPlaneStartedByMe = $true
-        }
-    } else {
-        if ((Get-IsVmRunning -Name $global:controlPlaneVMHostName) -ne $true) {
-            Write-Log "Starting control plane VM '$global:controlPlaneVMHostName'..."
-            $switchExists = Get-VMSwitch -Name "vEthernet($global:controlPlaneSwitchName)" -ErrorAction SilentlyContinue
-            if (-not $switchExists) {
-                Write-Log "vEthernet switch '$global:controlPlaneSwitchName' does not exist. Creating it..."
-                New-KubeSwitch -Name $global:controlPlaneSwitchName
-                Connect-KubeSwitch
-                Write-Log "vEthernet switch '$global:controlPlaneSwitchName' created successfully."
-                $global:isControlPlaneSwitchCreatedByMe = $true
-            } else {
-                Write-Log "vEthernet switch '$global:controlPlaneSwitchName' already exists."
-            }
-            Start-VM -Name $global:controlPlaneVMHostName
-            Wait-ForSSHConnectionToLinuxVMViaSshKey
-            $global:isControlPlaneStartedByMe = $true
-
-        } else {
-            Write-Log "Control plane VM '$global:controlPlaneVMHostName' is already running."
-        }
-    }
-}
-
-function Stop-ControlPlaneIfStartedByThisScript {
-    if ($global:isWsl -and $global:isControlPlaneStartedByMe) {
-        Write-Log "Stopping control Plane WSL instance '$global:controlPlaneVMHostName' as it was started by the command ..."
-        wsl --shutdown
-    }
-
-    if($global:isControlPlaneStartedByMe) {
-        Write-Log "Stopping control Plane VM instance '$global:controlPlaneVMHostName' as it was started by the command ..."
-        Stop-VM -Name $global:controlPlaneVMHostName
-    } else {
-        Write-Log "Control Plane VM instance '$global:controlPlaneVMHostName' was not started by the command. Not stopping it."
-    }
-
-    if($global:isControlPlaneSwitchCreatedByMe) {
-        Write-Log "Removing vEthernet switch '$global:controlPlaneSwitchName' as it was created by the command ..."
-        Remove-KubeSwitch
-    } else {
-        Write-Log "vEthernet switch '$global:controlPlaneSwitchName' was not created by the command. Not removing it."
-    }
-}
 
 function Assert-CertificateExpiry() {
     Write-Log "Checking certificate expiration on the control plane..."
@@ -107,14 +53,18 @@ function Assert-CertificateExpiry() {
         Write-Log "Name: $($_.name), Expiration Date: $($_.expirationDate), Residual Time: $($_.residualTime), Missing: $($_.missing)"
     }
 
-    $expiredCertificates = $certificatesInfo.certificates | Where-Object {
-        $_.residualTime -le 0 -or $_.missing -eq $true
+    # 'kubeadm certs renew' skips missing certificates, and restarting the control plane without them would leave it down.
+    $missingCertificates = @($certificatesInfo.certificates | Where-Object { $_.missing -eq $true })
+    if ($missingCertificates.Count -gt 0) {
+        throw "The following certificates are missing: $(($missingCertificates | ForEach-Object { $_.name }) -join ', '); 'kubeadm certs renew' cannot create missing certificates, so no certificate was renewed."
     }
 
+    $expiredCertificates = $certificatesInfo.certificates | Where-Object { $_.residualTime -le 0 }
+
     if ($expiredCertificates) {
-        Write-Log "[Warning] The following certificates have expired or are missing:" -Console
+        Write-Log "[Warning] The following certificates have expired:" -Console
         $expiredCertificates | ForEach-Object {
-            Write-Log "Certificate Name: $($_.name), Expiration Date: $($_.expirationDate), Missing: $($_.missing)" -Console
+            Write-Log "Certificate Name: $($_.name), Expiration Date: $($_.expirationDate)" -Console
         }
         return $false
     }
@@ -165,12 +115,16 @@ function Send-ErrorToCli {
 
 function Restart-ControlPlaneNode {
     Write-Log "Restarting Control Plane Node" -Console
+    # A control plane that is not restarted keeps the previous certificates, so a failed restart must not be ignored.
     if ($global:isWsl) {
         wsl --shutdown
+        if ($LASTEXITCODE -ne 0) {
+            throw "Failed to shut down WSL (exit code $LASTEXITCODE); the control plane still uses the previous certificates"
+        }
         Start-WSL
     } else {
-        Stop-VM -Name $global:controlPlaneVMHostName -Force -WarningAction SilentlyContinue
-        Start-VM -Name $global:controlPlaneVMHostName
+        Stop-VM -Name $global:controlPlaneVMHostName -Force -WarningAction SilentlyContinue -ErrorAction Stop
+        Start-VM -Name $global:controlPlaneVMHostName -ErrorAction Stop
     }
     Wait-ForSSHConnectionToLinuxVMViaSshKey
 }
@@ -229,12 +183,9 @@ function Invoke-CertificateRenewalInControlPlane {
     Invoke-CertificateRenewalForKubeletInControlPlane
     Invoke-CertificateRenewalForControlPlanePods
     $healthStatus = Assert-KubeApiServerHealth
-    if ($healthStatus -eq $false) {
-        $errMsg = "kube-apiserver is not healthy after certificate renewal in time"
-        Send-ErrorToCli -ErrorMessage $errMsg
-        return $false
+    if (-not (($healthStatus -is [bool]) -and $healthStatus)) {
+        throw 'kube-apiserver is not healthy after certificate renewal in time'
     }
-    return $true
 }
 
 function Invoke-KubeConfigRefreshOnHost {
@@ -282,41 +233,107 @@ function Invoke-WebhookCertificateRenewal {
     return $true
 }
 
+# Renews the client certificate with which kube-apiserver authenticates to the ClusterIP webhook (mutual TLS) when it
+# expires within 30 days, or always with -Force, using the existing client CA (a new CA is never created). The
+# certificate is verified afterwards; on failure the previous certificate is restored and verified by the script.
+function Invoke-WebhookClientCertificateRenewal {
+    Write-Log '[ClusterIP-Webhook] Renewing the kube-apiserver client certificate of the ClusterIP webhook if required...'
+    try {
+        $result = Invoke-ClusterIPWebhookAuthCommand -Command 'renew' -Force:$Force -Operation 'Certificate renewal'
+        Assert-ClusterIPWebhookAuthResult -Result $result -Command 'renew' -Operation 'Certificate renewal'
+    }
+    catch {
+        throw "ClusterIP webhook client certificate renewal failed: $($_.Exception.Message)"
+    }
+}
 
-try {
-    Start-ControlPlaneIfNotRunning
-
-    $noErrorsOccurred = $true
-    $certificatesValid = Assert-CertificateExpiry
-
-    if (($certificatesValid -eq $false) -or ($Force -eq $true)) {
-        if ($Force -eq $true) {
-            Write-Log "Triggering forced certificate renewal." -Console
-        }
-        $noErrorsOccurred = Invoke-CertificateRenewalInControlPlane
-        if ($noErrorsOccurred -eq $true) {
-            Invoke-KubeConfigRefreshOnHost
-        }
+# Whether the ClusterIP webhook is deployed. A failed query or unexpected output throws instead of being taken for an
+# absent webhook: the webhook certificates would otherwise be skipped silently while the renewal reports success.
+function Test-ClusterIPWebhookDeployed {
+    $ready = Assert-KubeApiServerHealth
+    if (-not (($ready -is [bool]) -and $ready)) {
+        throw 'kube-apiserver is not ready, so it cannot be determined whether the ClusterIP webhook is deployed. The ClusterIP webhook certificates were not renewed.'
     }
 
-    # Renew webhook certificate (restart deployment so init container generates fresh cert)
-    if ($noErrorsOccurred -eq $true) {
-        $webhookExists = (Invoke-CmdOnControlPlaneViaSSHKey 'kubectl get deployment clusterip-webhook -n k2s-webhook --no-headers 2>/dev/null' -IgnoreErrors).Output
-        if (-not [string]::IsNullOrWhiteSpace($webhookExists)) {
+    $query = Invoke-CmdOnControlPlaneViaSSHKey -CmdToExecute 'kubectl get deployment clusterip-webhook -n k2s-webhook --ignore-not-found -o name' -IgnoreErrors
+    $lines = @(@($query.Output) | ForEach-Object { "$_" -split "`r?`n" } | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    if (-not $query.Success) {
+        $detail = if ($lines.Count -gt 0) { " ($($lines -join ' '))" } else { '' }
+        throw "Could not determine whether the ClusterIP webhook is deployed: the query failed with exit code $($query.ExitCode)$detail. The ClusterIP webhook certificates were not renewed."
+    }
+    if ($lines -ccontains 'deployment.apps/clusterip-webhook') {
+        return $true
+    }
+    if ($lines.Count -eq 0) {
+        return $false
+    }
+    throw "Could not determine whether the ClusterIP webhook is deployed: the query returned unexpected output ($($lines -join ' ')). The ClusterIP webhook certificates were not renewed."
+}
+
+# Only the control plane is required: expired certificates can stop the Windows worker services, which the renewal repairs.
+function Test-ControlPlaneAvailability {
+    $setupInfo = Get-SetupInfo
+    if ($setupInfo.Error) {
+        return New-Error -Severity Warning -Code $setupInfo.Error -Message 'You have not installed K2s setup yet, please install K2s first.'
+    }
+
+    if ($global:isWsl -eq $true) {
+        $running = Get-IsWslRunning -Name $global:controlPlaneVMHostName
+    }
+    else {
+        $running = Get-IsVmRunning -Name $global:controlPlaneVMHostName
+    }
+    if ($running -ne $true) {
+        return New-Error -Severity Warning -Code (Get-ErrCodeSystemNotRunning) -Message 'K2s is not running. To interact with the system, please start K2s first.'
+    }
+    return $null
+}
+
+# Renews the certificates and reports the result to the CLI exactly once. The renewal steps report failures only by
+# throwing, so that no output of a step can be mistaken for the result of the renewal. K2s is not started: a failed
+# 'k2s start' because of expired certificates still leaves it running for this check.
+function Invoke-CertificateRenewal {
+    $systemError = Test-ControlPlaneAvailability
+    if ($systemError) {
+        if ($EncodeStructuredOutput -eq $true) {
+            Send-ToCli -MessageType $MessageType -Message @{Error = $systemError }
+            return
+        }
+        Write-Log $systemError.Message -Error
+        return
+    }
+
+    try {
+        $certificatesValid = Assert-CertificateExpiry
+
+        if (($certificatesValid -eq $false) -or ($Force -eq $true)) {
+            if ($Force -eq $true) {
+                Write-Log "Triggering forced certificate renewal." -Console
+            }
+            Invoke-CertificateRenewalInControlPlane
+        }
+
+        # Refreshed on every run, since a retry after a failed refresh finds valid certificates.
+        Invoke-KubeConfigRefreshOnHost
+
+        # Renew webhook certificate (restart deployment so init container generates fresh cert)
+        if (Test-ClusterIPWebhookDeployed) {
             $webhookResult = Invoke-WebhookCertificateRenewal
             if ($webhookResult -eq $false) {
                 Write-Log "[Warning] Webhook certificate renewal had issues - see logs above" -Console
             }
+            Invoke-WebhookClientCertificateRenewal
         } else {
             Write-Log "ClusterIP webhook deployment not found - skipping webhook certificate renewal" -Console
         }
-    }
 
-    if ($EncodeStructuredOutput -and $noErrorsOccurred) {
-        Send-ToCli -MessageType $MessageType -Message @{Error = $null}
+        if ($EncodeStructuredOutput -eq $true) {
+            Send-ToCli -MessageType $MessageType -Message @{Error = $null}
+        }
     }
+    catch {
+        Send-ErrorToCli -ErrorMessage $_.Exception.Message
+    }
+}
 
-}
-finally {
-    Stop-ControlPlaneIfStartedByThisScript
-}
+Invoke-CertificateRenewal

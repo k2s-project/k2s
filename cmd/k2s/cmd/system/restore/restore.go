@@ -10,13 +10,12 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/common"
-	"github.com/k2s-project/k2s/cmd/k2s/utils"
 	"github.com/k2s-project/k2s/internal/provider"
 )
 
 const (
-	restoreFileFlag      = "file"
-	errorOnFailureFlag   = "error-on-failure"
+	restoreFileFlag    = "file"
+	errorOnFailureFlag = "error-on-failure"
 )
 
 var SystemRestoreCmd = &cobra.Command{
@@ -27,10 +26,10 @@ var SystemRestoreCmd = &cobra.Command{
 
 func init() {
 	SystemRestoreCmd.Flags().SortFlags = false
-	SystemRestoreCmd.Flags().StringP(restoreFileFlag, "f", "", "Backup file to restore from (zip)",)
+	SystemRestoreCmd.Flags().StringP(restoreFileFlag, "f", "", "Backup file to restore from (zip)")
 	_ = SystemRestoreCmd.MarkFlagRequired(restoreFileFlag)
-	SystemRestoreCmd.Flags().BoolP(errorOnFailureFlag, "e", false, "Fail if errors occur while restoring resources",)
-	SystemRestoreCmd.Flags().String(common.AdditionalHooksDirFlagName, "", common.AdditionalHooksDirFlagUsage,)
+	SystemRestoreCmd.Flags().BoolP(errorOnFailureFlag, "e", false, "Fail if errors occur while restoring resources")
+	SystemRestoreCmd.Flags().String(common.AdditionalHooksDirFlagName, "", common.AdditionalHooksDirFlagUsage)
 }
 
 func runSystemRestore(cmd *cobra.Command, args []string) error {
@@ -58,35 +57,4 @@ func runSystemRestore(cmd *cobra.Command, args []string) error {
 
 	cmdSession.Finish()
 	return nil
-}
-
-func createSystemRestorePsCommand(cmd *cobra.Command) string {
-	psCmd := utils.FormatScriptFilePath(
-		utils.InstallDir() +
-			"\\lib\\scripts\\windows\\host\\system\\restore\\Start-SystemRestore.ps1",
-	)
-
-	out, _ := strconv.ParseBool(
-		cmd.Flags().Lookup(common.OutputFlagName).Value.String(),
-	)
-	if out {
-		psCmd += " -ShowLogs"
-	}
-
-	backupFile := cmd.Flags().Lookup(restoreFileFlag).Value.String()
-	psCmd += " -BackupFile " + utils.EscapeWithSingleQuotes(backupFile)
-
-	errorOnFailure, _ := strconv.ParseBool(
-		cmd.Flags().Lookup(errorOnFailureFlag).Value.String(),
-	)
-	if errorOnFailure {
-		psCmd += " -ErrorOnFailure"
-	}
-
-	additionalHooksDir := cmd.Flags().Lookup(common.AdditionalHooksDirFlagName).Value.String()
-	if additionalHooksDir != "" {
-		psCmd += " -AdditionalHooksDir " + utils.EscapeWithSingleQuotes(additionalHooksDir)
-	}
-
-	return psCmd
 }

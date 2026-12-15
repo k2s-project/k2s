@@ -27,7 +27,7 @@ function Get-CtrExePath {
 
 function Invoke-DownloadContainerdArtifacts($downloadsBaseDirectory, $Proxy, $windowsNodeArtifactsDirectory) {
     $containerdDownloadsDirectory = "$downloadsBaseDirectory\$windowsNode_ContainerdDirectory"
-    $versionContainerd = '2.4.2'
+    $versionContainerd = '2.4.3'
     $compressedContainerdFile = "containerd-$versionContainerd-windows-amd64.tar.gz"
     $compressedFile = "$containerdDownloadsDirectory\$compressedContainerdFile"
 
@@ -106,13 +106,13 @@ function Invoke-DeployCrictlArtifacts($windowsNodeArtifactsDirectory) {
 
 function Invoke-DownloadNerdctlArtifacts($downloadsBaseDirectory, $Proxy, $windowsNodeArtifactsDirectory) {
     $nerdctlDownloadsDirectory = "$downloadsBaseDirectory\$windowsNode_NerdctlDirectory"
-    $compressedNerdFile = 'nerdctl-2.4.2-windows-amd64.tar.gz'
+    $compressedNerdFile = 'nerdctl-2.4.3-windows-amd64.tar.gz'
     $compressedFile = "$nerdctlDownloadsDirectory\$compressedNerdFile"
 
     Write-Log "Create folder '$nerdctlDownloadsDirectory'"
     mkdir $nerdctlDownloadsDirectory | Out-Null
     Write-Log 'Download nerdctl'
-    Invoke-DownloadFile "$compressedFile" https://github.com/containerd/nerdctl/releases/download/v2.4.2/$compressedNerdFile $true $Proxy
+    Invoke-DownloadFile "$compressedFile" https://github.com/containerd/nerdctl/releases/download/v2.4.3/$compressedNerdFile $true $Proxy
     Write-Log '  ...done'
     Write-Log "Extract downloaded file '$compressedFile'"
     cmd /c tar xf `"$compressedFile`" -C `"$nerdctlDownloadsDirectory`"
@@ -148,7 +148,9 @@ function Set-RootPathForImagesInConfig($tomlPath) {
         $storageLocalDriveWithFolderName = $storageLocalDrive + $storageLocalFolder        
         Write-Log "StorageLocalDriveWithFolderName is '$storageLocalDriveWithFolderName'"
         $formattedPath = $storageLocalDriveWithFolderName.Replace('\', '\\')
-        (Get-Content -path $template -Raw) -replace '%BEST-DRIVE%', $formattedPath | Set-Content -Path $tomlPath
+        $defaultRegistry = Get-DefaultRegistry
+        $defaultRegistryHost = ($defaultRegistry -split '/')[0]
+        (((Get-Content -path $template -Raw) -replace '%BEST-DRIVE%', $formattedPath) -replace '%DEFAULT_REGISTRY%', $defaultRegistry) -replace '%DEFAULT_REGISTRY_HOST%', $defaultRegistryHost | Set-Content -Path $tomlPath
     }    
 }
 
@@ -162,12 +164,14 @@ function Set-InstallationDirectory($tomlPath) {
 
 function Set-UserTokenForRegistryInConfig($tomlPath) {
     $token = Get-RegistryToken
-    (Get-Content -path $tomlPath -Raw) -replace '%CONTAINERD_TOKEN%', $token | Set-Content -Path $tomlPath
+    $defaultRegistry = Get-DefaultRegistry
+    $defaultRegistryHost = ($defaultRegistry -split '/')[0]
+    (((Get-Content -path $tomlPath -Raw) -replace '%CONTAINERD_TOKEN%', $token) -replace '%DEFAULT_REGISTRY%', $defaultRegistry) -replace '%DEFAULT_REGISTRY_HOST%', $defaultRegistryHost | Set-Content -Path $tomlPath
 
     # nerdctl (default refers to .docker/config.json)
     $jsonConfig = @{
         auths = @{
-            'shsk2s.azurecr.io' = @{
+            $defaultRegistryHost = @{
                 auth = $token
             }
         }

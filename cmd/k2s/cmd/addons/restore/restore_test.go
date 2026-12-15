@@ -7,113 +7,95 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"testing"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func TestReadAndValidateManifestSupportsOptionalInfrastructureSelector(t *testing.T) {
-	tests := []struct {
-		name     string
-		content  string
-		selector string
-	}{
-		{
-			name:    "legacy manifest",
-			content: `{"k2sVersion":"1.0","addon":"metrics","files":[]}`,
-		},
-		{
-			name:     "manifest with selector",
-			content:  `{"k2sVersion":"1.0","addon":"metrics","files":[],"infraNodeSelector":"kubernetes.io/hostname=infra-1"}`,
-			selector: "kubernetes.io/hostname=infra-1",
-		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			manifestPath := filepath.Join(t.TempDir(), "backup.json")
-			if err := os.WriteFile(manifestPath, []byte(test.content), 0o600); err != nil {
-				t.Fatal(err)
-			}
+var _ = Describe("Addon restore", func() {
+	It("reads legacy and selector-bearing backup manifests", func() {
+		for _, tc := range []struct {
+			name     string
+			content  string
+			selector string
+		}{
+			{name: "legacy", content: `{"k2sVersion":"1.0","addon":"metrics","files":[]}`},
+			{
+				name:     "with selector",
+				content:  `{"k2sVersion":"1.0","addon":"metrics","files":[],"infraNodeSelector":"kubernetes.io/hostname=infra-1"}`,
+				selector: "kubernetes.io/hostname=infra-1",
+			},
+		} {
+			manifestPath := filepath.Join(GinkgoT().TempDir(), "backup.json")
+			Expect(os.WriteFile(manifestPath, []byte(tc.content), 0o600)).To(Succeed())
 
 			manifest, err := readAndValidateManifest(manifestPath)
-			if err != nil {
-				t.Fatalf("readAndValidateManifest() error = %v", err)
-			}
-			if manifest.InfraNodeSelector != test.selector {
-				t.Fatalf("selector = %q, want %q", manifest.InfraNodeSelector, test.selector)
-			}
-		})
-	}
-}
-
-func TestSelectorEnableParamsIncludesOwnerOptions(t *testing.T) {
-	omitTrue := true
-	manifest := backupManifest{
-		InfraNodeSelector: "pool=infra",
-		StorageNode:       "worker1",
-		Ingress:           "nginx",
-		OmitGrafana:       &omitTrue,
-	}
-	params := selectorEnableParams("logging", manifest)
-	joined := strings.Join(params, "")
-	for _, want := range []string{"-InfraNodeSelector", "-StorageNode", "worker1", "-Ingress", "nginx", "-OmitGrafana:$true"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("params %v missing %q", params, want)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(manifest.InfraNodeSelector).To(Equal(tc.selector))
 		}
-	}
-}
+	})
 
-func TestSelectorEnableParamsOmitsUnsetOwnerOptions(t *testing.T) {
-	manifest := backupManifest{InfraNodeSelector: "pool=infra"}
-	params := selectorEnableParams("logging", manifest)
-	if len(params) != 1 {
-		t.Fatalf("params = %v, want only the selector argument", params)
-	}
-}
-
-func TestSelectorEnableParamsDoesNotReplayDashboardIngress(t *testing.T) {
-	manifest := backupManifest{InfraNodeSelector: "pool=infra", Ingress: "nginx"}
-	params := selectorEnableParams("dashboard", manifest)
-	joined := strings.Join(params, "")
-	if !strings.Contains(joined, "-InfraNodeSelector") || strings.Contains(joined, "-Ingress") {
-		t.Fatalf("dashboard params = %v, want selector without ingress", params)
-	}
-}
-
-func TestSelectorEnableParamsOnlyTargetsSupportedAddons(t *testing.T) {
-	manifest := backupManifest{InfraNodeSelector: "kubernetes.io/hostname=infra-1"}
-	for _, addon := range []string{"metrics", "dashboard", "monitoring", "logging", "registry", "ingress"} {
-		if got := selectorEnableParams(addon, manifest); len(got) != 1 {
-			t.Fatalf("%s selector args = %v, want one argument", addon, got)
+	It("replays owner options with infrastructure placement", func() {
+		omitTrue := true
+		manifest := backupManifest{
+			InfraNodeSelector: "pool=infra",
+			StorageNode:       "worker1",
+			Ingress:           "nginx",
+			OmitGrafana:       &omitTrue,
 		}
-	}
-	for _, addon := range []string{"kubevirt", "autoscaling", "viewer", "dicom", "rollout", "security", "storage", "gpu-node"} {
-		if got := selectorEnableParams(addon, manifest); len(got) != 0 {
-			t.Fatalf("unsupported addon %s selector args = %v, want none", addon, got)
+		joined := strings.Join(selectorEnableParams("logging", manifest), "")
+		for _, want := range []string{"-InfraNodeSelector", "-StorageNode", "worker1", "-Ingress", "nginx", "-OmitGrafana:$true"} {
+			Expect(joined).To(ContainSubstring(want))
 		}
-	}
-}
+	})
 
-func TestValidateManifestTargetsRejectsDroppingUnintegratedPlacement(t *testing.T) {
-	manifest := backupManifest{Addon: "gpu-node", InfraNodeSelector: "kubernetes.io/hostname=kubemaster"}
-	if err := validateManifestTargets(manifest, "gpu-node", "gpu-node"); err == nil {
-		t.Fatal("restore silently dropped a saved selector for an unintegrated owner")
-	}
-	manifest.Addon = "metrics"
-	if err := validateManifestTargets(manifest, "metrics", "metrics"); err != nil {
-		t.Fatalf("integrated owner cannot replay placement: %v", err)
-	}
-}
+	It("omits unset owner options", func() {
+		params := selectorEnableParams("logging", backupManifest{InfraNodeSelector: "pool=infra"})
+		Expect(params).To(HaveLen(1))
+	})
 
-func TestValidateManifestTargetsRejectsConflictingIdentityAndInvalidPlacement(t *testing.T) {
-	if err := validateManifestTargets(backupManifest{Addon: "storage", Implementation: "ceph", InfraNodeSelector: "pool=infra"}, "storage", "ceph"); err == nil {
-		t.Fatal("unsupported storage restore accepted")
-	}
-	for _, manifest := range []backupManifest{
-		{Addon: "ingress", Implementation: "traefik", InfraNodeSelector: "pool=infra"},
-		{Addon: "ingress", Implementation: "nginx", InfraNodeSelector: "pool=infra,pool=other"},
-	} {
-		if err := validateManifestTargets(manifest, "ingress", "nginx"); err == nil {
-			t.Fatalf("invalid restore accepted: %+v", manifest)
+	It("does not replay dashboard ingress", func() {
+		params := strings.Join(selectorEnableParams("dashboard", backupManifest{
+			InfraNodeSelector: "pool=infra",
+			Ingress:           "nginx",
+		}), "")
+		Expect(params).To(ContainSubstring("-InfraNodeSelector"))
+		Expect(params).NotTo(ContainSubstring("-Ingress"))
+	})
+
+	It("replays ingress cert-manager setting without placement", func() {
+		omitCertMgr := true
+		params := strings.Join(selectorEnableParams("ingress", backupManifest{OmitCertMgr: &omitCertMgr}), "")
+		Expect(params).To(ContainSubstring("-OmitCertMgr:$true"))
+	})
+
+	It("limits selector arguments to supported addons", func() {
+		manifest := backupManifest{InfraNodeSelector: "kubernetes.io/hostname=infra-1"}
+		for _, addon := range []string{"metrics", "dashboard", "monitoring", "logging", "registry", "ingress"} {
+			Expect(selectorEnableParams(addon, manifest)).To(HaveLen(1), addon)
 		}
-	}
-}
+		for _, addon := range []string{"kubevirt", "autoscaling", "viewer", "dicom", "rollout", "security", "storage", "gpu-node"} {
+			Expect(selectorEnableParams(addon, manifest)).To(BeEmpty(), addon)
+		}
+	})
+
+	It("rejects dropping unintegrated placement", func() {
+		manifest := backupManifest{Addon: "gpu-node", InfraNodeSelector: "kubernetes.io/hostname=kubemaster"}
+		Expect(validateManifestTargets(manifest, "gpu-node", "gpu-node")).To(HaveOccurred())
+		manifest.Addon = "metrics"
+		Expect(validateManifestTargets(manifest, "metrics", "metrics")).To(Succeed())
+	})
+
+	It("rejects conflicting identity and invalid placement", func() {
+		Expect(validateManifestTargets(
+			backupManifest{Addon: "storage", Implementation: "ceph", InfraNodeSelector: "pool=infra"},
+			"storage", "ceph",
+		)).To(HaveOccurred())
+		for _, manifest := range []backupManifest{
+			{Addon: "ingress", Implementation: "traefik", InfraNodeSelector: "pool=infra"},
+			{Addon: "ingress", Implementation: "nginx", InfraNodeSelector: "pool=infra,pool=other"},
+		} {
+			Expect(validateManifestTargets(manifest, "ingress", "nginx")).To(HaveOccurred())
+		}
+	})
+})

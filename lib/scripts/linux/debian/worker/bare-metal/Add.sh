@@ -22,6 +22,7 @@ source "$K2S_INSTALL_DIR/lib/modules/linux/infra/proxy.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/infra/ssh.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/crio.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/gpu-worker.module.sh"
 
 ip_address=''
 user_name=''
@@ -97,6 +98,19 @@ k2s_node_check_prerequisites
 if [[ -n $kubeadm_deb ]]; then
   k2s_node_check_package_architecture "$kubeadm_deb"
 fi
+
+# GPU support is configured when the node reports an NVIDIA GPU, like on a Windows host. A node without one is
+# added as before, and the GPU content of a node package (--include-gpu) is not copied to it.
+gpu_count="$(k2s_node_gpu_count)"
+gpu_platform=''
+skip_gpu=true
+if [[ $gpu_count -gt 0 ]]; then
+  skip_gpu=false
+  gpu_platform="$(k2s_node_gpu_platform)"
+  k2s_log INFO "[GPU] $gpu_count NVIDIA GPU(s) detected on $ip_address (platform: $gpu_platform)."
+else
+  k2s_node_gpu_warn_if_driver_missing
+fi
 node_name="$(k2s_node_hostname)"
 k2s_log INFO "[NodeAdd] Node name: $node_name"
 k2s_node_check_not_in_cluster "$node_name" "$cluster_config"
@@ -110,7 +124,7 @@ no_proxy="$(k2s_node_no_proxy "$(k2s_proxy_config_no_proxy "$config_dir")" "$hos
 k2s_node_config_add "$cluster_config" "$node_name"
 node_configured=true
 
-k2s_node_copy_artifacts "$package_dir" "$K2S_INSTALL_DIR/cfg/nodeextension/debian13/scripts"
+k2s_node_copy_artifacts "$package_dir" "$K2S_INSTALL_DIR/cfg/nodeextension/debian13/scripts" "$skip_gpu"
 k2s_node_harden prepare
 if [[ -z $package_dir ]]; then
   k2s_node_download_packages "$(kubeadm version -o short)" "$proxy"
@@ -124,10 +138,28 @@ k2s_node_configure_registry_mirrors
 if [[ -n $host_ip ]]; then
   k2s_node_add_routes "$host_ip"
 fi
+
+# A failing GPU setup does not fail the node: it is added without GPU support, as on a Windows host.
+gpu_ready=false
+if [[ $skip_gpu == false ]]; then
+  if k2s_node_gpu_setup "$package_dir" "$proxy"; then
+    gpu_ready=true
+  else
+    k2s_log WARN "[GPU] GPU support could not be configured on $node_name; the node is added without it. See $K2S_LOG_FILE."
+  fi
+fi
+
 k2s_node_join
 k2s_node_wait_registered "$node_name"
 k2s_node_label_worker "$node_name"
+if [[ $gpu_ready == true ]]; then
+  k2s_node_gpu_label "$node_name" "$gpu_platform" \
+    || k2s_log WARN "[GPU] Node $node_name was not labeled as GPU node; the NVIDIA device plugin is not scheduled on it."
+fi
 k2s_node_wait_ready "$node_name"
 k2s_node_remove_staging
 
 k2s_log INFO "[NodeAdd] Worker node $node_name ($ip_address) added to the cluster."
+if [[ $gpu_ready == true ]]; then
+  k2s_log INFO "[GPU] Node $node_name is ready for GPU workloads. Enable the 'gpu-node' addon (k2s addons enable gpu-node) to deploy the NVIDIA device plugin."
+fi

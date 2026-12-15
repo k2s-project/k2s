@@ -22,10 +22,14 @@ BeforeAll {
     $script:modulePath = Join-Path $script:dashboardDir 'dashboard.module.psm1'
 
     $script:lock = Get-Content -Raw -Path $script:lockPath | ConvertFrom-Json
+    $script:repoRoot = Split-Path -Parent (Split-Path -Parent $script:dashboardDir)
+    $script:config = Get-Content -Raw -Path (Join-Path $script:repoRoot 'cfg\config.json') | ConvertFrom-Json
+    $script:defaultRegistry = $script:config.smallsetup.defaultRegistry
+    $registryPattern = [regex]::Escape($script:lock.registry)
 
     # additionalImages from the manifest (simple line parse — no yaml dependency)
     $script:manifestImages = Get-Content -Path $script:manifestPath |
-        Where-Object { $_ -match 'shsk2s\.azurecr\.io/headlamp-plugin-' } |
+        Where-Object { $_ -match "$registryPattern/headlamp-plugin-" } |
         ForEach-Object { ($_ -replace '^\s*-\s*', '').Trim() }
 }
 
@@ -41,9 +45,14 @@ Describe 'Headlamp plugin lock file' -Tag 'unit', 'ci', 'addon', 'dashboard' {
         }
     }
 
-    It 'uses the shsk2s.azurecr.io registry for every image' {
+    It 'matches defaultRegistry in cfg/config.json' {
+        $script:lock.registry | Should -Not -BeNullOrEmpty
+        $script:lock.registry | Should -Be $script:defaultRegistry
+    }
+
+    It 'uses the lock file registry for every image' {
         foreach ($p in $script:lock.plugins) {
-            $p.image | Should -BeLike 'shsk2s.azurecr.io/*'
+            $p.image | Should -BeLike "$($script:lock.registry)/*"
         }
     }
 }

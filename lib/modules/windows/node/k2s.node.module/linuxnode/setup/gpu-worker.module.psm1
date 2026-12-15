@@ -27,6 +27,13 @@ Import-Module $infraModule, $clusterModule
 # GPU node label keys used by K2s
 $script:GpuLabelKey = 'gpu'
 $script:AcceleratorLabel = 'accelerator'
+$script:GpuPlatformLabel = 'gpu-platform'
+
+# Path of the node-extension script that configures CRI-O for NVIDIA GPUs; shared with 'k2s node add' of a Linux host.
+function Get-GpuCrioConfigurationScriptPath {
+    $repoRoot = (Get-Item -Path $PSScriptRoot).Parent.Parent.Parent.Parent.Parent.Parent.Parent.FullName
+    return Join-Path -Path $repoRoot -ChildPath 'cfg\nodeextension\debian13\scripts\configure-nvidia-crio.sh'
+}
 
 function Get-GpuAddonNvidiaImages {
     $repoRoot = (Get-Item -Path $PSScriptRoot).Parent.Parent.Parent.Parent.Parent.Parent.Parent.FullName
@@ -317,34 +324,24 @@ function Set-CrioGpuConfiguration {
 
     Write-Log "[GPU] Configuring CRI-O for GPU support on $IpAddress" -Console
 
-    # Generate CDI spec for NVIDIA devices
-    Write-Log "[GPU] Generating CDI specification..." -Console
-    $cdiCmd = 'sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml 2>&1 || true'
-    (Invoke-CmdOnVmViaSSHKey -CmdToExecute $cdiCmd -UserName $UserName -IpAddress $IpAddress -IgnoreErrors).Output | Write-Log
+    # The configuration is done by the node-extension script that 'k2s node add' of a Linux host uses as well: it
+    # enables CDI, defines the 'nvidia' runtime handler (incl. monitor_path) that RuntimeClass 'k2s-nvidia' refers to,
+    # validates the result and rolls it back if CRI-O does not start with it.
+    $scriptPath = Get-GpuCrioConfigurationScriptPath
+    if (!(Test-Path -Path $scriptPath)) {
+        throw "[GPU] CRI-O configuration script not found at: $scriptPath"
+    }
 
-    # Ensure CDI directory exists and spec is readable
-    (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo mkdir -p /etc/cdi && sudo chmod 755 /etc/cdi' -UserName $UserName -IpAddress $IpAddress -IgnoreErrors).Output | Write-Log
-
-    # Configure CRI-O to enable CDI devices
-    # Use base64 encoding to avoid all shell quoting issues when passing through SSH
-    $crioConfig = @'
-[crio.runtime]
-enable_cdi = true
-cdi_spec_dirs = ["/etc/cdi", "/var/run/cdi"]
-'@
-    $crioConfigBase64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($crioConfig))
-    $crioConfigCmd = "sudo mkdir -p /etc/crio/crio.conf.d && echo '$crioConfigBase64' | base64 -d | sudo tee /etc/crio/crio.conf.d/99-nvidia-gpu.conf"
-    (Invoke-CmdOnVmViaSSHKey -CmdToExecute $crioConfigCmd -UserName $UserName -IpAddress $IpAddress -Timeout 10).Output | Write-Log
-
-    # Restart CRI-O to apply changes
-    Write-Log "[GPU] Restarting CRI-O to apply GPU configuration..." -Console
-    (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo systemctl restart crio' -UserName $UserName -IpAddress $IpAddress).Output | Write-Log
-
-    # Wait for CRI-O to be ready
-    Start-Sleep -Seconds 3
-    $crioStatus = Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo systemctl is-active crio' -UserName $UserName -IpAddress $IpAddress -IgnoreErrors
-    if ($crioStatus.Output -notmatch 'active') {
-        Write-Log "[GPU] WARNING: CRI-O may not have restarted correctly. Status: $($crioStatus.Output)" -Console
+    # The script is sent as base64 to avoid all shell quoting issues when passing through SSH; line endings must be LF.
+    $scriptContent = (Get-Content -Path $scriptPath -Raw) -replace "`r`n", "`n"
+    $scriptBase64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($scriptContent))
+    # The SSH helper can report success for a failed remote command that printed output, so success also needs a
+    # marker that is only printed after the script exited successfully.
+    $successMarker = 'K2S_GPU_CRIO_CONFIGURED'
+    $result = Invoke-CmdOnVmViaSSHKey -CmdToExecute "echo '$scriptBase64' | base64 -d | bash && echo $successMarker" -UserName $UserName -IpAddress $IpAddress -NoLog -IgnoreErrors
+    $result.Output | Write-Log
+    if (!$result.Success -or (($result.Output | Out-String) -notmatch "(?m)^\s*$successMarker\s*$")) {
+        throw "[GPU] Configuring CRI-O for GPU support failed on $IpAddress. $($result.Output | Select-Object -Last 3)"
     }
 
     Write-Log "[GPU] CRI-O GPU configuration complete on $IpAddress" -Console
@@ -448,14 +445,21 @@ function Install-GpuDevicePluginImages {
 
 .PARAMETER NodeName
     Kubernetes node name (lowercase hostname).
+
+.PARAMETER Platform
+    'bare-metal' (native NVIDIA driver, NVML available; served by the nvidia-device-plugin-baremetal DaemonSet) or
+    'wsl' (GPU paravirtualization via /dev/dxg; served by the nvidia-device-plugin DaemonSet).
 #>
 function Set-GpuNodeLabels {
     param (
         [Parameter(Mandatory = $true)]
-        [string] $NodeName
+        [string] $NodeName,
+        [Parameter(Mandatory = $false)]
+        [ValidateSet('bare-metal', 'wsl')]
+        [string] $Platform = 'bare-metal'
     )
 
-    Write-Log "[GPU] Labeling node '$NodeName' as GPU-capable" -Console
+    Write-Log "[GPU] Labeling node '$NodeName' as GPU-capable (platform: $Platform)" -Console
 
     $kubeToolsPath = Get-KubeToolsPath
     $kubectl = "$kubeToolsPath\kubectl.exe"
@@ -463,12 +467,15 @@ function Set-GpuNodeLabels {
     # Apply GPU labels
     $labels = @(
         "$script:GpuLabelKey=true",
-        "$script:AcceleratorLabel=nvidia"
+        "$script:AcceleratorLabel=nvidia",
+        "$script:GpuPlatformLabel=$Platform"
     )
 
-    foreach ($label in $labels) {
-        $result = & $kubectl label node $NodeName.ToLower() $label --overwrite 2>&1
-        Write-Log "[GPU] Applied label '$label': $result"
+    # One request, so that a node is never left with only some of the labels.
+    $result = & $kubectl label node $NodeName.ToLower() @labels --overwrite 2>&1
+    Write-Log "[GPU] Applied labels '$($labels -join ' ')': $result"
+    if ($LASTEXITCODE -ne 0) {
+        throw "[GPU] Labeling node '$NodeName' as GPU-capable failed. $result"
     }
 
     Write-Log "[GPU] Node '$NodeName' labeled as GPU-capable" -Console
@@ -538,8 +545,10 @@ function Initialize-GpuWorkerNode {
         Write-Log "[GPU] Skipping image pull (offline mode - images loaded from node package)" -Console
     }
 
-    # Step 4: Label the node
-    Set-GpuNodeLabels -NodeName $NodeName
+    # Step 4: Label the node. /dev/dxg exists only with GPU paravirtualization; a native NVIDIA driver (NVML) has none.
+    $dxgCheck = Invoke-CmdOnVmViaSSHKey -CmdToExecute 'test -e /dev/dxg && echo wsl || echo bare-metal' -UserName $UserName -IpAddress $IpAddress -IgnoreErrors
+    $platform = if ($dxgCheck.Output -match 'wsl') { 'wsl' } else { 'bare-metal' }
+    Set-GpuNodeLabels -NodeName $NodeName -Platform $platform
 
     Write-Log '[GPU] ======================================' -Console
     Write-Log "[GPU] GPU support initialized for node $NodeName" -Console

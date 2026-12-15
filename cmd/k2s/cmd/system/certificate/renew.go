@@ -28,6 +28,7 @@ k2s system certificate renew -f
 		Long: `
 Determines if Kubernetes certificates have expired and renews them.
 With the --force option, the certificate renewal is performed irrespective of their expiration status.
+If a certificate is missing, the command fails without renewing any certificate.
 		`,
 		Example: example,
 		RunE:    renewCertificates,

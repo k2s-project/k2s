@@ -6,6 +6,7 @@ package backup
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +15,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -27,7 +27,7 @@ import (
 	"github.com/k2s-project/k2s/internal/core/config"
 	"github.com/k2s-project/k2s/internal/definitions"
 	k2sos "github.com/k2s-project/k2s/internal/os"
-	"github.com/k2s-project/k2s/internal/providers/powershell"
+	"github.com/k2s-project/k2s/internal/provider"
 	"github.com/spf13/cobra"
 )
 
@@ -91,6 +91,15 @@ func runBackup(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	zipPath, err := cmd.Flags().GetString(fileFlagName)
+	if err != nil {
+		return err
+	}
+	zipPath, err = defaultZipPathIfEmpty(zipPath, impl.AddonsCmdName)
+	if err != nil {
+		return err
+	}
+
 	stagingDir, cleanup, err := createStagingDir("k2s-addon-backup-*")
 	if err != nil {
 		return err
@@ -102,10 +111,16 @@ func runBackup(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	if err := executeBackupScript(psScriptPath, stagingDir, outputFlag); err != nil {
+	context := cmd.Context().Value(common.ContextKeyCmdContext).(*common.CmdContext)
+	if err := context.Providers().Addon.Backup(provider.AddonBackupConfig{
+		AddonName:      addon.Metadata.Name,
+		Implementation: impl.Name,
+		AddonDirectory: impl.Directory,
+		BackupDir:      stagingDir,
+		ShowOutput:     outputFlag,
+	}); err != nil {
 		return err
 	}
-	context := cmd.Context().Value(common.ContextKeyCmdContext).(*common.CmdContext)
 	configPath := filepath.Join(context.Config().Host().K2sSetupConfigDir(), definitions.K2sRuntimeConfigFileName)
 	if err := addPlacementMetadata(filepath.Join(stagingDir, "backup.json"), configPath, addon.Metadata.Name, impl.Name); err != nil {
 		return err
@@ -117,15 +132,6 @@ func runBackup(cmd *cobra.Command, args []string) error {
 	}
 	if len(manifest.Files) == 0 {
 		slog.Info("Addon backup contains no files; creating metadata-only backup zip", "addon", addon.Metadata.Name, "implementation", impl.Name)
-	}
-
-	zipPath, err := cmd.Flags().GetString(fileFlagName)
-	if err != nil {
-		return err
-	}
-	zipPath, err = defaultZipPathIfEmpty(zipPath, impl.AddonsCmdName)
-	if err != nil {
-		return err
 	}
 
 	if err := createZipFromDir(stagingDir, zipPath); err != nil {
@@ -184,7 +190,8 @@ func addPlacementMetadata(manifestPath, configPath, addonName, implementation st
 			}
 		}
 	}
-	if owner == nil || owner.InfraNodeSelector == "" {
+	if owner == nil || owner.InfraNodeSelector == "" && owner.StorageNode == "" && owner.Ingress == "" &&
+		owner.OmitGrafana == nil && owner.OmitOpensearch == nil && owner.OmitCertMgr == nil {
 		return nil
 	}
 	data, err := os.ReadFile(manifestPath)
@@ -198,8 +205,10 @@ func addPlacementMetadata(manifestPath, configPath, addonName, implementation st
 	if manifest == nil {
 		return errors.New("invalid backup.json: expected an object")
 	}
-	if err := setManifestField(manifest, "infraNodeSelector", owner.InfraNodeSelector); err != nil {
-		return err
+	if owner.InfraNodeSelector != "" {
+		if err := setManifestField(manifest, "infraNodeSelector", owner.InfraNodeSelector); err != nil {
+			return err
+		}
 	}
 	if owner.StorageNode != "" {
 		if err := setManifestField(manifest, "storageNode", owner.StorageNode); err != nil {
@@ -272,7 +281,20 @@ func ensureK8sContext(cmd *cobra.Command) error {
 }
 
 func createStagingDir(pattern string) (dir string, cleanup func(), err error) {
-	dir, err = os.MkdirTemp("", pattern)
+	parent, err := ac.EnsureAddonStagingDir()
+	if err != nil {
+		return "", nil, err
+	}
+	return createStagingDirIn(parent, pattern)
+}
+
+func createStagingDirIn(parent, pattern string) (dir string, cleanup func(), err error) {
+	if parent != "" {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			return "", nil, fmt.Errorf("failed to create staging directory parent: %w", err)
+		}
+	}
+	dir, err = os.MkdirTemp(parent, pattern)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create temp dir: %w", err)
 	}
@@ -281,23 +303,6 @@ func createStagingDir(pattern string) (dir string, cleanup func(), err error) {
 
 func parseOutputFlag(cmd *cobra.Command) (bool, error) {
 	return strconv.ParseBool(cmd.Flags().Lookup(common.OutputFlagName).Value.String())
-}
-
-func executeBackupScript(scriptPath, stagingDir string, outputFlag bool) error {
-	psCmd := utils.FormatScriptFilePath(scriptPath)
-	params := []string{fmt.Sprintf(" -BackupDir %s", utils.EscapeWithSingleQuotes(stagingDir))}
-	if outputFlag {
-		params = append(params, " -ShowLogs")
-	}
-
-	cmdResult, err := powershell.ExecutePsWithStructuredResult[*common.CmdResult](psCmd, "CmdResult", common.NewPtermWriter(), params...)
-	if err != nil {
-		return err
-	}
-	if cmdResult.Failure != nil {
-		return cmdResult.Failure
-	}
-	return nil
 }
 
 func readAndValidateManifest(manifestPath string) (backupManifest, error) {
@@ -328,15 +333,12 @@ func readAndValidateManifest(manifestPath string) (backupManifest, error) {
 func defaultZipPathIfEmpty(zipPath string, addonsCmdName string) (string, error) {
 	zipPath = strings.TrimSpace(zipPath)
 	if zipPath == "" {
-		wd := filepath.Join(os.TempDir(), "k2s", "Addons")
-		if runtime.GOOS == "windows" {
-			wd = `C:\Temp\k2s\Addons`
-		}
-		if err := os.MkdirAll(wd, 0o755); err != nil {
-			return "", fmt.Errorf("failed to create default addons backup directory: %w", err)
+		wd, err := ac.EnsureDefaultBackupDir()
+		if err != nil {
+			return "", err
 		}
 		safe := strings.NewReplacer(" ", "_", "\\", "_", "/", "_").Replace(addonsCmdName)
-		zipPath = filepath.Join(wd, fmt.Sprintf("%s_backup_%s.zip", safe, time.Now().Format("20060102_150405")))
+		zipPath = filepath.Join(wd, fmt.Sprintf("%s_backup_%s_%s.zip", safe, time.Now().Format("20060102_150405"), rand.Text()))
 	}
 	if !strings.HasSuffix(strings.ToLower(zipPath), ".zip") {
 		zipPath += ".zip"
@@ -345,13 +347,36 @@ func defaultZipPathIfEmpty(zipPath string, addonsCmdName string) (string, error)
 }
 
 func createZipFromDir(sourceDir, zipPath string) error {
-	_, zipWriter, cleanup, err := createZipFile(zipPath)
-	if err != nil {
-		return err
+	outputDir := filepath.Dir(zipPath)
+	if err := os.MkdirAll(outputDir, 0o755); err != nil {
+		return fmt.Errorf("failed to create output directory: %w", err)
 	}
-	defer cleanup()
+	output, err := os.OpenRoot(outputDir)
+	if err != nil {
+		return fmt.Errorf("failed to open output directory: %w", err)
+	}
+	defer output.Close()
 
-	return filepath.WalkDir(sourceDir, func(path string, d fs.DirEntry, walkErr error) error {
+	// Write to a new owner-only file and replace the destination directory entry
+	// only after the zip is complete. Never open the existing destination.
+	tempName := ".k2s-backup-" + rand.Text() + ".tmp"
+	zipFile, err := output.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("failed to create temporary zip file: %w", err)
+	}
+	closed := false
+	published := false
+	defer func() {
+		if !closed {
+			_ = zipFile.Close()
+		}
+		if !published {
+			_ = output.Remove(tempName)
+		}
+	}()
+
+	zipWriter := zip.NewWriter(zipFile)
+	if err := filepath.WalkDir(sourceDir, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -359,25 +384,22 @@ func createZipFromDir(sourceDir, zipPath string) error {
 			return nil
 		}
 		return addFileToZip(zipWriter, sourceDir, path, d)
-	})
-}
-
-func createZipFile(zipPath string) (zipFile *os.File, zipWriter *zip.Writer, cleanup func(), err error) {
-	if err := os.MkdirAll(filepath.Dir(zipPath), 0o755); err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create output directory: %w", err)
+	}); err != nil {
+		return err
 	}
-
-	zipFile, err = os.Create(zipPath)
+	if err := zipWriter.Close(); err != nil {
+		return fmt.Errorf("failed to finalize zip archive: %w", err)
+	}
+	err = zipFile.Close()
+	closed = true
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create zip file: %w", err)
+		return fmt.Errorf("failed to close zip file: %w", err)
 	}
-
-	zipWriter = zip.NewWriter(zipFile)
-	cleanup = func() {
-		_ = zipWriter.Close()
-		_ = zipFile.Close()
+	if err := output.Rename(tempName, filepath.Base(zipPath)); err != nil {
+		return fmt.Errorf("failed to publish zip file: %w", err)
 	}
-	return zipFile, zipWriter, cleanup, nil
+	published = true
+	return nil
 }
 
 func addFileToZip(zipWriter *zip.Writer, sourceDir string, filePath string, d fs.DirEntry) error {

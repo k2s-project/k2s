@@ -5,7 +5,7 @@
 ######################
 # STEP 1 build binary
 ######################
-FROM public.ecr.aws/docker/library/golang:1.26-alpine AS builder
+FROM public.ecr.aws/docker/library/golang:1.27.4-alpine AS builder
 LABEL stage=builder
 
 RUN apk add --no-cache git

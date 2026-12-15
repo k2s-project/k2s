@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 
@@ -118,7 +119,21 @@ func CreateRootCmd(logger *logging.Slogger) (*cobra.Command, error) {
 	return cmd, nil
 }
 
+// cliCredentialsPattern matches the user information of a URI argument, with or without scheme.
+var cliCredentialsPattern = regexp.MustCompile(`^((?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//)?[^/?#\s@]+@`)
+
+// redactCLIArgs masks credentials (user:password@host) in arguments, e.g. an authenticated
+// proxy URI of 'k2s system proxy set', so they are not persisted in the log files.
+func redactCLIArgs(args []string) []string {
+	redacted := make([]string, len(args))
+	for i, arg := range args {
+		redacted[i] = cliCredentialsPattern.ReplaceAllString(arg, "${1}[REDACTED]@")
+	}
+	return redacted
+}
+
 func formatCLIInvocation(args []string) string {
+	args = redactCLIArgs(args)
 	if runtime.GOOS != "linux" {
 		return strings.Join(args, " ")
 	}

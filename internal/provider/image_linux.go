@@ -216,11 +216,24 @@ func (p *linuxImageProvider) usesContainerd() bool {
 	return linuxContainerRuntime(p.configDir) == definitions.LinuxRuntimeContainerd
 }
 
-func (p *linuxImageProvider) linuxRuntimeServiceName() string {
-	if p.usesContainerd() {
+// linuxRuntimeService returns the systemd service of the container runtime of the cluster.
+func linuxRuntimeService(configDir string) string {
+	if linuxContainerRuntime(configDir) == definitions.LinuxRuntimeContainerd {
 		return "containerd"
 	}
 	return "crio"
+}
+
+// linuxRuntimeCRIEndpoint returns the CRI socket of the container runtime of the cluster.
+func linuxRuntimeCRIEndpoint(configDir string) string {
+	if linuxContainerRuntime(configDir) == definitions.LinuxRuntimeContainerd {
+		return linuxContainerdCRIEndpoint
+	}
+	return linuxCRIEndpoint
+}
+
+func (p *linuxImageProvider) linuxRuntimeServiceName() string {
+	return linuxRuntimeService(p.configDir)
 }
 
 // usesBuildah reports whether Buildah works on the image store of this node. That is the store of

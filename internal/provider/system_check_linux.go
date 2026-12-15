@@ -53,7 +53,7 @@ func linuxHealthChecks(cfg SystemCheckConfig, installDir, configDir string, func
 			ClusterName:    cfg.ClusterName,
 		}),
 	}
-	for _, service := range []string{"crio", "kubelet", "k2s-httpproxy", "k2s-dnsproxy"} {
+	for _, service := range []string{linuxRuntimeService(configDir), "kubelet", "k2s-httpproxy", "k2s-dnsproxy"} {
 		checks = append(checks, linuxServiceCheck(service, funcs.run))
 	}
 

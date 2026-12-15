@@ -248,8 +248,9 @@ function Install-NodeReconcilerService {
     $setupConfigRoot = Get-RootConfigk2s
     $cbr0Gateway = if ($setupConfigRoot -and $setupConfigRoot.psobject.properties['cbr0']) { $setupConfigRoot.psobject.properties['cbr0'].value } else { '172.20.1.2' }
     $loopbackName = Get-L2BridgeName
+    $hnsModulePath = Join-Path $kubePath 'lib\modules\windows\node\k2s.node.module\windowsnode\network\hns.module.psm1'
 
-    $appParams = "--kubeconfig=`"$kubeConfigPath`" --vfprules=`"$vfpRulesPath`" --vfprules-exe=`"$vfpRulesExe`" --vfp-gateway=`"$cbr0Gateway`" --config-dir=`"$configDir`" --loopback-adapter=`"$loopbackName`""
+    $appParams = "--kubeconfig=`"$kubeConfigPath`" --vfprules=`"$vfpRulesPath`" --vfprules-exe=`"$vfpRulesExe`" --vfp-gateway=`"$cbr0Gateway`" --config-dir=`"$configDir`" --loopback-adapter=`"$loopbackName`" --hns-module=`"$hnsModulePath`""
     & $nssmPath set nodereconciler AppParameters $appParams | Out-Null
     & $nssmPath set nodereconciler AppDirectory $kubePath | Out-Null
 

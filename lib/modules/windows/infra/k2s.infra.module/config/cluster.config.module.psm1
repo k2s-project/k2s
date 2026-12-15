@@ -110,11 +110,13 @@ function ConvertFrom-K8sNodeToNodeConfig {
     if (-not [string]::IsNullOrWhiteSpace($rawUser) -and [string]::IsNullOrWhiteSpace($username)) {
         Write-Log "[ClusterConfig] Ignoring invalid k2s.io/ssh-user annotation on node '$name'."
     }
-    $vmName = if ($annotations -and $annotations.PSObject.Properties[$script:K2sAnnotationVmName]) { [string]$annotations.$($script:K2sAnnotationVmName) } else { '' }
     $rawProxy = if ($annotations -and $annotations.PSObject.Properties[$script:K2sAnnotationProxy]) { [string]$annotations.$($script:K2sAnnotationProxy) } else { '' }
     $proxy = Remove-ProxyCredentials -ProxyUrl $rawProxy
 
-    $obj = [PSCustomObject]@{
+    # VmName is intentionally not taken from the node-writable k2s.io/vm-name annotation: a node could
+    # claim another Hyper-V VM (e.g. KubeMaster) and redirect host-side VM operations. The VM binding
+    # is only ever recorded by the host in cluster.json (Add-NodeConfig) and merged in from there.
+    return [PSCustomObject]@{
         Name      = $name
         Uid       = if ($K8sNode.metadata -and $K8sNode.metadata.uid) { [string]$K8sNode.metadata.uid } else { '' }
         IpAddress = $ipAddress
@@ -125,10 +127,57 @@ function ConvertFrom-K8sNodeToNodeConfig {
         Proxy     = $proxy
         PodCIDR   = $podCIDR
     }
-    if (-not [string]::IsNullOrWhiteSpace($vmName)) {
-        $obj | Add-Member -NotePropertyName 'VmName' -NotePropertyValue $vmName
+}
+
+function Get-NodeConfigUid {
+    param ($Node)
+    if ($null -ne $Node -and $Node.PSObject.Properties['Uid']) { return [string]$Node.Uid }
+    return ''
+}
+
+function Test-IsSameNodeConfig {
+    param ($Cached, $Current)
+    $cachedUid = Get-NodeConfigUid -Node $Cached
+    $currentUid = Get-NodeConfigUid -Node $Current
+    return ([string]::IsNullOrWhiteSpace($cachedUid) -or [string]::IsNullOrWhiteSpace($currentUid) -or $cachedUid -eq $currentUid)
+}
+
+function Copy-HostRecordedVmName {
+    param ($Cached, $Current)
+    if ($null -eq $Cached -or -not $Cached.PSObject.Properties['VmName'] -or [string]::IsNullOrWhiteSpace([string]$Cached.VmName)) { return }
+    if (-not (Test-IsSameNodeConfig -Cached $Cached -Current $Current)) { return }
+    $Current | Add-Member -NotePropertyName 'VmName' -NotePropertyValue ([string]$Cached.VmName) -Force
+}
+
+function Get-RemovedNodeUids {
+    param ($ClusterJson)
+    if ($null -ne $ClusterJson -and $ClusterJson.PSObject.Properties['removedUids'] -and $ClusterJson.removedUids) {
+        return @($ClusterJson.removedUids | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     }
-    return $obj
+    return @()
+}
+
+function Test-IsLiveUnmanagedReplacement {
+    <#
+    Returns $true when a live Node with the cached entry's name exists, is not labeled k2s.io/managed,
+    and is not the legacy worker the entry describes (entry already bound to a UID, or the live node is a
+    control-plane or Windows node). Returns $false when the node is absent or the API is unreachable.
+    #>
+    param ($CachedNode)
+    $liveRaw = Invoke-K2sClusterConfigKubectl -Params @('get', 'node', ([string]$CachedNode.Name).ToLower(), '-o', 'json')
+    if ([string]::IsNullOrWhiteSpace($liveRaw)) { return $false }
+    try {
+        $liveObj = $liveRaw | ConvertFrom-Json
+        $liveLabels = if ($liveObj.metadata) { $liveObj.metadata.labels } else { $null }
+        if ($liveLabels -and $liveLabels.$($script:K2sLabelManaged) -eq 'true') { return $false }
+        $isControlPlane = ($liveLabels -and $null -ne $liveLabels.PSObject.Properties['node-role.kubernetes.io/control-plane'])
+        $isWindows = ($liveLabels -and ([string]$liveLabels.'kubernetes.io/os') -ieq 'windows')
+        $hasRecordedUid = -not [string]::IsNullOrWhiteSpace((Get-NodeConfigUid -Node $CachedNode))
+        return ($isControlPlane -or $isWindows -or $hasRecordedUid)
+    }
+    catch {
+        return $true
+    }
 }
 
 function Set-K8sNodeMetadata {
@@ -249,22 +298,30 @@ function Sync-NodeConfigCache {
     if ($null -eq $Nodes -or $Nodes.Count -eq 0) { return }
     try {
         $clusterFilePath = Get-ClusterDescriptorFilePath
-        $byName = @{}
-        $existing = Get-JsonContent -FilePath $clusterFilePath
-        if ($existing -and $existing.nodes) {
-            foreach ($entry in @($existing.nodes)) {
-                if ($entry.Name) {
-                    $byName[([string]$entry.Name).ToLower()] = $entry
+        Invoke-WithFileLock -FilePath $clusterFilePath -ScriptBlock {
+            $byName = @{}
+            $existing = Get-JsonContent -FilePath $clusterFilePath
+            if ($existing -and $existing.nodes) {
+                foreach ($entry in @($existing.nodes)) {
+                    if ($entry.Name) {
+                        $byName[([string]$entry.Name).ToLower()] = $entry
+                    }
                 }
             }
-        }
-        foreach ($node in @($Nodes)) {
-            if ($node.Name) {
-                $byName[([string]$node.Name).ToLower()] = $node
+            $removedUids = @(Get-RemovedNodeUids -ClusterJson $existing)
+            foreach ($node in @($Nodes)) {
+                if (-not $node.Name) { continue }
+                $uid = Get-NodeConfigUid -Node $node
+                if (-not [string]::IsNullOrWhiteSpace($uid) -and $removedUids -contains $uid) { continue }
+                $key = ([string]$node.Name).ToLower()
+                $entry = $node | Select-Object -Property * -ExcludeProperty VmName
+                Copy-HostRecordedVmName -Cached $byName[$key] -Current $entry
+                $byName[$key] = $entry
             }
+            $payload = [ordered]@{ nodes = @($byName.Values) }
+            if ($removedUids.Count -gt 0) { $payload['removedUids'] = $removedUids }
+            Save-JsonContent -JsonObject $payload -FilePath $clusterFilePath
         }
-        $payload = @{ nodes = @($byName.Values) }
-        Save-JsonContent -JsonObject $payload -FilePath $clusterFilePath
     }
     catch {
         Write-Log "[ClusterConfig] Failed to refresh cluster.json cache: $($_.Exception.Message)"
@@ -292,6 +349,13 @@ function Get-AllNodeConfigs {
             $clusterFilePath = Get-ClusterDescriptorFilePath
             $cachedJson = Get-JsonContent -FilePath $clusterFilePath
             if ($cachedJson -and $cachedJson.nodes) {
+                foreach ($entry in @($cachedJson.nodes)) {
+                    if (-not $entry.Name) { continue }
+                    $entryKey = ([string]$entry.Name).ToLower()
+                    if ($byName.ContainsKey($entryKey)) {
+                        Copy-HostRecordedVmName -Cached $entry -Current $byName[$entryKey]
+                    }
+                }
                 foreach ($legacy in @($cachedJson.nodes)) {
                     if (-not $legacy.Name) { continue }
                     $key = ([string]$legacy.Name).ToLower()
@@ -468,40 +532,43 @@ function Add-NodeConfig {
         [string] $VmName  # Hyper-V VM name (for VM-EXISTING nodes)
     )
     $clusterFilePath = Get-ClusterDescriptorFilePath
-    $json = Get-JsonContent -FilePath $clusterFilePath
+    Invoke-WithFileLock -FilePath $clusterFilePath -ScriptBlock {
+        $json = Get-JsonContent -FilePath $clusterFilePath
 
-    if (-Not $json) {
-        $json = @{ nodes = @() }
-    } elseif (-Not $json.nodes) {
-        $json.nodes = @()
-    } else {
-        # Ensure nodes is always an array (single object becomes array of one)
-        $json.nodes = @($json.nodes)
-    }
+        if (-Not $json) {
+            $json = @{ nodes = @() }
+        } elseif (-Not $json.nodes) {
+            $json.nodes = @()
+        } else {
+            # Ensure nodes is always an array (single object becomes array of one)
+            $json.nodes = @($json.nodes)
+        }
 
-    $existingNode = $json.nodes | Where-Object { $_.Name -eq $Name }
-    if ($existingNode) {
-        throw "A node configuration with the name '$Name' already exists."
-    }
+        $existingNode = $json.nodes | Where-Object { $_.Name -eq $Name }
+        if ($existingNode) {
+            throw "A node configuration with the name '$Name' already exists."
+        }
 
-    $newNode = @{
-        Name      = $Name
-        IpAddress = $IpAddress
-        Username  = $Username
-        NodeType  = $NodeType
-        Role      = $Role
-        OS        = $OS
-        Proxy     = $Proxy
-        PodCIDR   = $PodCIDR
+        $newNode = @{
+            Name      = $Name
+            IpAddress = $IpAddress
+            Username  = $Username
+            NodeType  = $NodeType
+            Role      = $Role
+            OS        = $OS
+            Proxy     = $Proxy
+            PodCIDR   = $PodCIDR
+        }
+
+        # Add VmName for VM-EXISTING nodes (needed to find VM during cluster start).
+        # This host-recorded binding is the only trusted source of a node's VM name.
+        if ($VmName) {
+            $newNode.VmName = $VmName
+        }
+
+        $json.nodes += $newNode
+        Save-JsonContent -JsonObject $json -FilePath $clusterFilePath
     }
-    
-    # Add VmName for VM-EXISTING nodes (needed to find VM during cluster start)
-    if ($VmName) {
-        $newNode.VmName = $VmName
-    }
-    
-    $json.nodes += $newNode
-    Save-JsonContent -JsonObject $json -FilePath $clusterFilePath
     Write-Log "Node '$Name' configuration added successfully."
 }
 
@@ -509,29 +576,42 @@ function Remove-NodeConfig {
     param (
         [string]$Name
     )
+    $liveUid = ''
     if (-not [string]::IsNullOrWhiteSpace($Name)) {
         $k8sName = $Name.ToLower()
+        $liveUidRaw = Invoke-K2sClusterConfigKubectl -Params @('get', 'node', $k8sName, '-o', 'jsonpath={.metadata.uid}')
+        if (-not [string]::IsNullOrWhiteSpace($liveUidRaw)) { $liveUid = $liveUidRaw.Trim() }
         [void](Invoke-K2sClusterConfigKubectl -Params @('label', 'node', $k8sName, "$($script:K2sLabelManaged)-", "$($script:K2sLabelNodeType)-"))
         [void](Invoke-K2sClusterConfigKubectl -Params @('annotate', 'node', $k8sName, "$($script:K2sAnnotationSshUser)-", "$($script:K2sAnnotationVmName)-", "$($script:K2sAnnotationProxy)-"))
     }
 
     $clusterFilePath = Get-ClusterDescriptorFilePath
-    $json = Get-JsonContent -FilePath $clusterFilePath
-    if (-Not $json) { return }
-    if (-Not $json.nodes) { return }
-    
-    # Ensure nodes is always an array
-    $json.nodes = @($json.nodes)
+    $removed = Invoke-WithFileLock -FilePath $clusterFilePath -ScriptBlock {
+        $json = Get-JsonContent -FilePath $clusterFilePath
+        if (-Not $json -and [string]::IsNullOrWhiteSpace($liveUid)) { return $false }
 
-    $nodeToRemove = $json.nodes | Where-Object { $_.Name -eq $Name }
-    if (-Not $nodeToRemove) {
+        $nodes = if ($json.nodes) { @($json.nodes) } else { @() }
+        $nodeToRemove = $nodes | Where-Object { $_.Name -eq $Name } | Select-Object -First 1
+
+        # Tombstone the removed node's UIDs so a concurrent cache refresh (CLI or nodereconciler)
+        # that listed the node before its labels were stripped cannot reinsert it.
+        $removedUids = [System.Collections.Generic.List[string]]::new()
+        foreach ($uid in @(Get-RemovedNodeUids -ClusterJson $json)) { $removedUids.Add($uid) }
+        foreach ($uid in @($liveUid, (Get-NodeConfigUid -Node $nodeToRemove))) {
+            if (-not [string]::IsNullOrWhiteSpace($uid) -and -not $removedUids.Contains($uid)) { $removedUids.Add($uid) }
+        }
+        while ($removedUids.Count -gt 50) { $removedUids.RemoveAt(0) }
+
+        $payload = [ordered]@{ nodes = @($nodes | Where-Object { $_.Name -ne $Name }) }
+        if ($removedUids.Count -gt 0) { $payload['removedUids'] = @($removedUids) }
+        Save-JsonContent -JsonObject $payload -FilePath $clusterFilePath
+        return ($null -ne $nodeToRemove)
+    }
+
+    if (-Not $removed) {
         Write-Log "No node configuration found with the name '$Name'."
         return
     }
-
-    $json.nodes = @($json.nodes | Where-Object { $_.Name -ne $Name })
-
-    Save-JsonContent -JsonObject $json -FilePath $clusterFilePath
     Write-Log "Node '$Name' configuration removed successfully."
 }
 
@@ -552,6 +632,10 @@ function Get-NodeConfig {
     if ($json -and $json.nodes) {
         $cachedNode = @($json.nodes) | Where-Object { $_.Name -ieq $NodeName } | Select-Object -First 1
         if ($null -ne $cachedNode) {
+            if (Test-IsLiveUnmanagedReplacement -CachedNode $cachedNode) {
+                Write-Log "[ClusterConfig] Ignoring cached configuration for '$NodeName': the name now belongs to a live node not managed by K2s."
+                return $null
+            }
             return $cachedNode
         }
     }
@@ -583,30 +667,35 @@ function Update-NodeConfig {
     }
 
     $clusterFilePath = Get-ClusterDescriptorFilePath
-    $json = Get-JsonContent -FilePath $clusterFilePath
-    if (-Not $json) { return }
-    if (-Not $json.nodes) { return }
-    
-    # Ensure nodes is always an array
-    $json.nodes = @($json.nodes)
+    $updated = Invoke-WithFileLock -FilePath $clusterFilePath -ScriptBlock {
+        $json = Get-JsonContent -FilePath $clusterFilePath
+        if (-Not $json) { return $false }
+        if (-Not $json.nodes) { return $false }
 
-    $nodeToUpdate = $json.nodes | Where-Object { $_.Name -eq $Name }
-    if (-Not $nodeToUpdate) {
-        Write-Log "No node configuration found with the name '$Name'."
-        return
-    }
+        # Ensure nodes is always an array
+        $json.nodes = @($json.nodes)
 
-    foreach ($key in $Updates.Keys) {
-        if ($nodeToUpdate.PSObject.Properties[$key]) {
-            $nodeToUpdate.$key = $Updates[$key]
+        $nodeToUpdate = $json.nodes | Where-Object { $_.Name -eq $Name }
+        if (-Not $nodeToUpdate) {
+            Write-Log "No node configuration found with the name '$Name'."
+            return $false
         }
-        else {
-            Write-Log "Property '$key' does not exist on the node. Skipping."
-        }
-    }
 
-    Save-JsonContent -JsonObject $json -FilePath $clusterFilePath
-    Write-Log "Node '$Name' configuration updated successfully."
+        foreach ($key in $Updates.Keys) {
+            if ($nodeToUpdate.PSObject.Properties[$key]) {
+                $nodeToUpdate.$key = $Updates[$key]
+            }
+            else {
+                Write-Log "Property '$key' does not exist on the node. Skipping."
+            }
+        }
+
+        Save-JsonContent -JsonObject $json -FilePath $clusterFilePath
+        return $true
+    }
+    if ($updated) {
+        Write-Log "Node '$Name' configuration updated successfully."
+    }
 }
 
 Export-ModuleMember -Function Add-NodeConfig, Remove-NodeConfig,

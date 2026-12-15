@@ -301,8 +301,8 @@ addon_import_resolve_targets() {
       fi
 
       descriptor=""
+      local api_node_json=""
       if command -v kubectl >/dev/null 2>&1; then
-        local api_node_json=""
         if api_node_json="$(kubectl get node "$node" -o json 2>/dev/null)"; then
           descriptor="$(jq -c '
             if (.metadata.labels["k2s.io/managed"] // "") == "true" then
@@ -320,6 +320,22 @@ addon_import_resolve_targets() {
         if ! descriptor="$(jq -c --arg node "$node" '[(.nodes // [])[] | select(((.Name // "") | ascii_downcase) == $node)] | last // empty' "$config_dir/cluster.json" 2>/dev/null)"; then
           addon_import_error "error occurred while loading cluster config file $config_dir/cluster.json"
           return 1
+        fi
+        # The cache only stands in for nodes that are gone from the API (or a live unmigrated legacy
+        # worker). A live unmanaged node that reused the name, or any control-plane/Windows node,
+        # must not receive images through the cached SSH target.
+        if [[ -n $descriptor ]] && jq -e '(.metadata.uid // "") != ""' <<<"$api_node_json" >/dev/null 2>&1; then
+          local cached_uid live_is_legacy_worker
+          cached_uid="$(jq -r '.Uid // ""' <<<"$descriptor" 2>/dev/null || true)"
+          live_is_legacy_worker="$(jq -r '
+            (.metadata.labels // {}) as $l
+            | if ($l | has("node-role.kubernetes.io/control-plane")) or (($l["kubernetes.io/os"] // "") | ascii_downcase) == "windows"
+              then "false" else "true" end
+          ' <<<"$api_node_json" 2>/dev/null || echo false)"
+          if [[ -n $cached_uid || $live_is_legacy_worker != "true" ]]; then
+            k2s_log WARN "[AddonImport] Ignoring cached descriptor for '$node': the name belongs to a live node not managed by K2s"
+            descriptor=""
+          fi
         fi
       fi
       if [[ -z $descriptor ]]; then

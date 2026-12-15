@@ -82,12 +82,13 @@ else
   k2s_log INFO "[NodeRemove] Removing worker node $node_name without SSH credentials (cluster-side cleanup only)."
 fi
 
+node_uid="$(KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl get node "$node_name" -o jsonpath='{.metadata.uid}' 2>/dev/null || true)"
 k2s_node_remove_from_cluster "$node_name"
 cleanup_complete=$reachable
 if [[ $reachable == true ]]; then
   k2s_node_reset || { cleanup_complete=false; k2s_log WARN "Removing Kubernetes from $K2S_NODE_IP did not complete; see $K2S_LOG_FILE."; }
 fi
-k2s_node_config_remove "$cluster_config" "$node_name"
+k2s_node_config_remove "$cluster_config" "$node_name" "$node_uid"
 if [[ -n ${K2S_NODE_IP:-} ]]; then
   k2s_node_forget_host
 fi

@@ -22,6 +22,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 
 	"github.com/k2s-project/k2s/internal/core/clusterconfig"
+	kos "github.com/k2s-project/k2s/internal/os"
 )
 
 // HostNetworking abstracts Windows host-level networking operations so the reconciler
@@ -61,14 +62,22 @@ type nodeState struct {
 	vfpApplied   bool
 }
 
+// pendingDelete records host cleanup of a deleted node that failed and must be retried.
+// routeOnly marks that the node name was reused by a new node, so only the stale static route remains.
+type pendingDelete struct {
+	podCIDR   string
+	routeOnly bool
+}
+
 // Reconciler watches Kubernetes Nodes labeled k2s.io/managed=true and keeps Windows host
 // routes, Loopbackk2s conflict cleanup, VFP rules, and the cluster.json cache in sync.
 type Reconciler struct {
 	cfg     Config
 	hostNet HostNetworking
 
-	mu    sync.Mutex
-	nodes map[string]nodeState
+	mu             sync.Mutex
+	nodes          map[string]nodeState
+	pendingDeletes map[string]pendingDelete
 }
 
 func New(cfg Config, hostNet HostNetworking) *Reconciler {
@@ -79,6 +88,8 @@ func New(cfg Config, hostNet HostNetworking) *Reconciler {
 		cfg:     cfg,
 		hostNet: hostNet,
 		nodes:   make(map[string]nodeState),
+
+		pendingDeletes: make(map[string]pendingDelete),
 	}
 }
 
@@ -116,10 +127,27 @@ func (r *Reconciler) ReconcileNode(k8sNode *corev1.Node) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	if pending, ok := r.pendingDeletes[mapped.Name]; ok {
+		if pending.podCIDR == "" || pending.podCIDR == mapped.PodCIDR {
+			delete(r.pendingDeletes, mapped.Name)
+		} else {
+			r.pendingDeletes[mapped.Name] = pendingDelete{podCIDR: pending.podCIDR, routeOnly: true}
+		}
+	}
+
 	prev, hadPrev := r.nodes[mapped.Name]
 	unchanged := hadPrev && prev.routeApplied &&
 		prev.node.PodCIDR == mapped.PodCIDR &&
 		prev.node.IpAddress == mapped.IpAddress
+
+	if unchanged {
+		// Routes can be removed out-of-band (e.g. 'route delete' or adapter reset); verify on every resync.
+		if err := r.hostNet.EnsureStaticRoute(mapped.PodCIDR, mapped.IpAddress); err != nil {
+			prev.routeApplied = false
+			r.nodes[mapped.Name] = prev
+			return fmt.Errorf("verify static route for %s (%s via %s): %w", mapped.Name, mapped.PodCIDR, mapped.IpAddress, err)
+		}
+	}
 
 	if unchanged && prev.vfpApplied {
 		vfpChanged, vfpErr := r.ensureVfpRouteLocked(mapped.Name, mapped.PodCIDR)
@@ -217,7 +245,7 @@ func (r *Reconciler) pauseNode(k8sNode *corev1.Node) error {
 
 // DeleteNode removes host routes and VFP config for a deleted managed node without removing
 // its cluster.json cache entry, so 'k2s node remove' retains fallback metadata after manual
-// 'kubectl delete node'.
+// 'kubectl delete node'. Failed cleanup is queued and retried by RetryPendingDeletes until it succeeds.
 func (r *Reconciler) DeleteNode(k8sNode *corev1.Node) error {
 	if k8sNode == nil {
 		return nil
@@ -230,22 +258,52 @@ func (r *Reconciler) DeleteNode(k8sNode *corev1.Node) error {
 	if prev, ok := r.nodes[k8sNode.Name]; ok && podCIDR == "" {
 		podCIDR = prev.node.PodCIDR
 	}
-
-	if podCIDR != "" && !r.isPodCIDRUsedByOtherLocked(k8sNode.Name, podCIDR) {
-		if err := r.hostNet.DeleteStaticRoute(podCIDR); err != nil {
-			slog.Warn("[NodeReconciler] Failed to delete static route", "node", k8sNode.Name, "podCIDR", podCIDR, "err", err)
-		}
-	}
-
-	if err := r.removeVfpRouteLocked(k8sNode.Name); err != nil {
-		return fmt.Errorf("remove VFP route for %s: %w", k8sNode.Name, err)
-	}
-	if err := r.hostNet.DeleteVfpRuleOnHnsEndpoints(k8sNode.Name); err != nil {
-		slog.Warn("[NodeReconciler] Failed to delete live VFP rule", "node", k8sNode.Name, "err", err)
+	if pending, ok := r.pendingDeletes[k8sNode.Name]; ok && podCIDR == "" {
+		podCIDR = pending.podCIDR
 	}
 
 	delete(r.nodes, k8sNode.Name)
+	pending := pendingDelete{podCIDR: podCIDR}
+	if err := r.cleanupDeletedNodeLocked(k8sNode.Name, pending); err != nil {
+		r.pendingDeletes[k8sNode.Name] = pending
+		return fmt.Errorf("clean up deleted node %s (queued for retry): %w", k8sNode.Name, err)
+	}
+	delete(r.pendingDeletes, k8sNode.Name)
 	return nil
+}
+
+// RetryPendingDeletes retries host cleanup of deleted nodes whose previous cleanup failed.
+func (r *Reconciler) RetryPendingDeletes() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	for name, pending := range r.pendingDeletes {
+		if err := r.cleanupDeletedNodeLocked(name, pending); err != nil {
+			slog.Warn("[NodeReconciler] Cleanup of deleted node failed; will retry", "node", name, "err", err)
+			continue
+		}
+		slog.Info("[NodeReconciler] Completed deferred cleanup of deleted node", "node", name)
+		delete(r.pendingDeletes, name)
+	}
+}
+
+func (r *Reconciler) cleanupDeletedNodeLocked(name string, pending pendingDelete) error {
+	var errs []error
+	if pending.podCIDR != "" && !r.isPodCIDRUsedByOtherLocked(name, pending.podCIDR) {
+		if err := r.hostNet.DeleteStaticRoute(pending.podCIDR); err != nil {
+			errs = append(errs, fmt.Errorf("delete static route %s: %w", pending.podCIDR, err))
+		}
+	}
+	if pending.routeOnly {
+		return errors.Join(errs...)
+	}
+	if err := r.removeVfpRouteLocked(name); err != nil {
+		errs = append(errs, fmt.Errorf("remove VFP route: %w", err))
+	}
+	if err := r.hostNet.DeleteVfpRuleOnHnsEndpoints(name); err != nil {
+		errs = append(errs, fmt.Errorf("delete live VFP rule: %w", err))
+	}
+	return errors.Join(errs...)
 }
 
 func (r *Reconciler) Run(ctx context.Context, client kubernetes.Interface) error {
@@ -296,15 +354,35 @@ func (r *Reconciler) Run(ctx context.Context, client kubernetes.Interface) error
 		return errors.New("node informer cache failed to sync before context cancellation")
 	}
 
-	<-ctx.Done()
-	return nil
+	ticker := time.NewTicker(r.cfg.ResyncPeriod)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			r.RetryPendingDeletes()
+		}
+	}
 }
 
+// ensureVfpRouteLocked and removeVfpRouteLocked hold the cross-process vfprules.json lock for the
+// whole read-modify-write, shared with the PowerShell Add-VfpRoute/Remove-VfpRoute writers.
 func (r *Reconciler) ensureVfpRouteLocked(name, subnet string) (bool, error) {
 	if r.cfg.VfpRulesPath == "" || r.cfg.VfpGatewayIP == "" {
 		return false, nil
 	}
 
+	changed := false
+	err := kos.WithFileLock(r.cfg.VfpRulesPath, func() error {
+		var txErr error
+		changed, txErr = r.ensureVfpRouteInFile(name, subnet)
+		return txErr
+	})
+	return changed, err
+}
+
+func (r *Reconciler) ensureVfpRouteInFile(name, subnet string) (bool, error) {
 	vfp, err := readVfpRoutesFile(r.cfg.VfpRulesPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -341,7 +419,12 @@ func (r *Reconciler) removeVfpRouteLocked(name string) error {
 	if r.cfg.VfpRulesPath == "" {
 		return nil
 	}
+	return kos.WithFileLock(r.cfg.VfpRulesPath, func() error {
+		return r.removeVfpRouteFromFile(name)
+	})
+}
 
+func (r *Reconciler) removeVfpRouteFromFile(name string) error {
 	vfp, err := readVfpRoutesFile(r.cfg.VfpRulesPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

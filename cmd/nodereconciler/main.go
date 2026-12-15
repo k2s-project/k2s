@@ -33,6 +33,7 @@ func main() {
 	vfpGatewayIP := flag.String("vfp-gateway", "172.20.1.2", "cbr0 gateway IP for VFP routes")
 	configDir := flag.String("config-dir", `C:\ProgramData\K2s`, "K2s setup config directory for cluster.json cache")
 	loopbackAdapter := flag.String("loopback-adapter", "Loopbackk2s", "Name of the K2s loopback adapter")
+	hnsModulePath := flag.String("hns-module", "", "Path to hns.module.psm1 providing Get-HnsEndpoint (default: derived from the executable location)")
 	resyncPeriod := flag.Duration("resync", 60*time.Second, "Informer resync period")
 	flag.Parse()
 
@@ -50,6 +51,10 @@ func main() {
 		*vfpRulesExe = filepath.Join(filepath.Dir(*vfpRulesPath), "vfprules.exe")
 	}
 
+	if *hnsModulePath == "" {
+		*hnsModulePath = defaultHnsModulePath()
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -61,6 +66,7 @@ func main() {
 	}, &nodereconciler.WindowsHostNetworking{
 		LoopbackAdapterName: *loopbackAdapter,
 		VfpRulesExePath:     *vfpRulesExe,
+		HnsModulePath:       *hnsModulePath,
 	})
 
 	slog.Info("[NodeReconciler] Starting K2s node network reconciler", "kubeconfig", *kubeconfigPath, "vfprules", *vfpRulesPath)
@@ -92,4 +98,14 @@ func buildClientset(kubeconfigPath string) (*kubernetes.Clientset, error) {
 		return nil, err
 	}
 	return kubernetes.NewForConfig(restCfg)
+}
+
+// defaultHnsModulePath resolves hns.module.psm1 relative to '<kubePath>\bin\nodereconciler.exe'.
+func defaultHnsModulePath() string {
+	exePath, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	kubePath := filepath.Dir(filepath.Dir(exePath))
+	return filepath.Join(kubePath, "lib", "modules", "windows", "node", "k2s.node.module", "windowsnode", "network", "hns.module.psm1")
 }

@@ -273,18 +273,19 @@ function Connect-WorkerNodesToKubeSwitch {
                 continue
             }
             
-            $vm = $null
-            
-            # Use VmName field if available (stored during node add)
-            if ($node.VmName) {
-                Write-Log "[KubeSwitch] Looking for VM '$($node.VmName)' for node '$($node.Name)'"
-                $vm = Get-VM -Name $node.VmName -ErrorAction SilentlyContinue
+            # Only the host-recorded VmName (detected by MAC during 'k2s node add') is trusted; node names and
+            # node-writable metadata must never select a Hyper-V VM (e.g. the control-plane VM).
+            if ([string]::IsNullOrWhiteSpace([string]$node.VmName)) {
+                Write-Log "[KubeSwitch] Node '$($node.Name)' has no host-recorded VM name, skipping"
+                continue
             }
-            
-            # Fallback: try by node Name
-            if (-not $vm) {
-                $vm = Get-VM -Name $node.Name -ErrorAction SilentlyContinue
+            if ([string]$node.VmName -ieq $ControlPlaneVMHostName) {
+                Write-Log "[KubeSwitch] Node '$($node.Name)' references the control-plane VM, skipping"
+                continue
             }
+
+            Write-Log "[KubeSwitch] Looking for VM '$($node.VmName)' for node '$($node.Name)'"
+            $vm = Get-VM -Name $node.VmName -ErrorAction SilentlyContinue
             
             if ($vm) {
                 Write-Log "[KubeSwitch] Reconnecting worker node VM '$($vm.Name)' to switch '$SwitchName'"

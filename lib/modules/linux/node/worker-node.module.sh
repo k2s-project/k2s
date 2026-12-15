@@ -145,8 +145,36 @@ k2s_node_check_not_in_cluster() {
   fi
 }
 
+# Runs a command while holding '<file>.lock', the cross-process lock shared with the Go
+# (internal/os.WithFileLock) and PowerShell (Invoke-WithFileLock) writers of the same file.
+# A lock file older than 60 seconds is treated as left behind by a crashed writer.
+k2s_node_with_config_lock() {
+  local file="$1" lock="$1.lock" deadline result=0 mtime
+  shift
+  deadline=$((SECONDS + 30))
+  until (set -o noclobber; : > "$lock") 2>/dev/null; do
+    mtime=$(stat -c %Y "$lock" 2>/dev/null || echo "")
+    if [[ -n $mtime ]] && (($(date +%s) - mtime > 60)); then
+      rm -f "$lock"
+      continue
+    fi
+    if ((SECONDS >= deadline)); then
+      k2s_log ERROR "Timed out waiting for lock file $lock."
+      return 1
+    fi
+    sleep 0.1
+  done
+  "$@" || result=$?
+  rm -f "$lock"
+  return "$result"
+}
+
 # Same entry as Add-NodeConfig on a Windows host (schema: internal/core/clusterconfig).
 k2s_node_config_add() {
+  k2s_node_with_config_lock "$1" k2s_node_config_add_locked "$@"
+}
+
+k2s_node_config_add_locked() {
   local cluster_config="$1" node_name="$2" temp_file
   temp_file=$(mktemp "$cluster_config.XXXXXX") || return 1
   if ! { if [[ -f $cluster_config ]]; then cat "$cluster_config"; else printf '{}'; fi; } \
@@ -337,11 +365,21 @@ k2s_node_migrate_legacy_config() {
   done < <(jq -c '(.nodes // [])[]' "$cluster_config" 2>/dev/null || true)
 }
 
+# Removes the node's entry and tombstones its UIDs (the optional live UID captured before the node
+# was deleted, and the cached one) in removedUids, so a racing cache refresh cannot reinsert it.
 k2s_node_config_remove() {
-  local cluster_config="$1" node_name="$2" temp_file
-  [[ -f $cluster_config ]] || return 0
+  [[ -f $1 ]] || return 0
+  k2s_node_with_config_lock "$1" k2s_node_config_remove_locked "$@"
+}
+
+k2s_node_config_remove_locked() {
+  local cluster_config="$1" node_name="$2" live_uid="${3:-}" temp_file
   temp_file=$(mktemp "$cluster_config.XXXXXX") || return 1
-  if ! jq --arg name "$node_name" '.nodes = [(.nodes // [])[] | select((.Name // "" | ascii_downcase) != $name)]' \
+  if ! jq --arg name "$node_name" --arg uid "$live_uid" '
+    ([(.nodes // [])[] | select((.Name // "" | ascii_downcase) == $name) | .Uid // empty] + [$uid]) as $uids
+    | .removedUids = (((.removedUids // []) + [$uids[] | select(. != "")]) | reduce .[] as $u ([]; if index([$u]) then . else . + [$u] end) | .[-50:])
+    | if (.removedUids | length) == 0 then del(.removedUids) else . end
+    | .nodes = [(.nodes // [])[] | select((.Name // "" | ascii_downcase) != $name)]' \
     "$cluster_config" > "$temp_file"; then
     rm -f "$temp_file"
     k2s_log ERROR "Could not remove node $node_name from $cluster_config."

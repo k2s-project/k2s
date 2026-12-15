@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/k2s-project/k2s/internal/json"
+	kos "github.com/k2s-project/k2s/internal/os"
 )
 
 type NodeType string
@@ -38,9 +39,12 @@ type Node struct {
 	VmName    string   `json:"VmName,omitempty"`
 }
 
-// Cluster represents the JSON structure.
+// Cluster represents the JSON structure. RemovedUids lists the UIDs of nodes removed with
+// 'k2s node remove'; every cache writer must ignore API data for these UIDs so that a refresh
+// racing with the removal cannot reinsert the removed node.
 type Cluster struct {
-	Nodes []Node `json:"nodes"`
+	Nodes       []Node   `json:"nodes"`
+	RemovedUids []string `json:"removedUids,omitempty"`
 }
 
 const (
@@ -113,27 +117,56 @@ func WriteCache(configDir string, cluster *Cluster) error {
 
 // MergeIntoCache upserts API-sourced nodes into cluster.json without erasing cached entries
 // for legacy unmigrated nodes or nodes deleted manually before 'k2s node remove'.
+// The whole read-modify-write runs under the cross-process cluster.json lock shared by all
+// cache writers. Nodes whose UID was tombstoned by 'k2s node remove' are skipped, and the
+// host-recorded VmName binding of an entry is retained instead of trusting node-writable metadata.
 func MergeIntoCache(configDir string, apiNodes []Node) error {
 	if configDir == "" || len(apiNodes) == 0 {
 		return nil
 	}
-	byName := make(map[string]Node, len(apiNodes))
-	if existing, err := Read(configDir); err == nil && existing != nil {
-		for _, n := range existing.Nodes {
+	return kos.WithFileLock(ConfigPath(configDir), func() error {
+		existing, err := Read(configDir)
+		if err != nil {
+			slog.Warn("[ClusterConfig] Replacing unreadable cluster.json cache", "err", err)
+			existing = nil
+		}
+		byName := make(map[string]Node, len(apiNodes))
+		var removedUids []string
+		if existing != nil {
+			for _, n := range existing.Nodes {
+				byName[n.Name] = n
+			}
+			removedUids = existing.RemovedUids
+		}
+		removed := make(map[string]bool, len(removedUids))
+		for _, uid := range removedUids {
+			removed[uid] = true
+		}
+		for _, n := range apiNodes {
+			if n.Uid != "" && removed[n.Uid] {
+				continue
+			}
+			n.VmName = ""
+			if cached, ok := byName[n.Name]; ok && IsSameNode(cached, n) {
+				n.VmName = cached.VmName
+			}
 			byName[n.Name] = n
 		}
-	}
-	for _, n := range apiNodes {
-		byName[n.Name] = n
-	}
-	merged := make([]Node, 0, len(byName))
-	for _, n := range byName {
-		merged = append(merged, n)
-	}
-	sort.Slice(merged, func(i, j int) bool {
-		return merged[i].Name < merged[j].Name
+		merged := make([]Node, 0, len(byName))
+		for _, n := range byName {
+			merged = append(merged, n)
+		}
+		sort.Slice(merged, func(i, j int) bool {
+			return merged[i].Name < merged[j].Name
+		})
+		return WriteCache(configDir, &Cluster{Nodes: merged, RemovedUids: removedUids})
 	})
-	return WriteCache(configDir, &Cluster{Nodes: merged})
+}
+
+// IsSameNode reports whether a cached entry describes the same Kubernetes Node object as current,
+// i.e. the cached entry was not yet bound to a UID (host-recorded) or its UID matches.
+func IsSameNode(cached, current Node) bool {
+	return cached.Uid == "" || current.Uid == "" || cached.Uid == current.Uid
 }
 
 // ReadFromClientOrCache queries the Kubernetes API for nodes labeled k2s.io/managed=true,
@@ -160,6 +193,13 @@ func ReadFromClientOrCache(ctx context.Context, client kubernetes.Interface, con
 
 			// Retain live unmigrated legacy workers (no Uid recorded yet) while excluding deleted or replaced nodes.
 			if cached, readErr := Read(configDir); readErr == nil && cached != nil {
+				for _, entry := range cached.Nodes {
+					key := strings.ToLower(strings.TrimSpace(entry.Name))
+					if apiNode, exists := byName[key]; exists && entry.VmName != "" && IsSameNode(entry, apiNode) {
+						apiNode.VmName = entry.VmName
+						byName[key] = apiNode
+					}
+				}
 				for _, legacy := range cached.Nodes {
 					key := strings.ToLower(strings.TrimSpace(legacy.Name))
 					if key == "" || legacy.Uid != "" {

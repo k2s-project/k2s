@@ -87,6 +87,20 @@ var _ = Describe("common", func() {
 			Expect(validateNodeSelectorWithClusterConfig("unknown-node", runtimeConfig, clusterCfg)).To(HaveOccurred())
 			Expect(validateNodeSelectorWithClusterConfig("k2s-cp,windows", runtimeConfig, clusterCfg)).To(HaveOccurred())
 		})
+
+		It("prefers the kubeadm admin kubeconfig over the configured user kubeconfig when it exists", func() {
+			dir := GinkgoT().TempDir()
+			originalAdminPath := linuxAdminKubeconfigPath
+			linuxAdminKubeconfigPath = filepath.Join(dir, "admin.conf")
+			DeferCleanup(func() { linuxAdminKubeconfigPath = originalAdminPath })
+
+			userKubeconfig := filepath.Join(dir, "config")
+			Expect(os.WriteFile(userKubeconfig, []byte("user"), 0o600)).To(Succeed())
+			Expect(resolveLocalKubeconfigPath(userKubeconfig)).To(Equal(userKubeconfig))
+
+			Expect(os.WriteFile(linuxAdminKubeconfigPath, []byte("admin"), 0o600)).To(Succeed())
+			Expect(resolveLocalKubeconfigPath(userKubeconfig)).To(Equal(linuxAdminKubeconfigPath))
+		})
 	})
 
 	Describe("CmdFailure", Label("unit"), func() {

@@ -189,8 +189,40 @@ run_harden_stage() {
   local harden_script="$SCRIPT_DIR/scripts/harden-node.sh"
   if [[ -f $harden_script ]]; then
     log "Running node hardening ($stage)..."
+    # When the join runs from cloud-init (runcmd), hardening must not wait for cloud-init itself.
+    if [[ ${K2S_INVOKED_FROM_CLOUD_INIT:-} != true ]] && grep -Eq 'cloud-(init|config|final)\.service' /proc/self/cgroup 2>/dev/null; then
+      export K2S_INVOKED_FROM_CLOUD_INIT=true
+    fi
     bash "$harden_script" "$stage"
   fi
+}
+
+# Links packages with an absent or incompatible installed version into a new directory and prints
+# that directory (same rules as install-k8s-packages.sh). Kubernetes, runtime and NVIDIA packages
+# use the bundled version exactly; other packages are kept when the installed version is at least
+# as new as the bundled one, so newer host packages are never downgraded.
+stage_missing_debs() {
+  local source_dir="$1" target_dir deb package package_version installed_status installed_version
+  target_dir="$(mktemp -d)"
+  for deb in "$source_dir"/*.deb; do
+    [[ -e $deb ]] || continue
+    package="$(dpkg-deb -f "$deb" Package)"
+    package_version="$(dpkg-deb -f "$deb" Version)"
+    installed_status="$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)"
+    if [[ $installed_status == 'install ok installed' ]]; then
+      installed_version="$(dpkg-query -W -f='${Version}' "$package")"
+      case "$package" in
+        kubelet|kubeadm|kubectl|cri-o|cri-tools|buildah|crun|netavark|aardvark-dns|nvidia-container-toolkit*|libnvidia-container*)
+          [[ $installed_version == "$package_version" ]] && continue
+          ;;
+        *)
+          dpkg --compare-versions "$installed_version" ge "$package_version" && continue
+          ;;
+      esac
+    fi
+    ln -s "$(realpath "$deb")" "$target_dir/"
+  done
+  echo "$target_dir"
 }
 
 prepare_node() {
@@ -223,9 +255,16 @@ prepare_node() {
       local subdir
       for subdir in "${subdirs[@]}"; do
         if [[ -d "$os_dir/$subdir" ]] && compgen -G "$os_dir/$subdir/*.deb" >/dev/null; then
-          log "Installing offline packages from $os_dir/$subdir..."
-          dpkg -i --force-confdef --force-confold "$os_dir/$subdir"/*.deb || \
-            DEBIAN_FRONTEND=noninteractive apt-get install -f -y --no-download
+          local staged_dir
+          staged_dir="$(stage_missing_debs "$os_dir/$subdir")"
+          if compgen -G "$staged_dir/*.deb" >/dev/null; then
+            log "Installing offline packages from $os_dir/$subdir..."
+            dpkg -i --force-confdef --force-confold "$staged_dir"/*.deb || \
+              DEBIAN_FRONTEND=noninteractive apt-get install -f -y --no-download
+          else
+            log "Offline packages from $os_dir/$subdir are already installed."
+          fi
+          rm -rf "$staged_dir"
         fi
       done
     fi
@@ -436,6 +475,8 @@ configure_crio_proxy() {
   local pod_cidr="${POD_CIDR:-172.20.0.0/16}"
   NO_PROXY_LIST="localhost,127.0.0.1,::1,${cp_cidr},${pod_cidr},172.21.0.0/16,.local,.cluster.local,.svc${HOST_IP:+,${HOST_IP}}"
   mkdir -p /etc/systemd/system/crio.service.d
+  # The proxy URL may contain credentials: keep the drop-in readable by root only.
+  install -m 0600 /dev/null /etc/systemd/system/crio.service.d/http-proxy.conf
   cat >/etc/systemd/system/crio.service.d/http-proxy.conf <<EOF
 [Service]
 Environment='HTTP_PROXY=${PROXY_URL}'

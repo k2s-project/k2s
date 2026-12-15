@@ -6,6 +6,7 @@ package clusterconfig_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -107,7 +109,6 @@ var _ = Describe("ReadFromClientOrCache", func() {
 					Username:  "remote",
 					PodCIDR:   "172.20.2.0/24",
 					NodeType:  clusterconfig.NodeTypeVMExisting,
-					VmName:    "K2sWorker1",
 					Proxy:     "http://172.19.1.1:8181",
 					Role:      clusterconfig.RoleWorker,
 					OS:        clusterconfig.OsTypeLinux,
@@ -233,4 +234,85 @@ var _ = Describe("ReadFromClientOrCache", func() {
 			Expect(cluster.Nodes).To(BeEmpty())
 		})
 	})
+
+	When("a node claims a VM name through its annotation", func() {
+		It("ignores the node-writable annotation and keeps only the host-recorded VM binding", func() {
+			cacheContent := `{"nodes":[{"Name":"host-bound","IpAddress":"172.19.1.110","NodeType":"VM-EXISTING","Role":"worker","OS":"linux","VmName":"HostRecordedVm"}]}`
+			Expect(os.WriteFile(filepath.Join(configDir, clusterconfig.ConfigFileName), []byte(cacheContent), 0644)).To(Succeed())
+
+			hostBound := managedNode("host-bound", "uid-host-bound", "OtherVm")
+			spoofing := managedNode("spoofing", "uid-spoofing", "KubeMaster")
+			client := fake.NewSimpleClientset(hostBound, spoofing)
+
+			cluster, err := clusterconfig.ReadFromClientOrCache(ctx, client, configDir)
+			Expect(err).NotTo(HaveOccurred())
+			vmNames := map[string]string{}
+			for _, n := range cluster.Nodes {
+				vmNames[n.Name] = n.VmName
+			}
+			Expect(vmNames).To(Equal(map[string]string{"host-bound": "HostRecordedVm", "spoofing": ""}))
+
+			cached, cacheErr := clusterconfig.Read(configDir)
+			Expect(cacheErr).NotTo(HaveOccurred())
+			for _, n := range cached.Nodes {
+				Expect(n.VmName).To(Equal(vmNames[n.Name]))
+			}
+		})
+	})
 })
+
+var _ = Describe("MergeIntoCache", func() {
+	var configDir string
+
+	BeforeEach(func() {
+		configDir = GinkgoT().TempDir()
+	})
+
+	It("does not reinsert nodes whose UID was tombstoned by node removal and preserves the tombstones", func() {
+		cacheContent := `{"nodes":[],"removedUids":["uid-removed"]}`
+		Expect(os.WriteFile(filepath.Join(configDir, clusterconfig.ConfigFileName), []byte(cacheContent), 0644)).To(Succeed())
+
+		err := clusterconfig.MergeIntoCache(configDir, []clusterconfig.Node{
+			{Name: "removed", Uid: "uid-removed"},
+			{Name: "kept", Uid: "uid-kept"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		cached, readErr := clusterconfig.Read(configDir)
+		Expect(readErr).NotTo(HaveOccurred())
+		Expect(cached.Nodes).To(HaveLen(1))
+		Expect(cached.Nodes[0].Name).To(Equal("kept"))
+		Expect(cached.RemovedUids).To(ConsistOf("uid-removed"))
+	})
+
+	It("serializes concurrent writers so no update is lost", func() {
+		const writers = 10
+		done := make(chan error, writers)
+		for i := range writers {
+			go func(i int) {
+				done <- clusterconfig.MergeIntoCache(configDir, []clusterconfig.Node{
+					{Name: fmt.Sprintf("node-%d", i), Uid: fmt.Sprintf("uid-%d", i)},
+				})
+			}(i)
+		}
+		for range writers {
+			Expect(<-done).To(Succeed())
+		}
+
+		cached, err := clusterconfig.Read(configDir)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cached.Nodes).To(HaveLen(writers))
+		Expect(filepath.Join(configDir, clusterconfig.ConfigFileName+".lock")).NotTo(BeAnExistingFile())
+	})
+})
+
+func managedNode(name, uid, vmNameAnnotation string) *corev1.Node {
+	return &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        name,
+			UID:         types.UID(uid),
+			Labels:      map[string]string{clusterconfig.LabelManaged: clusterconfig.LabelManagedValue},
+			Annotations: map[string]string{clusterconfig.AnnotationVmName: vmNameAnnotation},
+		},
+	}
+}

@@ -97,7 +97,6 @@ func NodeFromK8s(n corev1.Node) Node {
 				slog.Warn("[ClusterConfig] Ignoring invalid k2s.io/ssh-user annotation", "node", n.Name)
 			}
 		}
-		node.VmName = strings.TrimSpace(n.Annotations[AnnotationVmName])
 		node.Proxy = SanitizeProxyURL(n.Annotations[AnnotationProxy])
 	}
 

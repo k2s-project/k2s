@@ -16,6 +16,9 @@ import (
 type WindowsHostNetworking struct {
 	LoopbackAdapterName string
 	VfpRulesExePath     string
+	// HnsModulePath is the K2s hns.module.psm1 that provides Get-HnsEndpoint; the child
+	// PowerShell process starts without K2s modules, so it must be imported explicitly.
+	HnsModulePath string
 }
 
 func escapePowerShellSingleQuoted(s string) string {
@@ -108,9 +111,19 @@ func (w *WindowsHostNetworking) DeleteStaticRoute(podCIDR string) error {
 }
 
 func (w *WindowsHostNetworking) listCbr0HnsEndpoints() ([]string, error) {
-	ps := `Get-HnsEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.VirtualNetworkName -eq 'cbr0' } | Select-Object -ExpandProperty ID`
+	if w.HnsModulePath == "" {
+		return nil, errors.New("list cbr0 HNS endpoints: hns.module.psm1 path is not configured")
+	}
+	ps := fmt.Sprintf(
+		`Import-Module '%s' -DisableNameChecking -ErrorAction Stop; Get-HnsEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.VirtualNetworkName -eq 'cbr0' } | Select-Object -ExpandProperty ID`,
+		escapePowerShellSingleQuoted(w.HnsModulePath),
+	)
 	out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps).Output()
 	if err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return nil, fmt.Errorf("list cbr0 HNS endpoints: %w (%s)", err, strings.TrimSpace(string(exitErr.Stderr)))
+		}
 		return nil, fmt.Errorf("list cbr0 HNS endpoints: %w", err)
 	}
 	var ids []string

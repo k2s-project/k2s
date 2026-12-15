@@ -39,6 +39,8 @@ type fakeHostNetworking struct {
 	deletedVfpRules   []string
 	hnsReconcileCount int
 	hnsErr            error
+	ensureRouteErr    error
+	deleteRouteErr    error
 }
 
 func (f *fakeHostNetworking) EnableIPv4ForwardingForTarget(targetIP string) error {
@@ -53,11 +55,17 @@ func (f *fakeHostNetworking) RemoveConflictingLoopbackRoute(podCIDR string) erro
 
 func (f *fakeHostNetworking) EnsureStaticRoute(podCIDR, nextHopIP string) error {
 	f.ensureRouteCalls++
+	if f.ensureRouteErr != nil {
+		return f.ensureRouteErr
+	}
 	f.addedRoutes[podCIDR] = nextHopIP
 	return nil
 }
 
 func (f *fakeHostNetworking) DeleteStaticRoute(podCIDR string) error {
+	if f.deleteRouteErr != nil {
+		return f.deleteRouteErr
+	}
 	f.deletedRoutes = append(f.deletedRoutes, podCIDR)
 	delete(f.addedRoutes, podCIDR)
 	return nil
@@ -137,7 +145,7 @@ var _ = Describe("Reconciler", func() {
 		Expect(string(rawDoc["hnsproxyconfig"])).To(ContainSubstring(`"inboundproxyport": "4143"`))
 
 		Expect(reconciler.ReconcileNode(node)).To(Succeed())
-		Expect(fakeNet.ensureRouteCalls).To(Equal(1))
+		Expect(fakeNet.ensureRouteCalls).To(Equal(2))
 		Expect(fakeNet.hnsReconcileCount).To(Equal(1))
 		raw, err = os.ReadFile(vfpRulesPath)
 		Expect(err).NotTo(HaveOccurred())
@@ -188,6 +196,44 @@ var _ = Describe("Reconciler", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cached.Nodes).To(HaveLen(1))
 		Expect(cached.Nodes[0].Name).To(Equal("worker-to-delete"))
+	})
+
+	It("restores a static route removed out-of-band when an unchanged node is resynced", func() {
+		node := newManagedNode("route-repair", "172.20.10.0/24", "192.168.10.90")
+
+		Expect(reconciler.ReconcileNode(node)).To(Succeed())
+		delete(fakeNet.addedRoutes, "172.20.10.0/24")
+
+		Expect(reconciler.ReconcileNode(node)).To(Succeed())
+		Expect(fakeNet.addedRoutes).To(HaveKeyWithValue("172.20.10.0/24", "192.168.10.90"))
+
+		fakeNet.ensureRouteErr = errors.New("route add failed")
+		Expect(reconciler.ReconcileNode(node)).NotTo(Succeed())
+
+		fakeNet.ensureRouteErr = nil
+		forwardedBefore := len(fakeNet.forwardedIPs)
+		Expect(reconciler.ReconcileNode(node)).To(Succeed())
+		Expect(fakeNet.forwardedIPs).To(HaveLen(forwardedBefore + 1))
+	})
+
+	It("retries failed delete cleanup until it succeeds", func() {
+		node := newManagedNode("delete-retry", "172.20.11.0/24", "192.168.10.91")
+
+		Expect(reconciler.ReconcileNode(node)).To(Succeed())
+		fakeNet.deleteRouteErr = errors.New("route delete failed")
+		Expect(reconciler.DeleteNode(node)).NotTo(Succeed())
+		Expect(fakeNet.addedRoutes).To(HaveKey("172.20.11.0/24"))
+
+		reconciler.RetryPendingDeletes()
+		Expect(fakeNet.addedRoutes).To(HaveKey("172.20.11.0/24"))
+
+		fakeNet.deleteRouteErr = nil
+		reconciler.RetryPendingDeletes()
+		Expect(fakeNet.addedRoutes).NotTo(HaveKey("172.20.11.0/24"))
+		deletedCount := len(fakeNet.deletedRoutes)
+
+		reconciler.RetryPendingDeletes()
+		Expect(fakeNet.deletedRoutes).To(HaveLen(deletedCount))
 	})
 
 	It("does not delete a shared PodCIDR static route when another tracked node still uses it (rename)", func() {
@@ -291,5 +337,18 @@ var _ = Describe("Reconciler", func() {
 func newFakeHostNetworking() *fakeHostNetworking {
 	return &fakeHostNetworking{
 		addedRoutes: map[string]string{},
+	}
+}
+
+func newManagedNode(name, podCIDR, ip string) *corev1.Node {
+	return &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   name,
+			Labels: map[string]string{clusterconfig.LabelManaged: clusterconfig.LabelManagedValue},
+		},
+		Spec: corev1.NodeSpec{PodCIDR: podCIDR},
+		Status: corev1.NodeStatus{
+			Addresses: []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: ip}},
+		},
 	}
 }

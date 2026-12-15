@@ -20,10 +20,13 @@ import (
 	"github.com/k2s-project/k2s/internal/host"
 )
 
+// resolveLocalKubeconfigPath prefers the root-owned kubeadm admin kubeconfig of a native Linux
+// control plane, because the user-level kubeconfig may be stale or point to a different cluster
+// and would silently select a cluster.json fallback. Windows hosts have no admin.conf.
 func resolveLocalKubeconfigPath(configuredPath string) string {
 	candidates := []string{
+		linuxAdminKubeconfigPath,
 		strings.TrimSpace(configuredPath),
-		"/etc/kubernetes/admin.conf",
 	}
 	for _, candidate := range candidates {
 		if candidate == "" {

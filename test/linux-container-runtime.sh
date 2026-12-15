@@ -376,6 +376,28 @@ grep -Fxq 'sudo buildah pull oci-archive:/tmp/k2s-node/images/pause.tar' "$TEST_
 pass 'keeps the worker of a CRI-O cluster free of containerd'
 unset -f kubeadm jq k2s_node_ssh
 
+# --- infra/proxy.sh ------------------------------------------------------------------------------
+export K2S_ETC_DIR="$TEST_DIR/etc"
+source "$MODULES_DIR/infra/proxy.sh"
+k2s_cfg() { printf '172.19.1.1\n'; }
+for service in containerd buildkit; do
+    mkdir -p "$K2S_ETC_DIR/systemd/system/$service.service.d"
+    printf '[Service]\nEnvironment=old\n' > "$K2S_ETC_DIR/systemd/system/$service.service.d/http-proxy.conf"
+done
+K2S_NO_PROXY='localhost,.local' k2s_proxy_runtime_dropins_write
+for service in containerd buildkit; do
+    grep -Fxq "Environment='HTTPS_PROXY=http://172.19.1.1:8181'" "$K2S_ETC_DIR/systemd/system/$service.service.d/http-proxy.conf"
+    grep -Fxq "Environment='NO_PROXY=localhost,.local'" "$K2S_ETC_DIR/systemd/system/$service.service.d/http-proxy.conf"
+done
+: > "$CALLS"
+k2s_proxy_runtime_restart
+expect_calls 'systemctl try-restart crio' 'systemctl try-restart containerd' 'systemctl try-restart buildkit'
+rm -rf "$K2S_ETC_DIR/systemd/system/containerd.service.d" "$K2S_ETC_DIR/systemd/system/buildkit.service.d"
+: > "$CALLS"
+k2s_proxy_runtime_restart
+expect_calls 'systemctl try-restart crio'
+pass 'a proxy change rewrites the containerd and BuildKit drop-ins and restarts them only where they exist'
+
 # --- invariants of the script files -------------------------------------------------------------
 add_script="$REPO_ROOT/lib/scripts/linux/debian/worker/bare-metal/Add.sh"
 for script in "$MODULES_DIR/node/runtime.sh" "$MODULES_DIR/node/packages.sh" "$MODULES_DIR/node/worker-node.module.sh" \

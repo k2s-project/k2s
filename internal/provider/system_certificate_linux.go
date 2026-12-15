@@ -59,6 +59,7 @@ type linuxRuntimeSetup struct {
 const (
 	linuxSystemNotRunningMessage = "The system is stopped. Run 'k2s start' to start the system."
 	linuxCRIEndpoint             = "unix:///var/run/crio/crio.sock"
+	linuxContainerdCRIEndpoint   = "unix:///run/containerd/containerd.sock"
 	linuxAPIServerReadyTimeout   = 300 * time.Second
 	linuxAPIServerReadyInterval  = 10 * time.Second
 	linuxReloadPendingFile       = "reload-pending"
@@ -504,7 +505,7 @@ func (r *linuxCertificateRenewal) adminKubeconfig() string {
 }
 
 func (r *linuxCertificateRenewal) crictl(args ...string) ([]byte, []byte, error) {
-	return r.run(nil, "crictl", append([]string{"--runtime-endpoint", linuxCRIEndpoint}, args...)...)
+	return r.run(nil, "crictl", append([]string{"--runtime-endpoint", linuxRuntimeCRIEndpoint(r.configDir)}, args...)...)
 }
 
 func (r *linuxCertificateRenewal) kubectl(env []string, args ...string) ([]byte, []byte, error) {

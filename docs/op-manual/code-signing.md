@@ -161,21 +161,22 @@ Enter and confirm a PFX password when prompted. Keep the PFX and private key sec
 ### Create and verify a Linux signed package
 
 ```console
-sudo k2s system package --target-dir /tmp/k2s-output --name k2s-signed.zip --for-offline-installation --certificate /home/USER/k2s-signing/test-signer.pfx --password "TestPassword"
+sudo k2s system package --target-dir /home/admin/k2s-output --name k2s-signed.zip --for-offline-installation --certificate /home/USER/k2s-signing/test-signer.pfx --password "TestPassword"
 ```
 
 Replace `USER` with the actual owner and `TestPassword` with the test PFX password; ensure the invoking user can read the PFX. Obtain the expected signer certificate independently and check its fingerprint through a trusted channel. Do not trust a certificate solely because it accompanies the package.
 
 ```bash
-openssl x509 -in trusted-signer.pem -noout -subject -fingerprint -sha256
+ openssl x509 -in /home/admin/k2s-signing/test-signer.pem -noout -subject -fingerprint -sha256
 ```
 
 After checking the fingerprint, extract the package in an isolated location and verify individual files before using them. For the self-signed test certificate:
 
 ```bash
+sudo chown -R admin:admin k2s-output
 unzip -q k2s-signed.zip -d k2s-extracted
-osslsigncode verify -CAfile trusted-signer.pem -in k2s-extracted/addons/autoscaling/Enable.ps1
-osslsigncode verify -CAfile trusted-signer.pem -in k2s-extracted/addons/addons.module.psm1
+osslsigncode verify -CAfile /home/admin/k2s-signing/test-signer.pem -ignore-timestamp -in k2s-output/k2s-extracted/addons/autoscaling/Enable.ps1
+osslsigncode verify -CAfile /home/admin/k2s-signing/test-signer.pem  -ignore-timestamp -in k2s-output/k2s-extracted/addons/addons.module.psm1
 ```
 
 You can also inspect the end of a PowerShell script for its signature block:
@@ -191,9 +192,16 @@ The example assumes the autoscaling addon is included. Verify every file you int
 Verify a Linux file against its adjacent CMS signature and an independently trusted signer certificate:
 
 ```bash
-openssl cms -verify -binary -inform DER -in k2s-extracted/path/file.deb.p7s \
-  -content k2s-extracted/path/file.deb -nointern -certfile trusted-signer.pem \
-  -CAfile trusted-signer.pem -partial_chain -purpose any -out /dev/null
+openssl cms -verify -binary -inform DER -in k2s-output/k2s-extracted/build.sh.p7s \
+  -content k2s-output/k2s-extracted/build.sh -nointern \
+  -certfile /home/admin/k2s-signing/test-signer.pem \
+  -CAfile /home/admin/k2s-signing/test-signer.pem -partial_chain -purpose any -out /dev/null
+
+ 
+   openssl cms -verify -binary -inform DER -in k2s-output/k2s-extracted/bin/packages/debian13/buildah/buildah_1.39.3+ds1-1+b7_amd64.deb.p7s  \
+  -content k2s-output/k2s-extracted/bin/packages/debian13/buildah/buildah_1.39.3+ds1-1+b7_amd64.deb  -nointern \
+  -certfile /home/admin/k2s-signing/test-signer.pem \
+  -CAfile /home/admin/k2s-signing/test-signer.pem -partial_chain -purpose any -out /dev/null
 ```
 
 Apply the same command to each Linux file and sidecar, including those extracted from `bin/LinuxNodeArtifacts.zip`. A missing signature, verification failure or unexpected signer means the file must not be trusted. The signing-time self-check uses the certificate extracted from the PFX; it does not establish independent trust. No revocation checks or timestamps are configured.

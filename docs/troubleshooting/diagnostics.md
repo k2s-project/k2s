@@ -16,7 +16,7 @@ To check the host and the cluster for known causes of problems, run:
 k2s system check
 ```
 
-Each check prints `pass`, `warn`, `fail` or `skip` (when it does not apply to the setup) together with a hint on how to fix the problem. The command does not change anything on the system and exits with a non-zero exit code if at least one check fails, so it can also be used in scripts. Use `k2s system check -o json` for machine-readable output.
+Results show each check's topic and status as `pass`, `warn`, `fail` or `skip`, with hints for problems. Text and JSON use the same descriptions and messages. The command does not change anything on the system and exits with a non-zero exit code if at least one check fails, so it can also be used in scripts. Use `k2s system check -o json` for machine-readable output.
 
 | Check | Host | Description |
 |-------|------|-------------|
@@ -24,8 +24,15 @@ Each check prints `pass`, `warn`, `fail` or `skip` (when it does not apply to th
 | `apipa-address` | *Windows* | Warns if an active network adapter has an APIPA address (`169.254.x.x`) (see [Microsoft APIPA / Link-Local Address](known-issues.md#microsoft-apipa-link-local-address)); skipped for *Linux*-only and build-only setups |
 | `hyperv-vmms` | *Windows* | Fails if the *Hyper-V* Virtual Machine Management service is not running; skipped for *WSL* setups |
 | `cluster-certificates` | *Windows*, *Linux* | Fails if the cluster CA, the client certificate in the kubeconfig or the API server certificate has expired and warns if one expires within 30 days (renew them with [`k2s system certificate renew --force`](../user-guide/k2s-cli.md#system-certificate-renew)); skipped for build-only setups |
+| `linux-service-crio`, `linux-service-kubelet`, `linux-service-k2s-httpproxy`, `linux-service-k2s-dnsproxy` | *Linux* | Fail if the named host service is missing or not active; inspect its `systemctl status` and `journalctl` logs |
+| `linux-kvm` | *Linux* | Fails if `/dev/kvm` is missing, is not a character device or cannot be opened for reasons other than permissions |
+| `linux-libvirt` | *Linux* | Fails if the system libvirt connection is unavailable; check `libvirtd` or the modular libvirt services and sockets |
+| `linux-worker-network` | *Linux* | Fails if the `k2s-switch` libvirt network is missing or inactive |
+| `linux-windows-worker` | *Linux* | Fails if the managed Windows worker VM is missing or not running |
 
 The API server certificate can only be checked while the cluster is running.
+
+Linux KVM, libvirt, network and Windows worker checks are skipped on Linux-only setups. A check that cannot be evaluated because of permissions is skipped with a reason; access to `/dev/kvm` is checked for the current user, not the VM process, and the worker state file is normally readable only by root. The command does not elevate privileges. Inactive K2s services or a stopped Windows worker are reported as failures, including after an intentional `k2s stop`. Check `k2s status` and start K2s if it should be running.
 
 ## Disruption in networking
 When there is no internet access on the host machine or when container images cannot be pulled, it is recommended to restart the cluster networking in the following scenarios:

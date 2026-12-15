@@ -25,7 +25,7 @@ const (
 	albumLinux1Name = "albums-linux1"
 	albumLinux2Name = "albums-linux2"
 	albumsNamespace = "k2s"
-	albumsImageRepo = "shsk2s.azurecr.io/example.albums-golang-win"
+	albumsImageRepo = "ghcr.io/k2s-project/example.albums-golang-win"
 )
 
 var (

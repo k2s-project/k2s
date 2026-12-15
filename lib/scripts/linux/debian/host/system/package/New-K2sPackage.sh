@@ -59,14 +59,10 @@ esac
 [[ "$package_name" == *.zip ]] || { k2s_log ERROR "[Package] package name must end with .zip"; exit 1; }
 [[ "$package_name" != */* ]] || { k2s_log ERROR "[Package] package name must not contain path separators"; exit 1; }
 
-if [[ -n "$certificate" ]]; then
-  source "$script_dir/Sign-K2sPackage.sh"
-  k2s_initialize_signing || exit 1
-fi
-
 # Required tools and the Debian package providing each of them
-declare -A tool_packages=([zip]=zip [ctr]=containerd [sha256sum]=coreutils [apt-get]=apt [dpkg-query]=dpkg [dpkg-deb]=dpkg [gpg]=gpg [curl]=curl)
-required_tools=(zip sha256sum apt-get dpkg-query dpkg-deb ctr)
+declare -A tool_packages=([zip]=zip [unzip]=unzip [openssl]=openssl [osslsigncode]=osslsigncode [python3]=python3 [ctr]=containerd [sha256sum]=coreutils [apt-get]=apt [dpkg-query]=dpkg [dpkg-deb]=dpkg [gpg]=gpg [curl]=curl)
+required_tools=(zip unzip sha256sum apt-get dpkg-query dpkg-deb ctr)
+[[ -n "$certificate" ]] && required_tools+=(openssl osslsigncode python3)
 # The Kubernetes/CRI-O repository setup runs in download-only mode and needs gpg and curl installed on this host
 [[ "$offline" == true ]] && required_tools+=(gpg curl)
 find_missing_tools() {
@@ -94,6 +90,7 @@ if (( ${#missing_cmds[@]} > 0 )); then
       k2s_log INFO "[Package] Installation finished, re-checking required tools"
     else
       k2s_log ERROR "[Package] Online installation of the missing package(s) failed"
+      exit 1
     fi
     find_missing_tools
   else
@@ -104,6 +101,10 @@ if (( ${#missing_cmds[@]} > 0 )); then
     k2s_log ERROR "[Package] Install them manually, e.g.: sudo apt-get install -y ${missing_pkgs[*]:-zip containerd gpg curl}"
     exit 1
   fi
+fi
+if [[ -n "$certificate" ]]; then
+  source "$script_dir/Sign-K2sPackage.sh"
+  k2s_initialize_signing || exit 1
 fi
 nodeext_scripts="$K2S_INSTALL_DIR/cfg/nodeextension/$os_name/scripts"
 [[ -d "$nodeext_scripts" ]] || { k2s_log ERROR "[Package] unsupported OS '$os_name' (no $nodeext_scripts)"; exit 1; }

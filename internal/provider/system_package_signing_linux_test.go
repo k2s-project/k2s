@@ -18,6 +18,26 @@ import (
 )
 
 var _ = Describe("Linux package signing", func() {
+	It("installs missing tools before signed full-package initialization", func() {
+		output, aptLog := runFullPackagePreflight(true, false)
+		Expect(aptLog).To(ContainSubstring("install -y openssl osslsigncode python3 unzip"))
+		Expect(output).To(ContainSubstring("SIGNING_INITIALIZED"))
+		Expect(output).To(ContainSubstring("unsupported OS"))
+	})
+
+	It("does not install signing tools for unsigned packages and stops on APT failure", func() {
+		output, aptLog := runFullPackagePreflight(false, false)
+		Expect(aptLog).To(ContainSubstring("install -y unzip"))
+		Expect(aptLog).NotTo(ContainSubstring("osslsigncode"))
+		Expect(output).To(ContainSubstring("unsupported OS"))
+
+		output, aptLog = runFullPackagePreflight(true, true)
+		Expect(aptLog).To(ContainSubstring("update"))
+		Expect(aptLog).To(ContainSubstring("install -y openssl osslsigncode python3 unzip"))
+		Expect(output).To(ContainSubstring("Online installation of the missing package(s) failed"))
+		Expect(output).NotTo(ContainSubstring("SIGNING_INITIALIZED"))
+	})
+
 	It("signs Linux files individually and detects tampering and sidecar collisions", func() {
 		for _, tool := range []string{"bash", "openssl", "python3"} {
 			if _, err := exec.LookPath(tool); err != nil {
@@ -313,6 +333,70 @@ k2s_sign_windows_artifacts "$3/bin/WindowsNodeArtifacts.zip" "$4"`, "_", helper,
 		Expect(filepath.Join(dir, "escape.ps1")).NotTo(BeAnExistingFile())
 	})
 })
+
+func runFullPackagePreflight(signed, failAPT bool) (string, string) {
+	dir := GinkgoT().TempDir()
+	tools := filepath.Join(dir, "tools")
+	scripts := filepath.Join(dir, "scripts")
+	moduleDir := filepath.Join(dir, "lib", "modules", "linux", "common")
+	for _, path := range []string{tools, scripts, moduleDir} {
+		ExpectWithOffset(1, os.MkdirAll(path, 0700)).To(Succeed())
+	}
+	source, err := os.ReadFile(filepath.Join("..", "..", filepath.FromSlash(fullPackageScript)))
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	script := filepath.Join(scripts, "New-K2sPackage.sh")
+	ExpectWithOffset(1, os.WriteFile(script, source, 0700)).To(Succeed())
+	for path, content := range map[string]string{
+		filepath.Join(moduleDir, "logging.sh"):       `k2s_log() { printf '%s\n' "$*" >&2; }`,
+		filepath.Join(moduleDir, "validation.sh"):    "",
+		filepath.Join(scripts, "Sign-K2sPackage.sh"): `k2s_initialize_signing() { echo SIGNING_INITIALIZED; }`,
+		filepath.Join(tools, "id"):                   "#!/bin/bash\necho 0\n",
+		filepath.Join(tools, "apt-get"): `#!/bin/bash
+printf '%s\n' "$*" >> "$K2S_TEST_APT_LOG"
+if [[ "${K2S_TEST_APT_FAIL:-}" == 1 && " $* " == *" install "* ]]; then exit 1; fi
+if [[ " $* " == *" install "* ]]; then
+  for package in "$@"; do
+    case "$package" in
+      unzip|openssl|osslsigncode|python3)
+        printf '#!/bin/bash\nexit 0\n' > "$K2S_TEST_TOOLS/$package"
+        chmod +x "$K2S_TEST_TOOLS/$package" ;;
+    esac
+  done
+fi
+`,
+	} {
+		ExpectWithOffset(1, os.WriteFile(path, []byte(content), 0700)).To(Succeed())
+	}
+	for _, name := range []string{"dirname", "sort", "chmod"} {
+		path, err := exec.LookPath(name)
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		ExpectWithOffset(1, os.Symlink(path, filepath.Join(tools, name))).To(Succeed())
+	}
+	for _, name := range []string{"zip", "sha256sum", "dpkg-query", "dpkg-deb", "ctr"} {
+		ExpectWithOffset(1, os.WriteFile(filepath.Join(tools, name), []byte("#!/bin/bash\nexit 0\n"), 0700)).To(Succeed())
+	}
+	bash, err := exec.LookPath("bash")
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	args := []string{script, "--target-dir", dir, "--name", "test.zip"}
+	if signed {
+		args = append(args, "--certificate", filepath.Join(dir, "cert.pfx"))
+	}
+	cmd := exec.Command(bash, args...)
+	fail := "0"
+	if failAPT {
+		fail = "1"
+	}
+	logPath := filepath.Join(dir, "apt.log")
+	cmd.Env = environmentWithOverrides(map[string]string{
+		"PATH": tools, "K2S_INSTALL_DIR": dir, "K2S_TEST_TOOLS": tools,
+		"K2S_TEST_APT_LOG": logPath, "K2S_TEST_APT_FAIL": fail,
+	})
+	output, err := cmd.CombinedOutput()
+	ExpectWithOffset(1, err).To(HaveOccurred())
+	log, err := os.ReadFile(logPath)
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	return string(output), string(log)
+}
 
 func signingCommand(name string, args ...string) {
 	output, err := exec.Command(name, args...).CombinedOutput()

@@ -121,7 +121,7 @@ k2s system package --target-dir "C:\tmp" --name "k2s-complete.zip" --for-offline
 
 ## Linux full package signing
 
-Linux full, delta, node and node-delta package signing requires `openssl`, `osslsigncode`, `zip`, and `python3` on the packaging host. System delta creation also requires `unzip`. Install the missing tools before packaging, for example on Debian 13:
+Linux full, delta, node and node-delta package signing requires `openssl`, `osslsigncode`, `zip`, and `python3` on the packaging host. System delta creation also requires `unzip`. Linux full system package creation checks for `zip` and `unzip`, and, when signing is requested, for `openssl`, `osslsigncode` and `python3`. If any are missing, it attempts to install them online when run as root with APT; it fails if installation fails or a tool is still missing. This also applies when creating an offline installation package. Other package types require their tools to be installed beforehand. For example, on Debian 13:
 
 ```console
 sudo apt-get install openssl osslsigncode zip unzip python3

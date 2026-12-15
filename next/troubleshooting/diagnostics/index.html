@@ -3193,7 +3193,7 @@ SPDX-License-Identifier: Apache-2.0
 <p>To check the host and the cluster for known causes of problems, run:
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="go">k2s system check</span>
 </code></pre></div></p>
-<p>Each check prints <code>pass</code>, <code>warn</code>, <code>fail</code> or <code>skip</code> (when it does not apply to the setup) together with a hint on how to fix the problem. The command does not change anything on the system and exits with a non-zero exit code if at least one check fails, so it can also be used in scripts. Use <code>k2s system check -o json</code> for machine-readable output.</p>
+<p>Results show each check's topic and status as <code>pass</code>, <code>warn</code>, <code>fail</code> or <code>skip</code>, with hints for problems. Text and <abbr title="JavaScript Object Notation">JSON</abbr> use the same descriptions and messages. The command does not change anything on the system and exits with a non-zero exit code if at least one check fails, so it can also be used in scripts. Use <code>k2s system check -o json</code> for machine-readable output.</p>
 <table>
 <thead>
 <tr>
@@ -3223,9 +3223,35 @@ SPDX-License-Identifier: Apache-2.0
 <td><em>Windows</em>, <em>Linux</em></td>
 <td>Fails if the cluster <abbr title="Certificate Authority">CA</abbr>, the client certificate in the kubeconfig or the <abbr title="Application Programming Interface">API</abbr> server certificate has expired and warns if one expires within 30 days (renew them with <a href="../../user-guide/k2s-cli/#system-certificate-renew"><code>k2s system certificate renew --force</code></a>); skipped for build-only setups</td>
 </tr>
+<tr>
+<td><code>linux-service-crio</code>, <code>linux-service-kubelet</code>, <code>linux-service-k2s-httpproxy</code>, <code>linux-service-k2s-dnsproxy</code></td>
+<td><em>Linux</em></td>
+<td>Fail if the named host service is missing or not active; inspect its <code>systemctl status</code> and <code>journalctl</code> logs</td>
+</tr>
+<tr>
+<td><code>linux-kvm</code></td>
+<td><em>Linux</em></td>
+<td>Fails if <code>/dev/kvm</code> is missing, is not a character device or cannot be opened for reasons other than permissions</td>
+</tr>
+<tr>
+<td><code>linux-libvirt</code></td>
+<td><em>Linux</em></td>
+<td>Fails if the system libvirt connection is unavailable; check <code>libvirtd</code> or the modular libvirt services and sockets</td>
+</tr>
+<tr>
+<td><code>linux-worker-network</code></td>
+<td><em>Linux</em></td>
+<td>Fails if the <code>k2s-switch</code> libvirt network is missing or inactive</td>
+</tr>
+<tr>
+<td><code>linux-windows-worker</code></td>
+<td><em>Linux</em></td>
+<td>Fails if the managed Windows worker <abbr title="Virtual Machine">VM</abbr> is missing or not running</td>
+</tr>
 </tbody>
 </table>
 <p>The <abbr title="Application Programming Interface">API</abbr> server certificate can only be checked while the cluster is running.</p>
+<p>Linux KVM, libvirt, network and Windows worker checks are skipped on Linux-only setups. A check that cannot be evaluated because of permissions is skipped with a reason; access to <code>/dev/kvm</code> is checked for the current user, not the <abbr title="Virtual Machine">VM</abbr> process, and the worker state file is normally readable only by root. The command does not elevate privileges. Inactive K2s services or a stopped Windows worker are reported as failures, including after an intentional <code>k2s stop</code>. Check <code>k2s status</code> and start K2s if it should be running.</p>
 <h2 id="disruption-in-networking">Disruption in networking</h2>
 <p>When there is no internet access on the host machine or when container images cannot be pulled, it is recommended to restart the cluster networking in the following scenarios:</p>
 <ul>

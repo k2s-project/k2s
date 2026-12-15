@@ -5500,6 +5500,32 @@ implementation-specific READMEs.</p>
 <p>On Linux hosts, run the command with <code>sudo</code>. The path of the created zip is printed when the dump is complete. See <a href="../../troubleshooting/diagnostics/#dumping-k2s-debug-information">Dumping K2s Debug Information</a>.</p>
 <h3 id="system-check">system check</h3>
 <p>Run read-only health checks for known causes of problems and print <code>pass</code>, <code>warn</code>, <code>fail</code> or <code>skip</code> for each, together with a suggested fix. Nothing on the system is changed. The command exits with a non-zero exit code if at least one check fails. See <a href="../../troubleshooting/diagnostics/#running-health-checks">Running Health Checks</a> for the list of checks.</p>
+<table>
+<thead>
+<tr>
+<th>Status</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>pass</code></td>
+<td>No problem found</td>
+</tr>
+<tr>
+<td><code>warn</code></td>
+<td>Problem that may cause issues</td>
+</tr>
+<tr>
+<td><code>fail</code></td>
+<td>Problem likely to break the cluster</td>
+</tr>
+<tr>
+<td><code>skip</code></td>
+<td>Not applicable or could not be evaluated</td>
+</tr>
+</tbody>
+</table>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a><span class="go">k2s system check [flags]</span>
 </code></pre></div>
 <table>

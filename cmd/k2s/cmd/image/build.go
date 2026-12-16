@@ -115,7 +115,7 @@ func addInitFlagsForBuildCommand(cmd *cobra.Command) {
 	cmd.Flags().StringP(inputFolderFlagName, inputFolderShortHand, defaultInputFolder, "Directory with the build context")
 	cmd.Flags().StringP(dockerfileFlagName, dockerfileShortHand, defaultDockerfile, "Location of the dockerfile. ")
 	cmd.Flags().BoolP(windowsFlagName, "w", defaultWindowsFlag, "Build a Windows container image")
-	cmd.Flags().BoolP(pushFlagName, pushShortHand, defaultPushFlag, "Push to private registry (--image-name must be named accordingly! e.g k2s.registry.local/<myimage>, shsk2s.azurecr.io/<myimage>)")
+	cmd.Flags().BoolP(pushFlagName, pushShortHand, defaultPushFlag, "Push to registry (--image-name must be named accordingly! e.g k2s.registry.local/<myimage>, ghcr.io/k2s-project/<myimage>)")
 	cmd.Flags().StringP(imageNameFlagName, imageNameShortHand, defaultImageNameToBeBuilt, "Name of the image")
 	cmd.Flags().StringP(imageTagFlagName, imageTagShortHand, defaultImageNameToBeBuilt, "Tag of the image")
 	cmd.Flags().StringSlice(buildArgsFlagName, defaultBuildArgs, "Build arguments needed to build the container image.")

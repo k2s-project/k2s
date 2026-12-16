@@ -947,7 +947,6 @@ Describe 'openssl in the control-plane base image' -Tag 'unit', 'ci', 'webhook-a
             Mock Get-BuildahDebPackagesPath { 'C:\k\buildah' }
             Mock Get-BuildahDebPackagesFromInternet {}
             Mock Install-BuildahDebPackages {}
-            Mock Get-RegistryToken { 'token' }
             Mock Copy-ToRemoteComputerViaUserAndPwd {}
             Mock Set-CrioOfflineImageRetention {}
             Mock Install-CliToolsOnKubeMaster {}

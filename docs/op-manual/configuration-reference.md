@@ -170,8 +170,8 @@ The loopback adapter provides a stable network path between the Windows host and
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `defaultRegistry` | `shsk2s.azurecr.io` | Default container registry |
-| `mirrorRegistries` | Array | Registry mirror mappings |
+| `defaultRegistry` | `ghcr.io/k2s-project` | Default container registry |
+| `mirrorRegistries` | `[]` | Optional registry mirror mappings |
 
 Mirror registries allow redirecting image pulls from public registries to private mirrors:
 
@@ -180,7 +180,7 @@ Mirror registries allow redirecting image pulls from public registries to privat
   {
     "registry": "docker.io",
     "server": "registry-1.docker.io",
-    "mirror": "shsk2s.azurecr.io"
+    "mirror": "my-mirror.example.com"
   }
 ]
 ```
@@ -228,7 +228,7 @@ The containerd template at `cfg\containerd\config.toml.template` is processed du
 |-------------|-------------|
 | `%BEST-DRIVE%` | Installation drive letter |
 | `%INSTALLATION_DIRECTORY%` | K2s installation path |
-| `%CONTAINERD_TOKEN%` | Authentication token for the default registry |
+| `%DEFAULT_REGISTRY%` | Default container registry from `cfg/config.json` |
 
 Notable configuration features in the template:
 

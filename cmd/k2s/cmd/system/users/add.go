@@ -32,7 +32,9 @@ func newAddCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add",
 		Short: "Grants a Windows user access to K2s (host only)",
-		RunE:  run,
+		Long: "Grants a Windows user control-plane access and Kubernetes authentication.\n" +
+			"Not supported on Linux hosts.",
+		RunE: run,
 	}
 
 	cmd.Flags().StringP(userNameFlag, "u", "", "Windows user name, e.g. 'john-doe' or 'john-does-domain\\john-doe'")
@@ -60,6 +62,14 @@ func run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	if !users.OSSupportsAdmission() {
+		return &common.CmdFailure{
+			Severity: common.SeverityWarning,
+			Code:     "users-add-not-supported",
+			Message: "Adding K2s users is not supported on Linux hosts. No changes were made.\n" +
+				"Manage Linux accounts and sudo permissions through the OS; configure Kubernetes authentication and RBAC separately.",
+		}
+	}
 	ctx := cmd.Context().Value(common.ContextKeyCmdContext).(*common.CmdContext)
 	k2sConfig := ctx.Config()
 

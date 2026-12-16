@@ -102,9 +102,8 @@ function Invoke-DownloadWindowsImages($downloadsBaseDirectory, $Proxy) {
         # this artifact bundle can be built on one Windows build and reused (see
         # ReuseDailyPackage) to install nodes on a different one, and Windows container
         # images are matched by exact OS build, not just CPU architecture. Bounded with a
-        # timeout because at least one registry in use here (shsk2s.azurecr.io) is known to
-        # have multi-arch manifest issues (see CLAUDE.md) and has been observed to hang this
-        # pull indefinitely, with no built-in timeout of its own.
+        # timeout because multi-arch Windows image pulls have no built-in timeout in nerdctl
+        # and can otherwise hang indefinitely.
         $ErrorActionPreference = 'Continue'
         $pullTimeoutSeconds = 600
         $pullJob = Start-Job -ScriptBlock {

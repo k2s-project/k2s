@@ -191,6 +191,8 @@ Linux provider implementations (`*_linux.go`) never import `internal/providers/p
 
 ### Linux Host Capability Status
 
+`k2s system users add` is not supported on Linux hosts: host access is managed through Linux accounts and sudo, and Kubernetes authentication is configured separately.
+
 The following operations are **not yet available** on Linux hosts and return an unsupported/not-implemented error:
 
 | Area | Operation |

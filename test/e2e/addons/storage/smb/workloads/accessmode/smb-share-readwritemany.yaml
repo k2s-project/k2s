@@ -30,7 +30,7 @@ spec:
       terminationGracePeriodSeconds: 10
       containers:
         - name: smb-share-test-windows1
-          image: shsk2s.azurecr.io/diskwriter:v1.2.0
+          image: ghcr.io/k2s-project/diskwriter:v1.2.0
           command:
             - "diskwriter.exe"
             - "-outfile"
@@ -72,7 +72,7 @@ spec:
       terminationGracePeriodSeconds: 10
       containers:
         - name: smb-share-test-windows1
-          image: shsk2s.azurecr.io/diskwriter:v1.2.0
+          image: ghcr.io/k2s-project/diskwriter:v1.2.0
           command:
             - "diskwriter.exe"
             - "-outfile"

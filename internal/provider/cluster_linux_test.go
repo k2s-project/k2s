@@ -43,10 +43,20 @@ var _ = Describe("toPodStatus", Label("unit"), func() {
 		},
 		Entry("all containers running and ready",
 			`{"metadata":{"creationTimestamp":"2026-01-01T11:00:00Z"},"spec":{"containers":[{"name":"a"},{"name":"b"}]},
-			"status":{"phase":"Running","containerStatuses":[
+			"status":{"phase":"Running","conditions":[{"type":"PodScheduled","status":"True"},{"type":"Ready","status":"True"}],"containerStatuses":[
 				{"ready":true,"restartCount":1,"state":{"running":{}}},
 				{"ready":true,"restartCount":2,"state":{"running":{}}}]}}`,
 			"Running", "2/2", "3", true),
+		Entry("all containers ready but Pod Ready condition false",
+			`{"metadata":{"creationTimestamp":"2026-01-01T11:00:00Z"},"spec":{"containers":[{"name":"a"}]},
+			"status":{"phase":"Running","conditions":[{"type":"Ready","status":"False"}],"containerStatuses":[
+				{"ready":true,"restartCount":0,"state":{"running":{}}}]}}`,
+			"Running", "1/1", "0", false),
+		Entry("all containers ready but Pod Ready condition missing",
+			`{"metadata":{"creationTimestamp":"2026-01-01T11:00:00Z"},"spec":{"containers":[{"name":"a"}]},
+			"status":{"phase":"Running","containerStatuses":[
+				{"ready":true,"restartCount":0,"state":{"running":{}}}]}}`,
+			"Running", "1/1", "0", false),
 		Entry("container running but not ready",
 			`{"metadata":{"creationTimestamp":"2026-01-01T11:00:00Z"},"spec":{"containers":[{"name":"a"}]},
 			"status":{"phase":"Running","containerStatuses":[{"ready":false,"restartCount":22,"state":{"running":{}}}]}}`,

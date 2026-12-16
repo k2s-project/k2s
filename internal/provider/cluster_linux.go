@@ -25,7 +25,11 @@ type linuxClusterProvider struct {
 	stdWriter  output.StreamWriter
 }
 
-const podPhaseRunning = "Running"
+const (
+	podPhaseRunning     = "Running"
+	podConditionReady   = "Ready"
+	conditionStatusTrue = "True"
+)
 
 var systemPodNamespaces = []string{"kube-flannel", "kube-system"}
 
@@ -261,8 +265,12 @@ type k8sPodItem struct {
 		} `json:"containers"`
 	} `json:"spec"`
 	Status struct {
-		Phase             string `json:"phase"`
-		PodIP             string `json:"podIP"`
+		Phase      string `json:"phase"`
+		PodIP      string `json:"podIP"`
+		Conditions []struct {
+			Type   string `json:"type"`
+			Status string `json:"status"`
+		} `json:"conditions"`
 		ContainerStatuses []struct {
 			Ready        bool `json:"ready"`
 			RestartCount int  `json:"restartCount"`
@@ -301,7 +309,7 @@ func gatherPodStatus() ([]PodStatus, error) {
 	return pods, nil
 }
 
-// toPodStatus treats a Pod as running only when all of its containers are running and ready.
+// toPodStatus treats a Pod as running only when its Ready condition is True and all of its containers are running and ready.
 func toPodStatus(p k8sPodItem, now time.Time) PodStatus {
 	total := len(p.Spec.Containers)
 	ready := 0
@@ -331,7 +339,7 @@ func toPodStatus(p k8sPodItem, now time.Time) PodStatus {
 		Node:      p.Spec.NodeName,
 		Ready:     fmt.Sprintf("%d/%d", ready, total),
 		Restarts:  fmt.Sprintf("%d", restarts),
-		IsRunning: p.Status.Phase == podPhaseRunning && allContainersRunning && ready == total,
+		IsRunning: p.Status.Phase == podPhaseRunning && allContainersRunning && ready == total && isPodReady(p),
 	}
 
 	if created, err := time.Parse(time.RFC3339, p.Metadata.CreationTimestamp); err == nil {
@@ -339,6 +347,15 @@ func toPodStatus(p k8sPodItem, now time.Time) PodStatus {
 	}
 
 	return pod
+}
+
+func isPodReady(p k8sPodItem) bool {
+	for _, cond := range p.Status.Conditions {
+		if cond.Type == podConditionReady {
+			return cond.Status == conditionStatusTrue
+		}
+	}
+	return false
 }
 
 func containerStateReason(waiting, terminated *k8sContainerStateReason) string {

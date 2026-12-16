@@ -590,6 +590,7 @@ Describe 'Get-PodStatus' -Tag 'unit', 'ci' {
                         restartCount = 5
                         ready        = $true
                     }
+                    conditions        = [PSCustomObject]@{ type = 'PodScheduled'; status = 'True' }, [PSCustomObject]@{ type = 'Ready'; status = 'True' }
                 }
                 spec   = [PSCustomObject]@{
                     containers = [PSCustomObject]@{}, [PSCustomObject]@{}
@@ -622,6 +623,42 @@ Describe 'Get-PodStatus' -Tag 'unit', 'ci' {
         It 'returns all containers ready' {
             InModuleScope $moduleName {
                 $result.Ready | Should -Be '2/2'
+            }
+        }
+    }
+
+    Context 'all containers ready and running, but Pod Ready condition not True' {
+        BeforeAll {
+            $json = [PSCustomObject]@{
+                status = [PSCustomObject]@{
+                    containerStatuses = [PSCustomObject]@{
+                        state        = [PSCustomObject]@{
+                            'running' = ''
+                        }
+                        restartCount = 0
+                        ready        = $true
+                    }
+                    conditions        = [PSCustomObject]@{ type = 'Ready'; status = 'False' }
+                }
+                spec   = [PSCustomObject]@{
+                    containers = [PSCustomObject]@{}
+                }
+            }
+
+            InModuleScope $moduleName -Parameters @{json = $json } {
+                $script:result = Get-PodStatus -JsonNode $json
+            }
+        }
+
+        It 'returns Pod not running' {
+            InModuleScope $moduleName {
+                $result.IsRunning | Should -BeFalse
+            }
+        }
+
+        It 'returns all containers ready' {
+            InModuleScope $moduleName {
+                $result.Ready | Should -Be '1/1'
             }
         }
     }

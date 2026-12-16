@@ -245,6 +245,13 @@ function Get-PodStatus {
 
             $isRunning = $false
         }
+
+        $podReadyCondition = $JsonNode.status.conditions | Where-Object { $_.type -eq 'Ready' } | Select-Object -First 1
+        if ($null -eq $podReadyCondition -or $podReadyCondition.status -ne 'True') {
+            Write-Log 'Pod Ready condition is not True'
+
+            $isRunning = $false
+        }
     }
     else {
         $isRunning = $false

@@ -15,7 +15,7 @@ export K2S_INSTALL_DIR
 export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 
-tools=(jq unzip flock ssh ssh-keygen ip ss sysctl modprobe chattr lsattr fuser)
+tools=(jq unzip flock ssh ssh-keygen ip ss sysctl modprobe chattr lsattr fuser openssl sudo)
 missing=()
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
@@ -50,7 +50,8 @@ compgen -G "$work/packages/debian13/prereqs/*.deb" >/dev/null || { k2s_log ERROR
 # Install only what is needed: the package providing a missing tool plus bundled packages that are not installed yet
 # (new dependencies). Packages already installed are never touched, so base system libraries are not replaced.
 declare -A tool_package=([jq]=jq [unzip]=unzip [flock]=util-linux [ssh]=openssh-client [ssh-keygen]=openssh-client
-  [ip]=iproute2 [ss]=iproute2 [sysctl]=procps [modprobe]=kmod [chattr]=e2fsprogs [lsattr]=e2fsprogs [fuser]=psmisc)
+  [ip]=iproute2 [ss]=iproute2 [sysctl]=procps [modprobe]=kmod [chattr]=e2fsprogs [lsattr]=e2fsprogs [fuser]=psmisc
+  [openssl]=openssl [sudo]=sudo)
 declare -A wanted=()
 for tool in "${missing[@]}"; do wanted["${tool_package[$tool]}"]=1; done
 debs=()

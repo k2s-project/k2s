@@ -239,7 +239,23 @@ done
 artifacts_dir="$(mktemp -d "${TMPDIR:-/tmp}/k2s-linuxnode-artifacts.XXXXXX")"
 signing_work=""
 kubeadm_dir=""
-trap 'rm -rf "$stage" "$artifacts_dir"; [[ -z "$signing_work" ]] || rm -rf "$signing_work"; [[ -z "$kubeadm_dir" ]] || rm -rf "$kubeadm_dir"' EXIT
+apt_snapshot_dir=""
+apt_snapshot_manifest=""
+apt_config_path=""
+apt_state_dir=""
+apt_lock_acquired=false
+restore_host_apt_files() {
+  [[ -n "$apt_snapshot_manifest" ]] || return 0
+  while read -r state path; do
+    if [[ "$state" == "1" ]]; then
+      mkdir -p "$(dirname "$path")"
+      cp -a -- "$apt_snapshot_dir$path" "$path"
+    else
+      rm -f -- "$path"
+    fi
+  done < "$apt_snapshot_manifest"
+}
+trap 'restore_host_apt_files; [[ "$apt_lock_acquired" == true ]] && flock -u 9 2>/dev/null || true; exec 9>&-; rm -rf "$stage" "$artifacts_dir"; [[ -z "$signing_work" ]] || rm -rf "$signing_work"; [[ -z "$kubeadm_dir" ]] || rm -rf "$kubeadm_dir"; [[ -z "$apt_snapshot_dir" ]] || rm -rf "$apt_snapshot_dir"' EXIT
 if [[ -n "$certificate" ]]; then
   signing_work="$(mktemp -d "${TMPDIR:-/tmp}/k2s-signing.XXXXXX")"
   k2s_prepare_signing_verification "$signing_work" || exit 1
@@ -249,6 +265,50 @@ pkg_dir="$artifacts_dir/packages/$os_name"
 download_offline_artifacts() {
 mkdir -p "$pkg_dir/kubernetes" "$pkg_dir/buildah" "$artifacts_dir/images"
 export K2S_PACKAGE_DOWNLOAD_ONLY=true
+
+# Package creation must not change the host APT configuration or use packages
+# already installed on the packaging host as implicit dependencies.
+k2s_require_command flock
+exec 9>/run/lock/k2s-node-package.lock
+flock -x 9
+apt_lock_acquired=true
+apt_snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/k2s-apt-snapshot.XXXXXX")"
+apt_snapshot_manifest="$apt_snapshot_dir/manifest"
+: > "$apt_snapshot_manifest"
+for apt_path in \
+  /etc/apt/apt.conf.d/10sandbox-for-k2s \
+  /etc/apt/apt.conf.d/90k2s-proxy \
+  /etc/apt/apt.conf.d/95k2s-proxy \
+  /etc/apt/sources.list.d/kubernetes.list \
+  /etc/apt/sources.list.d/cri-o.list \
+  /etc/apt/sources.list.d/nvidia-container-toolkit.list \
+  /usr/share/keyrings/kubernetes-apt-keyring.gpg \
+  /usr/share/keyrings/cri-o-apt-keyring.gpg \
+  /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg; do
+  if [[ -e "$apt_path" || -L "$apt_path" ]]; then
+    mkdir -p "$apt_snapshot_dir$(dirname "$apt_path")"
+    cp -a -- "$apt_path" "$apt_snapshot_dir$apt_path"
+    printf '1 %s\n' "$apt_path" >> "$apt_snapshot_manifest"
+  else
+    printf '0 %s\n' "$apt_path" >> "$apt_snapshot_manifest"
+  fi
+done
+
+apt_state_dir="$(mktemp -d "${TMPDIR:-/tmp}/k2s-apt-state.XXXXXX")"
+trap 'restore_host_apt_files; [[ "$apt_lock_acquired" == true ]] && flock -u 9 2>/dev/null || true; exec 9>&-; rm -rf "$stage" "$artifacts_dir" "$apt_state_dir" "$apt_snapshot_dir"; [[ -z "$signing_work" ]] || rm -rf "$signing_work"; [[ -z "$kubeadm_dir" ]] || rm -rf "$kubeadm_dir"' EXIT
+mkdir -p "$apt_state_dir/lists/partial" "$apt_state_dir/cache/archives/partial"
+: > "$apt_state_dir/status"
+apt_config_path="$apt_state_dir/apt.conf"
+printf 'Dir::State::status "%s";\nDir::State::extended_states "%s";\nDir::State::lists "%s";\nDir::Cache "%s";\nDir::Cache::archives "%s";\n' \
+  "$apt_state_dir/status" \
+  "$apt_state_dir/extended_states" \
+  "$apt_state_dir/lists" \
+  "$apt_state_dir/cache" \
+  "$apt_state_dir/cache/archives" > "$apt_config_path"
+chmod 600 "$apt_config_path"
+export APT_CONFIG="$apt_config_path"
+export K2S_APT_CONFIG="$apt_config_path"
+
 k2s_log INFO "[Package] Downloading Kubernetes packages ($k8s_version)"
 bash "$nodeext_scripts/download-k8s-packages.sh" "$pkg_dir/kubernetes" "$k8s_version" "$proxy"
 k2s_log INFO "[Package] Downloading buildah packages"
@@ -352,7 +412,7 @@ flannel_images="$(grep -Eo 'docker\.io/flannel/[A-Za-z0-9_./-]+:[A-Za-z0-9_.-]+'
 images+=$'\n'"$flannel_images"
 # The ClusterIP webhook is deployed during install, so its image must be bundled for offline installs
 webhook_manifest="$K2S_INSTALL_DIR/lib/manifests/clusterip-webhook/deployment.yaml"
-webhook_images="$(grep -Eo 'shsk2s\.azurecr\.io/clusterip-webhook:[A-Za-z0-9_.-]+' "$webhook_manifest" | sort -u)"
+webhook_images="$(grep -Eo 'ghcr\.io/k2s-project/clusterip-webhook:[A-Za-z0-9_.-]+' "$webhook_manifest" | sort -u)"
 [[ -n "$webhook_images" ]] || { k2s_log ERROR "[Package] no clusterip-webhook image found in $webhook_manifest"; exit 1; }
 images+=$'\n'"$webhook_images"
 if [[ "$include_gpu" == true && -f "$K2S_INSTALL_DIR/addons/gpu-node/addon.manifest.yaml" ]]; then

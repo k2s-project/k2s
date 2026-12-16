@@ -146,7 +146,6 @@ if [[ "$offline_mode" == true ]]; then
   # suites check SYSTEM_OFFLINE_MODE (exported above) at runtime and skip the
   # individual internet-dependent specs via Skip("Offline-Mode").
   echo "Offline mode: internet-dependent specs skip themselves at runtime via SYSTEM_OFFLINE_MODE"
-  exclude_terms+=("internet-required")
 fi
 if [[ -n "$exclude_tags" ]]; then
   IFS=',' read -ra excluded <<< "$exclude_tags"

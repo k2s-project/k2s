@@ -28,8 +28,6 @@ if [ -z "$PROXY" ] && grep -qi 'http_proxy' /etc/environment; then
     PROXY=$(grep -i 'http_proxy' /etc/environment | awk -F'=' '{print $2}' | tr -d '"')
 fi
 
-echo "Proxy detected: $PROXY"
-
 # Set curl proxy option if proxy is set
 CURL_PROXY_OPT=""
 if [ -n "$PROXY" ]; then
@@ -64,9 +62,10 @@ if ! command -v yq &> /dev/null; then
     fi
     yq_work="$(mktemp -d)"
     trap 'rm -rf "$yq_work"' EXIT
+    chmod 700 "$yq_work"
     fetch_tool "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${ARCH}" "$yq_work/yq_linux_${ARCH}"
     sudo mv "$yq_work/yq_linux_${ARCH}" /usr/local/bin/yq
-    rmdir "$yq_work"
+    rm -rf "$yq_work"
     trap - EXIT
     sudo chmod +x /usr/local/bin/yq
     yq --version

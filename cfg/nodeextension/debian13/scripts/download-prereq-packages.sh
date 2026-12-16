@@ -16,7 +16,7 @@
 
 PREREQ_DEB_PACKAGES_PATH="${1:?Argument missing: PrereqDebPackagesPath}"
 PROXY="${2:-}"
-PACKAGES=(jq unzip openssh-client util-linux iproute2 procps kmod e2fsprogs psmisc)
+PACKAGES=(jq unzip openssh-client util-linux iproute2 procps kmod e2fsprogs psmisc openssl sudo)
 
 log_info() {
     echo "[PrereqPkg] $1"
@@ -103,10 +103,12 @@ for package in "${PACKAGES[@]}"; do
     download_dependencies "$package" || exit 1
 done
 
-if ! ls "$PREREQ_DEB_PACKAGES_PATH"/jq_*.deb "$PREREQ_DEB_PACKAGES_PATH"/unzip_*.deb >/dev/null 2>&1; then
-    log_info "ERROR: required packages were not downloaded"
-    exit 1
-fi
+for package in "${PACKAGES[@]}"; do
+    if ! ls "$PREREQ_DEB_PACKAGES_PATH/${package}_*.deb" >/dev/null 2>&1; then
+        log_info "ERROR: required package was not downloaded: $package"
+        exit 1
+    fi
+done
 
 log_info "Total packages: $(ls "$PREREQ_DEB_PACKAGES_PATH"/*.deb | wc -l)"
 log_info "Finished downloading host prerequisite packages successfully"

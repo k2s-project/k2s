@@ -631,17 +631,17 @@ Describe 'Get-PodStatus' -Tag 'unit', 'ci' {
         BeforeAll {
             $json = [PSCustomObject]@{
                 status = [PSCustomObject]@{
-                    containerStatuses = [PSCustomObject]@{
-                        state        = [PSCustomObject]@{
-                            'running' = ''
-                        }
-                        restartCount = 0
-                        ready        = $true
-                    }
-                    conditions        = [PSCustomObject]@{ type = 'Ready'; status = 'False' }
+                    containerStatuses = @([PSCustomObject]@{
+                            state        = [PSCustomObject]@{
+                                'running' = ''
+                            }
+                            restartCount = 0
+                            ready        = $true
+                        })
+                    conditions        = @([PSCustomObject]@{ type = 'Ready'; status = 'False' })
                 }
                 spec   = [PSCustomObject]@{
-                    containers = [PSCustomObject]@{}
+                    containers = @([PSCustomObject]@{})
                 }
             }
 

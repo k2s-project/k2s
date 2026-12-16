@@ -23,7 +23,7 @@ spec:
     spec:
       containers:
         - name: albums
-          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0
+          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0 #windows_image
           ports:
             - containerPort: 80
           env:
@@ -69,7 +69,7 @@ spec:
     spec:
       containers:
         - name: albums
-          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0
+          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0 #windows_image
           ports:
             - containerPort: 80
           env:
@@ -115,7 +115,7 @@ spec:
     spec:
       containers:
         - name: albums
-          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0
+          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0 #windows_image
           ports:
             - containerPort: 80
           env:
@@ -161,7 +161,7 @@ spec:
     spec:
       containers:
         - name: albums
-          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0
+          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0 #windows_image
           ports:
             - containerPort: 80
           env:
@@ -207,7 +207,7 @@ spec:
     spec:
       containers:
         - name: albums
-          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0
+          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0 #windows_image
           ports:
             - containerPort: 80
           env:
@@ -253,7 +253,7 @@ spec:
     spec:
       containers:
         - name: albums
-          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0
+          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0 #windows_image
           ports:
             - containerPort: 80
           env:
@@ -299,7 +299,7 @@ spec:
     spec:
       containers:
         - name: albums
-          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0
+          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0 #windows_image
           ports:
             - containerPort: 80
           env:
@@ -345,9 +345,9 @@ spec:
     spec:
       containers:
         - name: albums
-          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0
+          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0 #windows_image
           ports:
-            - containerPort: 80
+            - containerPort: 80 
           env:
             - name: PORT
               value: "80"
@@ -391,7 +391,7 @@ spec:
     spec:
       containers:
         - name: albums
-          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0
+          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0 #windows_image
           ports:
             - containerPort: 80
           env:
@@ -437,7 +437,7 @@ spec:
     spec:
       containers:
         - name: albums
-          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0
+          image: shsk2s.azurecr.io/example.albums-golang-win:v1.5.0 #windows_image
           ports:
             - containerPort: 80
           env:

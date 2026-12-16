@@ -62,8 +62,12 @@ if ! command -v yq &> /dev/null; then
     elif [[ "$ARCH" == "aarch64" ]]; then
         ARCH="arm64"
     fi
-    fetch_tool "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${ARCH}" "/tmp/yq_linux_${ARCH}"
-    sudo mv "/tmp/yq_linux_${ARCH}" /usr/local/bin/yq
+    yq_work="$(mktemp -d)"
+    trap 'rm -rf "$yq_work"' EXIT
+    fetch_tool "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${ARCH}" "$yq_work/yq_linux_${ARCH}"
+    sudo mv "$yq_work/yq_linux_${ARCH}" /usr/local/bin/yq
+    rmdir "$yq_work"
+    trap - EXIT
     sudo chmod +x /usr/local/bin/yq
     yq --version
 else

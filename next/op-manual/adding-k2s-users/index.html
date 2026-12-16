@@ -1375,6 +1375,28 @@ You're not viewing the latest release version.
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#linux-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux Hosts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#windows-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Windows Hosts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#granting-access-to-k2s" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2978,6 +3000,28 @@ You're not viewing the latest release version.
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#linux-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Linux Hosts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#windows-hosts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Windows Hosts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#granting-access-to-k2s" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3153,6 +3197,9 @@ SPDX-License-Identifier: Apache-2.0
 -->
 
 <h1 id="adding-k2s-users">Adding <em>K2s</em> Users</h1>
+<h2 id="linux-hosts">Linux Hosts</h2>
+<p><code>k2s system users add</code> is not supported on Linux hosts: host access is managed through Linux accounts and sudo, and Kubernetes authentication is configured separately.</p>
+<h2 id="windows-hosts">Windows Hosts</h2>
 <p>A <em>K2s</em> user is a <em>Windows</em> user that:</p>
 <ul>
 <li>has administrative access to the <em><abbr title="Kubernetes">K8s</abbr></em> nodes (<abbr title="Authentication">authN</abbr>/<abbr title="Authorization">authZ</abbr>)</li>

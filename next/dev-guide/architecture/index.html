@@ -3757,6 +3757,7 @@ SPDX-License-Identifier: Apache-2.0
 <li>Operations not available on the current platform should return an error created by <code>provider.NotSupportedError(...)</code>, which matches <code>provider.ErrNotSupported</code> via <code>errors.Is</code>.</li>
 </ol>
 <h3 id="linux-host-capability-status">Linux Host Capability Status</h3>
+<p><code>k2s system users add</code> is not supported on Linux hosts: host access is managed through Linux accounts and sudo, and Kubernetes authentication is configured separately.</p>
 <p>The following operations are <strong>not yet available</strong> on Linux hosts and return an unsupported/not-implemented error:</p>
 <table>
 <thead>

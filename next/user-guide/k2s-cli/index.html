@@ -5638,6 +5638,7 @@ Windows worker. If the Windows worker is not running, it is updated on the next 
 </code></pre></div>
 <h3 id="system-users-add">system users add</h3>
 <p>Grant a Windows user access to the <em>K2s</em> cluster.</p>
+<p>Not supported on Linux hosts: host access is managed through Linux accounts and sudo, and Kubernetes authentication is configured separately.</p>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-48-1" name="__codelineno-48-1" href="#__codelineno-48-1"></a><span class="go">k2s system users add [flags]</span>
 </code></pre></div>
 <table>

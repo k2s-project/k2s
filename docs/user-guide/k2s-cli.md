@@ -681,6 +681,13 @@ On Linux hosts, run the command with `sudo`. The path of the created zip is prin
 
 Run read-only health checks for known causes of problems and print `pass`, `warn`, `fail` or `skip` for each, together with a suggested fix. Nothing on the system is changed. The command exits with a non-zero exit code if at least one check fails. See [Running Health Checks](../troubleshooting/diagnostics.md#running-health-checks) for the list of checks.
 
+| Status | Meaning |
+|--------|---------|
+| `pass` | No problem found |
+| `warn` | Problem that may cause issues |
+| `fail` | Problem likely to break the cluster |
+| `skip` | Not applicable or could not be evaluated |
+
 ```console
 k2s system check [flags]
 ```
@@ -758,6 +765,8 @@ k2s system proxy override ls
 ### system users add
 
 Grant a Windows user access to the *K2s* cluster.
+
+Not supported on Linux hosts: host access is managed through Linux accounts and sudo, and Kubernetes authentication is configured separately.
 
 ```console
 k2s system users add [flags]

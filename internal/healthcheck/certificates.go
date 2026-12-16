@@ -60,7 +60,7 @@ func NewCertificatesCheck(config CertificatesCheckConfig) Check {
 
 	return Check{
 		Name:        "cluster-certificates",
-		Description: "Cluster certificates are valid",
+		Description: "Cluster certificates",
 		Run: func() Outcome {
 			return checkCertificates(config)
 		},

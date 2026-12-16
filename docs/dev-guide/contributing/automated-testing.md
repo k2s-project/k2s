@@ -263,7 +263,7 @@ No preinstalled `k2s.exe`, K2s checkout, Ginkgo or Pester is needed. The
 Stop Docker Desktop/Engine. Start with no existing K2s installation, Hyper-V
 VMs, external virtual switches or `C:\k2s` staging folder. Allow downloads
 and registry access from the host and nested VM, including the configured
-`shsk2s.azurecr.io` registry. Ensure host/VPN/cloud networks do not overlap the
+`ghcr.io/k2s-project` registry. Ensure host/VPN/cloud networks do not overlap the
 subnets in `cfg/config.json` (by default `172.19.1.0/24`, `172.20.0.0/16`,
 `172.21.0.0/16` and `172.22.1.0/24`). Preserve GitHub runner connectivity when
 K2s creates switches and changes DNS/routing. K2s uses internal switches/NAT;
@@ -471,9 +471,9 @@ The preceding example would execute all *PowerShell*-based tests tagged with `un
     See [Commonly Used Tags](tags-labels.md#commonly-used-tags) for commonly used labels/tags.
 
 ## Native Linux Host: execute_all_tests.sh
-On a native *Linux* host, `test/execute_all_tests.sh` runs the *Ginkgo* e2e suites labelled `linux-host`, i.e. the suites verified on *Linux*. Without `--tags`, all of them run; `--tags` (any of the given labels) and `--exclude-tags` narrow the selection. To run a suite on *Linux* hosts, add the `linux-host` label to its `RunSpecs` call.
+On a native *Linux* host, `test/execute_all_tests.sh` runs the *Ginkgo* e2e suites labelled `linux-host`, i.e. the suites verified to also run on *Linux* in addition to *Windows*. Without `--tags`, all of them run; `--tags` (any of the given labels) and `--exclude-tags` narrow the selection. Packages are filtered before compilation; any excluded label skips the whole package, matching the PowerShell runner. To run a suite on *Linux* hosts, add the `linux-host` label to its `RunSpecs` call.
 
-Prerequisites: an installed *K2s* cluster, the `k2s` CLI built at the repository root (`./build.sh`), `kubectl`, and *Go* in `/usr/local/go`. Like `execute_all_tests.ps1`, the script does not start or stop the cluster; select suites that match its state, e.g. with the `system-running` or `system-stopped` label. Run the script as root, because several suites change the cluster:
+Prerequisites: the `k2s` CLI built at the repository root (`./build.sh`) and *Go* in `/usr/local/go`. Installed-cluster suites also require `kubectl`. Like `execute_all_tests.ps1`, the script does not start or stop the cluster; select suites that match its state, e.g. with the `system-running` or `system-stopped` label. Run the script as root, because several suites change the cluster:
 
 ```console
 sudo bash ./test/execute_all_tests.sh -v --tags system-running
@@ -481,7 +481,7 @@ sudo bash ./test/execute_all_tests.sh -v --tags sanity
 sudo bash ./test/execute_all_tests.sh -v --tags system-running --exclude-tags invasive
 ```
 
-The script uses the kubeadm admin kubeconfig unless `KUBECONFIG` is set. The *Linux* cluster workflow runs it with `--tags sanity`. Run `bash ./test/execute_all_tests.sh --help` for all options.
+The script uses a readable kubeadm admin kubeconfig if available and `KUBECONFIG` is unset. The *Linux* cluster workflow runs it with `--tags sanity`. Run `bash ./test/execute_all_tests.sh --help` for all options.
     
 ## Automated Testing with Pester
 !!! note

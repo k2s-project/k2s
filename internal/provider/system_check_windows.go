@@ -32,12 +32,12 @@ func windowsHealthChecks(cfg SystemCheckConfig, installDir, configDir string, fu
 	// An APIPA address breaks the creation of the 'cbr0' switch by flannel, which only runs with a Windows node.
 	apipaCheck := healthcheck.NewApipaCheck(funcs.networkInterfaces)
 	if cfg.LinuxOnly || isBuildOnly {
-		apipaCheck = healthcheck.NewSkippedCheck(apipaCheck, "not applicable, the setup has no Windows node")
+		apipaCheck = healthcheck.NewSkippedCheck(apipaCheck, "not applicable (no Windows node)")
 	}
 
 	hyperVCheck := healthcheck.NewHyperVServiceCheck(funcs.serviceRunning)
 	if cfg.WslEnabled {
-		hyperVCheck = healthcheck.NewSkippedCheck(hyperVCheck, "not applicable, the control-plane runs in WSL")
+		hyperVCheck = healthcheck.NewSkippedCheck(hyperVCheck, "not applicable (control plane runs in WSL)")
 	}
 
 	certificatesCheck := healthcheck.NewCertificatesCheck(healthcheck.CertificatesCheckConfig{
@@ -45,7 +45,7 @@ func windowsHealthChecks(cfg SystemCheckConfig, installDir, configDir string, fu
 		ClusterName:    cfg.ClusterName,
 	})
 	if isBuildOnly {
-		certificatesCheck = healthcheck.NewSkippedCheck(certificatesCheck, "not applicable, the build-only setup has no Kubernetes cluster")
+		certificatesCheck = healthcheck.NewSkippedCheck(certificatesCheck, "not applicable (build-only setup)")
 	}
 
 	return []healthcheck.Check{

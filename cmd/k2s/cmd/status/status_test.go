@@ -786,8 +786,8 @@ var _ = Describe("status pkg", func() {
 									It("prints Pods status table", func() {
 										expectedPodsTable := [][]string{
 											{"STATUS", "NAME", "READY", "RESTARTS", "AGE"},
-											{"running-green", "p-1", "yes", "none", "new"},
-											{"failed-red", "p-2", "no", "many", "old"},
+											{"running-green", "p-1", "yes-green", "none", "new"},
+											{"failed-red", "p-2", "no-red", "many", "old"},
 										}
 
 										printerMock := &mockObject{}
@@ -798,7 +798,9 @@ var _ = Describe("status pkg", func() {
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintSuccess), mock.Anything)
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintGreenFg), "good").Return("good-green")
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintGreenFg), "running").Return("running-green")
+										printerMock.On(reflection.GetFunctionName(printerMock.PrintGreenFg), "yes").Return("yes-green")
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintRedFg), "failed").Return("failed-red")
+										printerMock.On(reflection.GetFunctionName(printerMock.PrintRedFg), "no").Return("no-red")
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintTableWithHeaders), mock.Anything).Once()
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintTableWithHeaders), expectedPodsTable).Once()
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintWarning), mock.Anything)
@@ -815,7 +817,7 @@ var _ = Describe("status pkg", func() {
 										printerMock.AssertExpectations(GinkgoT())
 									})
 
-									It("prints a warning that not all Pods are running", func() {
+									It("prints a warning that not all Pods are ready", func() {
 										printerMock := &mockObject{}
 										printerMock.On(reflection.GetFunctionName(printerMock.StartSpinner), mock.Anything).Return(spinnerMock, nil)
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintHeader), mock.Anything)
@@ -825,7 +827,7 @@ var _ = Describe("status pkg", func() {
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintGreenFg), mock.Anything).Return("")
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintRedFg), mock.Anything).Return("")
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintTableWithHeaders), mock.Anything)
-										printerMock.On(reflection.GetFunctionName(printerMock.PrintWarning), "Some essential Pods are not running").Once()
+										printerMock.On(reflection.GetFunctionName(printerMock.PrintWarning), "Some essential Pods are not ready").Once()
 
 										loadMock := &mockObject{}
 										loadMock.On(reflection.GetFunctionName(loadMock.load)).Return(loadedStatus, nil)
@@ -843,8 +845,8 @@ var _ = Describe("status pkg", func() {
 										It("prints Pods status table with additional columns", func() {
 											expectedPodsTable := [][]string{
 												{"STATUS", "NAMESPACE", "NAME", "READY", "RESTARTS", "AGE", "IP", "NODE"},
-												{"running-green", "n-1", "p-1", "yes", "none", "new", "i-1", "n1"},
-												{"failed-red", "n-2", "p-2", "no", "many", "old", "i-2", "n1"},
+												{"running-green", "n-1", "p-1", "yes-green", "none", "new", "i-1", "n1"},
+												{"failed-red", "n-2", "p-2", "no-red", "many", "old", "i-2", "n1"},
 											}
 
 											printerMock := &mockObject{}
@@ -855,7 +857,9 @@ var _ = Describe("status pkg", func() {
 											printerMock.On(reflection.GetFunctionName(printerMock.PrintSuccess), mock.Anything)
 											printerMock.On(reflection.GetFunctionName(printerMock.PrintGreenFg), "good").Return("good-green")
 											printerMock.On(reflection.GetFunctionName(printerMock.PrintGreenFg), "running").Return("running-green")
+											printerMock.On(reflection.GetFunctionName(printerMock.PrintGreenFg), "yes").Return("yes-green")
 											printerMock.On(reflection.GetFunctionName(printerMock.PrintRedFg), "failed").Return("failed-red")
+											printerMock.On(reflection.GetFunctionName(printerMock.PrintRedFg), "no").Return("no-red")
 											printerMock.On(reflection.GetFunctionName(printerMock.PrintTableWithHeaders), mock.Anything).Once()
 											printerMock.On(reflection.GetFunctionName(printerMock.PrintTableWithHeaders), expectedPodsTable).Once()
 											printerMock.On(reflection.GetFunctionName(printerMock.PrintWarning), mock.Anything)
@@ -891,14 +895,14 @@ var _ = Describe("status pkg", func() {
 										}
 									})
 
-									It("prints a success info that all Pods are running", func() {
+									It("prints a success info that all Pods are ready", func() {
 										printerMock := &mockObject{}
 										printerMock.On(reflection.GetFunctionName(printerMock.StartSpinner), mock.Anything).Return(spinnerMock, nil)
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintHeader), mock.Anything)
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintCyanFg), mock.Anything).Return("")
 										printerMock.On(reflection.GetFunctionName(printerMock.Println), mock.Anything)
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintSuccess), mock.Anything).Times(2)
-										printerMock.On(reflection.GetFunctionName(printerMock.PrintSuccess), "All essential Pods are running").Once()
+										printerMock.On(reflection.GetFunctionName(printerMock.PrintSuccess), "All essential Pods are ready").Once()
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintGreenFg), mock.Anything).Return("")
 										printerMock.On(reflection.GetFunctionName(printerMock.PrintTableWithHeaders), mock.Anything)
 

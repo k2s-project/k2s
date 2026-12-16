@@ -252,9 +252,9 @@ func (p *UserFriendlyPrinter) printPodsStatus(pods []Pod, showAdditionalInfo boo
 	p.terminalPrinter.PrintTableWithHeaders(table)
 
 	if allOkay {
-		p.terminalPrinter.PrintSuccess("All essential Pods are running")
+		p.terminalPrinter.PrintSuccess("All essential Pods are ready")
 	} else {
-		p.terminalPrinter.PrintWarning("Some essential Pods are not running")
+		p.terminalPrinter.PrintWarning("Some essential Pods are not ready")
 	}
 
 	p.terminalPrinter.Println()
@@ -340,7 +340,9 @@ func (p *UserFriendlyPrinter) buildNodeRow(node Node, showAdditionalInfo bool) (
 func (p *UserFriendlyPrinter) buildPodRow(pod Pod, showAdditionalInfo bool) []string {
 	status := p.determineStatusColor(pod.IsRunning, pod.Status)
 
-	row := []string{status, pod.Name, pod.Ready, pod.Restarts, pod.Age}
+	ready := p.determineStatusColor(pod.IsRunning, pod.Ready)
+
+	row := []string{status, pod.Name, ready, pod.Restarts, pod.Age}
 
 	if showAdditionalInfo {
 		row = arrays.Insert(row, pod.Namespace, 1)

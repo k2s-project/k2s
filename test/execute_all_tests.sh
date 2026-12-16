@@ -83,10 +83,6 @@ if [[ ! -x "$repo_root/k2s" ]]; then
   echo "error: native K2s CLI is missing: $repo_root/k2s" >&2
   exit 1
 fi
-if ! command -v kubectl >/dev/null 2>&1; then
-  echo "error: kubectl is not available on PATH" >&2
-  exit 1
-fi
 if ! command -v go >/dev/null 2>&1; then
   echo "error: Go is not available on PATH; install Go under /usr/local/go or configure the CI service PATH" >&2
   exit 1
@@ -102,10 +98,6 @@ if [[ -z "${KUBECONFIG:-}" ]]; then
       break
     fi
   done
-fi
-if [[ -z "${KUBECONFIG:-}" || ! -r "$KUBECONFIG" ]]; then
-  echo "error: no readable kubeadm admin kubeconfig found" >&2
-  exit 1
 fi
 internal_no_proxy="localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,.svc,.cluster.local"
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$internal_no_proxy"
@@ -144,27 +136,52 @@ if [[ ${#label_terms[@]} -gt 0 ]]; then
   done
   label_filter+=" && ($include_filter)"
 fi
+exclude_terms=()
 if [[ "$offline_mode" == true ]]; then
   label_filter+=" && !internet-required"
+  exclude_terms+=("internet-required")
 fi
 if [[ -n "$exclude_tags" ]]; then
   IFS=',' read -ra excluded <<< "$exclude_tags"
   for tag in "${excluded[@]}"; do
     tag="${tag//[[:space:]]/}"
-    [[ -n "$tag" ]] && label_filter+=" && !$tag"
+    if [[ -n "$tag" ]]; then
+      label_filter+=" && !$tag"
+      exclude_terms+=("$tag")
+    fi
   done
 fi
 
-# Only suites labelled linux-host are compiled and run; 'ginkgo labels' reads the labels without compiling.
+# Match package labels before compilation, as the PowerShell runner does.
 suites=()
 while IFS= read -r suite_dir; do
   suite_labels="$("$ginkgo" labels "$suite_dir" 2>/dev/null || true)"
-  if [[ "$suite_labels" == *'"linux-host"'* ]]; then
-    suites+=("$suite_dir")
+  [[ "$suite_labels" == *'"linux-host"'* ]] || continue
+
+  if [[ ${#label_terms[@]} -gt 0 ]]; then
+    matches=false
+    for tag in "${label_terms[@]}"; do
+      if [[ "$suite_labels" == *"\"$tag\""* ]]; then
+        matches=true
+        break
+      fi
+    done
+    [[ "$matches" == true ]] || continue
   fi
+
+  is_excluded=false
+  for tag in "${exclude_terms[@]}"; do
+    if [[ "$suite_labels" == *"\"$tag\""* ]]; then
+      is_excluded=true
+      break
+    fi
+  done
+  [[ "$is_excluded" == false ]] || continue
+
+  suites+=("$suite_dir")
 done < <(find ./test/e2e -name '*_test.go' -printf '%h\n' | sort -u)
 if [[ ${#suites[@]} -eq 0 ]]; then
-  echo "error: no e2e suites labelled linux-host found" >&2
+  echo "error: no e2e suites match label filter: $label_filter" >&2
   exit 1
 fi
 
@@ -176,7 +193,7 @@ fi
 ginkgo_args+=("${suites[@]}")
 
 echo "Running native Linux acceptance tests"
-echo "KUBECONFIG=$KUBECONFIG"
+echo "KUBECONFIG=${KUBECONFIG:-<default>}"
 echo "Label filter: $label_filter"
 echo "Suites: ${suites[*]}"
 echo "Result directory: $test_result_path"

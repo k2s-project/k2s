@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/k2s-project/k2s/internal/core/config"
 	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/host"
 	kJson "github.com/k2s-project/k2s/internal/json"
@@ -36,6 +37,7 @@ import (
 const (
 	defaultLinuxRegistriesDir = "/etc/containers/registries.conf.d"
 	defaultContainersAuthFile = "/root/.config/containers/auth.json"
+	fallbackDefaultRegistry   = "ghcr.io/k2s-project"
 )
 
 type linuxImageProvider struct {
@@ -216,11 +218,12 @@ func (p *linuxImageProvider) List(cfg ImageListConfig) (*ImageListResult, error)
 			continue
 		}
 		succeededCount++
+		defaultRegistry := p.effectiveDefaultRegistry()
 		for _, img := range linuxImages {
 			if img.Node == "" {
 				img.Node = node.Name
 			}
-			if !cfg.IncludeK8sImages && isK8sBaselineImage(img.Repository, img.Tag, baseline) {
+			if !cfg.IncludeK8sImages && isK8sBaselineImage(img.Repository, img.Tag, baseline, defaultRegistry) {
 				continue
 			}
 			result.ContainerImages = append(result.ContainerImages, img)
@@ -238,11 +241,12 @@ func (p *linuxImageProvider) List(cfg ImageListConfig) (*ImageListResult, error)
 			slog.Warn("[Image] Could not list Windows worker images", "error", err)
 		} else {
 			succeededCount++
+			defaultRegistry := p.effectiveDefaultRegistry()
 			for _, img := range winImages {
 				if img.Node == "" {
 					img.Node = target.WindowsNodeName
 				}
-				if !cfg.IncludeK8sImages && (isK8sBaselineImage(img.Repository, img.Tag, baseline) || isWindowsPauseImage(img.Repository)) {
+				if !cfg.IncludeK8sImages && (isK8sBaselineImage(img.Repository, img.Tag, baseline, defaultRegistry) || isWindowsPauseImage(img.Repository)) {
 					continue
 				}
 				result.ContainerImages = append(result.ContainerImages, img)
@@ -852,12 +856,13 @@ func (p *linuxImageProvider) cleanLinuxImages(ctx context.Context, cfg ImageClea
 	}
 
 	baseline := p.loadK8sBaselineImages()
+	defaultRegistry := p.effectiveDefaultRegistry()
 	if _, err := exec.LookPath("buildah"); err == nil {
 		buildahImages, err := listBuildahImages(getNodeName())
 		if err == nil {
 			cleaned := make(map[string]bool)
 			for _, img := range buildahImages {
-				if isK8sBaselineImage(img.Repository, img.Tag, baseline) || cleaned[img.ImageId] {
+				if isK8sBaselineImage(img.Repository, img.Tag, baseline, defaultRegistry) || cleaned[img.ImageId] {
 					continue
 				}
 				cleaned[img.ImageId] = true
@@ -874,7 +879,7 @@ func (p *linuxImageProvider) cleanLinuxImages(ctx context.Context, cfg ImageClea
 	}
 
 	for _, img := range images {
-		if isK8sBaselineImage(img.Repository, img.Tag, baseline) {
+		if isK8sBaselineImage(img.Repository, img.Tag, baseline, defaultRegistry) {
 			continue
 		}
 		if _, err := p.runLocalCmd(ctx, cfg.ShowOutput, "crictl", "rmi", img.ImageId); err != nil {
@@ -1355,9 +1360,10 @@ func (p *linuxImageProvider) cleanRemoteLinuxImages(ctx context.Context, node cl
 		return fmt.Errorf("listing images on Linux node %q for clean: %w", node.Name, err)
 	}
 	baseline := p.loadK8sBaselineImages()
+	defaultRegistry := p.effectiveDefaultRegistry()
 	protectedIDs := make(map[string]bool)
 	for _, img := range images {
-		if img.ImageId != "" && isK8sBaselineImage(img.Repository, img.Tag, baseline) {
+		if img.ImageId != "" && isK8sBaselineImage(img.Repository, img.Tag, baseline, defaultRegistry) {
 			protectedIDs[img.ImageId] = true
 		}
 	}
@@ -1367,7 +1373,7 @@ func (p *linuxImageProvider) cleanRemoteLinuxImages(ctx context.Context, node cl
 		if img.ImageId == "" || protectedIDs[img.ImageId] || seen[img.ImageId] {
 			continue
 		}
-		if isK8sBaselineImage(img.Repository, img.Tag, baseline) {
+		if isK8sBaselineImage(img.Repository, img.Tag, baseline, defaultRegistry) {
 			continue
 		}
 		seen[img.ImageId] = true
@@ -1797,8 +1803,17 @@ func (p *linuxImageProvider) loadK8sBaselineImages() map[string]bool {
 	return baseline
 }
 
-func isK8sBaselineImage(repo, tag string, baseline map[string]bool) bool {
-	if isK8sImage(repo) {
+func (p *linuxImageProvider) effectiveDefaultRegistry() string {
+	if p.installDir != "" {
+		if reg, err := config.ReadDefaultRegistry(p.installDir); err == nil && reg != "" {
+			return reg
+		}
+	}
+	return fallbackDefaultRegistry
+}
+
+func isK8sBaselineImage(repo, tag string, baseline map[string]bool, defaultRegistry string) bool {
+	if isK8sImage(repo, defaultRegistry) {
 		return true
 	}
 	if len(baseline) == 0 {
@@ -1821,15 +1836,19 @@ func isWindowsPauseImage(repo string) bool {
 	return strings.Contains(lower, "pause-win") || strings.Contains(lower, "/pause")
 }
 
-func isK8sImage(repo string) bool {
+func isK8sImage(repo, defaultRegistry string) bool {
 	k8sPrefixes := []string{
 		"registry.k8s.io/",
 		"k8s.gcr.io/",
 		"docker.io/flannel",
 		"docker.io/calico",
 		"quay.io/coreos",
-		"shsk2s.azurecr.io/clusterip-webhook",
-		"shsk2s.azurecr.io/pause",
+	}
+	if defaultRegistry != "" {
+		k8sPrefixes = append(k8sPrefixes,
+			defaultRegistry+"/clusterip-webhook",
+			defaultRegistry+"/pause-win",
+		)
 	}
 	for _, prefix := range k8sPrefixes {
 		if strings.HasPrefix(repo, prefix) {

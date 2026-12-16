@@ -113,6 +113,48 @@ var _ = Describe("Proxy Tests", func() {
 			})
 		})
 
+		When("a forward proxy is configured", func() {
+			var upstreamCalls atomic.Int32
+
+			BeforeEach(func() {
+				upstreamCalls.Store(0)
+				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					upstreamCalls.Add(1)
+					_, _ = io.WriteString(w, "via upstream")
+				}))
+				DeferCleanup(upstream.Close)
+				forwardProxy = upstream.URL
+			})
+
+			It("sends plain HTTP requests through the forward proxy", func() {
+				GinkgoT().Setenv("NO_PROXY", "")
+				handler, err := newProxyHttpHandler(newConfig("127.0.0.0/8"))
+				Expect(err).ToNot(HaveOccurred())
+
+				resp := proxyGet(handler, "http://forwarded.invalid/")
+
+				body, err := io.ReadAll(resp.Body)
+				Expect(err).ToNot(HaveOccurred())
+				Expect(string(body)).To(Equal("via upstream"))
+				Expect(upstreamCalls.Load()).To(Equal(int32(1)))
+			})
+
+			DescribeTable("bypasses the forward proxy for plain HTTP requests to hosts in NO_PROXY",
+				func(noProxy string) {
+					GinkgoT().Setenv("NO_PROXY", noProxy)
+					handler, err := newProxyHttpHandler(newConfig("127.0.0.0/8"))
+					Expect(err).ToNot(HaveOccurred())
+
+					proxyGet(handler, "http://bypassed.invalid/")
+
+					Expect(upstreamCalls.Load()).To(BeZero())
+				},
+				Entry("exact host", "bypassed.invalid"),
+				Entry("domain suffix", ".invalid"),
+				Entry("wildcard domain mixed with defaults", "localhost,.svc,*.invalid"),
+			)
+		})
+
 		When("forward proxy has credentials", func() {
 			It("redacts credentials in startup log output", func() {
 				var logBuf bytes.Buffer

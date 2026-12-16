@@ -46,17 +46,18 @@ while [[ $# -gt 0 ]]; do
 done
 
 raw_json="$(crictl images -o json 2>/dev/null || echo '{"images":[]}')"
+default_registry="$(jq -r '.smallsetup.defaultRegistry // "ghcr.io/k2s-project"' "$K2S_INSTALL_DIR/cfg/config.json" 2>/dev/null || echo 'ghcr.io/k2s-project')"
 
 # Process raw crictl JSON
-processed_json=$(echo "$raw_json" | jq --argjson incK8s "$include_k8s" '
+processed_json=$(echo "$raw_json" | jq --argjson incK8s "$include_k8s" --arg defaultRegistry "$default_registry" '
   def is_k8s($repo):
     ($repo | startswith("registry.k8s.io/")) or
     ($repo | startswith("k8s.gcr.io/")) or
     ($repo | startswith("docker.io/flannel")) or
     ($repo | startswith("docker.io/calico")) or
     ($repo | startswith("quay.io/coreos")) or
-    ($repo | startswith("shsk2s.azurecr.io/clusterip-webhook")) or
-    ($repo | startswith("shsk2s.azurecr.io/pause"));
+    ($repo | startswith("\($defaultRegistry)/clusterip-webhook")) or
+    ($repo | startswith("\($defaultRegistry)/pause-win"));
 
   def parse_tag($t):
     if ($t == null or $t == "" or $t == "<none>:<none>") then

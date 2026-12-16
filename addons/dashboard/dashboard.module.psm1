@@ -274,25 +274,26 @@ function Get-RegisteredHeadlampPlugins {
     whenever the underlying technology is present — regardless of which K2s addon
     or external tool installed it.
     #>
+    $defaultRegistry = Get-DefaultRegistry
     return @(
         [pscustomobject]@{
             Name     = 'flux-plugin'
-            Image    = 'shsk2s.azurecr.io/headlamp-plugin-flux:0.8.0'
+            Image    = "$defaultRegistry/headlamp-plugin-flux:0.8.0"
             Detector = { Test-FluxCapabilityAvailable }
         },
         [pscustomobject]@{
             Name     = 'cert-manager-plugin'
-            Image    = 'shsk2s.azurecr.io/headlamp-plugin-cert-manager:0.1.1'
+            Image    = "$defaultRegistry/headlamp-plugin-cert-manager:0.1.1"
             Detector = { Test-CertManagerCapabilityAvailable }
         },
         [pscustomobject]@{
             Name     = 'prometheus-plugin'
-            Image    = 'shsk2s.azurecr.io/headlamp-plugin-prometheus:0.9.1'
+            Image    = "$defaultRegistry/headlamp-plugin-prometheus:0.9.1"
             Detector = { Test-PrometheusCapabilityAvailable }
         },
         [pscustomobject]@{
             Name     = 'keda-plugin'
-            Image    = 'shsk2s.azurecr.io/headlamp-plugin-keda:0.1.2'
+            Image    = "$defaultRegistry/headlamp-plugin-keda:0.1.2"
             Detector = { Test-KedaCapabilityAvailable }
         }
     )

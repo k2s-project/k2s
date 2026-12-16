@@ -6,6 +6,8 @@ package main
 
 import (
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -130,6 +132,39 @@ var _ = Describe("Helper Tests", func() {
 
 				Expect(useProxyForAddress).To(BeFalse())
 			})
+		})
+
+		DescribeTable("no-proxy entries in addition to exact hosts and domain suffixes",
+			func(target, noProxy string, want bool) {
+				testUrl, err := url.Parse(target)
+				Expect(err).ToNot(HaveOccurred())
+				getEnvFunc := func(k string) string { return noProxy }
+
+				Expect(useProxy(canonicalAddr(testUrl), getEnvFunc)).To(Equal(want))
+			},
+			Entry("CIDR containing the host", "https://10.20.30.40", "10.20.0.0/16", false),
+			Entry("CIDR not containing the host", "https://10.21.30.40", "10.20.0.0/16", true),
+			Entry("CIDR is ignored for host names", "https://example.com", "10.20.0.0/16", true),
+			Entry("wildcard domain", "https://repo.example.com", "*.example.com", false),
+			Entry("wildcard domain does not match other domains", "https://repo.example.org", "*.example.com", true),
+			Entry("wildcard domain with port", "https://repo.example.com:8443", "*.example.com:8443", false),
+			Entry("asterisk within a mixed list", "https://repo.example.org", "localhost,.svc,*", false),
+			Entry("IPv6 address entry", "https://[2001:db8::1]", "2001:db8::1", false),
+		)
+	})
+
+	Describe("readForwardProxyFile", func() {
+		It("returns the first non-empty line", func() {
+			file := filepath.Join(GinkgoT().TempDir(), "forwardproxy")
+			Expect(os.WriteFile(file, []byte("\n  http://proxy.example:3128 \nignored\n"), 0o600)).To(Succeed())
+
+			Expect(readForwardProxyFile(file)).To(Equal("http://proxy.example:3128"))
+		})
+
+		It("fails for a missing file", func() {
+			_, err := readForwardProxyFile(filepath.Join(GinkgoT().TempDir(), "missing"))
+
+			Expect(err).To(HaveOccurred())
 		})
 	})
 })

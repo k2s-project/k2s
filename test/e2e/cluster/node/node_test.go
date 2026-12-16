@@ -84,8 +84,8 @@ var _ = BeforeSuite(func(ctx context.Context) {
 	}
 	GinkgoWriter.Println("All nodes are Ready")
 
-	linuxImage := "shsk2s.azurecr.io/example.albums-golang-linux:v1.0.0"
-	windowsImage := "shsk2s.azurecr.io/example.albums-golang-win:v1.0.0"
+	linuxImage := "ghcr.io/k2s-project/example.albums-golang-linux:v1.0.0"
+	windowsImage := "ghcr.io/k2s-project/example.albums-golang-win:v1.0.0"
 
 	// Generate and apply deployments for Linux and Windows
 	generateDeployments("overlays/linux", linuxNodes, linuxImage, linux)

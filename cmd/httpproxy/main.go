@@ -146,6 +146,7 @@ func main() {
 	verbose := flag.Bool("verbose", true, "should every proxy request be logged to stdout")
 	addr := flag.String("addr", ":8181", "proxy listen address")
 	forwardProxy := flag.String("forwardproxy", "", "forward proxy to be used")
+	forwardProxyFile := flag.String("forwardproxy-file", "", "file containing the forward proxy to be used; keeps credentials out of the process command line")
 
 	versionFlag := cli.NewVersionFlag(cliName)
 	flag.Var(&allowedCIDRs, "allowed-cidr", "source network (CIDR) allowed to use the HTTP proxy; repeatable, at least one is required")
@@ -161,6 +162,16 @@ func main() {
 		slog.Error("Failed to register platform handler", "error", err)
 		_ = os.Stderr.Sync()
 		os.Exit(1)
+	}
+
+	if *forwardProxyFile != "" {
+		forwardProxyFromFile, err := readForwardProxyFile(*forwardProxyFile)
+		if err != nil {
+			slog.Error("Failed to read the forward proxy file", "error", err)
+			_ = os.Stderr.Sync()
+			os.Exit(1)
+		}
+		*forwardProxy = forwardProxyFromFile
 	}
 
 	// start proxy

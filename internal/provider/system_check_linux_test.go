@@ -24,7 +24,13 @@ func TestLinuxHealthChecks(t *testing.T) {
 	checks := linuxHealthChecks(SystemCheckConfig{
 		ClusterName:    "k2s-cluster",
 		KubeconfigPath: filepath.Join(t.TempDir(), "config"),
-	}, "/opt/k2s", "/var/lib/k2s", diskInfo)
+		LinuxOnly:      true,
+	}, "/opt/k2s", "/var/lib/k2s", linuxCheckFuncs{
+		diskInfo: diskInfo,
+		run: func(string, ...string) ([]byte, error) {
+			return []byte("LoadState=loaded\nActiveState=active\n"), nil
+		},
+	})
 
 	report := healthcheck.Run(checks)
 
@@ -32,7 +38,7 @@ func TestLinuxHealthChecks(t *testing.T) {
 	for _, result := range report.Results {
 		names = append(names, result.Name)
 	}
-	if !slices.Equal(names, []string{"host-disk-space", "cluster-certificates"}) {
+	if !slices.Equal(names, []string{"host-disk-space", "cluster-certificates", "linux-service-crio", "linux-service-kubelet", "linux-service-k2s-httpproxy", "linux-service-k2s-dnsproxy", "linux-kvm", "linux-libvirt", "linux-worker-network", "linux-windows-worker"}) {
 		t.Fatalf("unexpected checks: %v", names)
 	}
 	if !slices.Equal(checkedPaths, []string{"/opt/k2s", "/var/lib/k2s", "/var/lib"}) {

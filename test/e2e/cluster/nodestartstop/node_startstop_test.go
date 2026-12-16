@@ -293,7 +293,7 @@ var _ = Describe("Node Start/Stop", Ordered, func() {
 		Context("when deploying workload across nodes", Ordered, func() {
 			It("creates a deployment with replicas spread across nodes", func(ctx context.Context) {
 				// Spread across the selected pair; honor NoSchedule taints so replicas can fail over.
-				// Using shsk2s.azurecr.io image which is pre-pulled and doesn't require internet
+				// Using ghcr.io/k2s-project image which is pre-pulled and doesn't require internet
 				// tolerationSeconds=30 ensures pods are evicted quickly when node becomes NotReady
 				deploymentYaml := fmt.Sprintf(`
 apiVersion: apps/v1
@@ -333,7 +333,7 @@ spec:
             app: %s
       containers:
       - name: albums-app
-        image: shsk2s.azurecr.io/example.albums-golang-linux:v1.0.0
+        image: ghcr.io/k2s-project/example.albums-golang-linux:v1.0.0
         ports:
         - containerPort: 80
         env:

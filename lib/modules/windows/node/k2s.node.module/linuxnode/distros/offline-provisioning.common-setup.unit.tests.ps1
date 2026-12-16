@@ -29,7 +29,6 @@ BeforeAll {
     function Get-BuildahDebPackagesPath { param($UserName) '/packages/buildah' }
     function Get-BuildahDebPackagesFromInternet { param($UserName, $UserPwd, $IpAddress, $TargetPath) }
     function Install-BuildahDebPackages { param($UserName, $UserPwd, $IpAddress, $SourcePath) }
-    function Get-RegistryToken { 'test-token' }
     function Install-CliToolsOnKubeMaster { param($UserName, $UserPwd, $IpAddress) }
     function Get-MirrorRegistries { @([pscustomobject]@{ registry = 'docker.io'; mirror = 'mirror.example' }) }
     $controlPlaneUserName = 'remote'

@@ -46,7 +46,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 raw_json="$(crictl images -o json 2>/dev/null || echo '{"images":[]}')"
-default_registry="$(jq -r '.smallsetup.defaultRegistry // "shsk2s.azurecr.io"' "$K2S_INSTALL_DIR/cfg/config.json" 2>/dev/null || echo 'shsk2s.azurecr.io')"
+default_registry="$(jq -r '.smallsetup.defaultRegistry // "ghcr.io/k2s-project"' "$K2S_INSTALL_DIR/cfg/config.json" 2>/dev/null || echo 'ghcr.io/k2s-project')"
 
 # Process raw crictl JSON
 processed_json=$(echo "$raw_json" | jq --argjson incK8s "$include_k8s" --arg defaultRegistry "$default_registry" '

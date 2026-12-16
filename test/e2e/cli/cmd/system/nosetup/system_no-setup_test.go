@@ -38,14 +38,13 @@ var _ = AfterSuite(func(ctx context.Context) {
 })
 
 var _ = Describe("system", func() {
-	DescribeTable("print system-not-installed message and exits with non-zero", Label("cli", "ci", "system", "users", "acceptance", "no-setup"),
+	DescribeTable("print system-not-installed message and exits with non-zero", Label("cli", "ci", "system", "acceptance", "no-setup"),
 		func(ctx context.Context, args ...string) {
 			output, _ := suite.K2sCli().ExpectedExitCode(cli.ExitCodeFailure).Exec(ctx, args...)
 
 			Expect(output).To(ContainSubstring("not installed"))
 		},
 		Entry("upgrade", "system", "upgrade"),
-		Entry("users add", "system", "users", "add", "-u", "non-existent"),
 	)
 
 	Describe("package", Ordered, Label("cli", "system", "package", "acceptance", "no-setup"), func() {

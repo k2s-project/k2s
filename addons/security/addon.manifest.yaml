@@ -22,7 +22,7 @@ spec:
             - quay.io/jetstack/cert-manager-controller
             - quay.io/jetstack/cert-manager-webhook
             - cr.l5d.io/linkerd/controller:edge-26.6.3
-            - shsk2s.azurecr.io/linkerd/proxy:edge-26.6.3
+            - ghcr.io/k2s-project/linkerd/proxy:edge-26.6.3
             - reg.kyverno.io/kyverno/kyverno:v1.20.0
             - reg.kyverno.io/kyverno/kyvernopre:v1.20.0
             - reg.kyverno.io/kyverno/background-controller:v1.20.0
@@ -34,7 +34,7 @@ spec:
             - ../common/manifests/certmanager/cert-manager.yaml
         windows:
           additionalImages:
-            - shsk2s.azurecr.io/linkerd/proxy:edge-26.6.3
+            - ghcr.io/k2s-project/linkerd/proxy:edge-26.6.3
           curl:
             - url: https://github.com/cert-manager/cmctl/releases/download/v2.6.2/cmctl_windows_amd64.exe
               destination: bin\cmctl.exe

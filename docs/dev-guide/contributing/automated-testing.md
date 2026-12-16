@@ -263,7 +263,7 @@ No preinstalled `k2s.exe`, K2s checkout, Ginkgo or Pester is needed. The
 Stop Docker Desktop/Engine. Start with no existing K2s installation, Hyper-V
 VMs, external virtual switches or `C:\k2s` staging folder. Allow downloads
 and registry access from the host and nested VM, including the configured
-`shsk2s.azurecr.io` registry. Ensure host/VPN/cloud networks do not overlap the
+`ghcr.io/k2s-project` registry. Ensure host/VPN/cloud networks do not overlap the
 subnets in `cfg/config.json` (by default `172.19.1.0/24`, `172.20.0.0/16`,
 `172.21.0.0/16` and `172.22.1.0/24`). Preserve GitHub runner connectivity when
 K2s creates switches and changes DNS/routing. K2s uses internal switches/NAT;

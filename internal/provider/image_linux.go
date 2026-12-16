@@ -37,7 +37,7 @@ import (
 const (
 	defaultLinuxRegistriesDir = "/etc/containers/registries.conf.d"
 	defaultContainersAuthFile = "/root/.config/containers/auth.json"
-	fallbackDefaultRegistry   = "shsk2s.azurecr.io"
+	fallbackDefaultRegistry   = "ghcr.io/k2s-project"
 )
 
 type linuxImageProvider struct {

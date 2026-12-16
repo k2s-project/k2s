@@ -304,7 +304,7 @@ function Copy-WindowsImageFromPackage {
         $imageName = $ImageChange.FullName
 
         # Windows image tar filename format: registry.domain__repo__image_tag.tar
-        # e.g., shsk2s.azurecr.io/pause-win:v1.8.0 -> shsk2s.azurecr.io__pause-win_v1.5.0.tar
+        # e.g., ghcr.io/k2s-project/pause-win:v1.8.0 -> ghcr.io__k2s-project__pause-win_v1.8.0.tar
         $sanitizedName = $imageName -replace '/', '__' -replace ':', '_'
         $sourceTarName = "$sanitizedName.tar"
 

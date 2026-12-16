@@ -766,6 +766,8 @@ k2s system proxy override ls
 
 Grant a Windows user access to the *K2s* cluster.
 
+Not supported on Linux hosts: host access is managed through Linux accounts and sudo, and Kubernetes authentication is configured separately.
+
 ```console
 k2s system users add [flags]
 ```

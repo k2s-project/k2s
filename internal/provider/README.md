@@ -63,6 +63,8 @@ provider/
 
 `*_linux.go` files must not import `internal/providers/powershell` or run PowerShell on the host. Use Go or Bash (`lib/scripts/linux/`, `lib/modules/linux/`). Only commands for the managed Windows worker VM run PowerShell, inside that VM over SSH. Enforced by `test/native-linux-layout.sh`.
 
+`k2s system users add` is not supported on Linux hosts: host access is managed through Linux accounts and sudo, and Kubernetes authentication is configured separately.
+
 ## Experimental Status
 
 > **Linux host support is experimental.** The Linux providers cover cluster lifecycle (install, start, stop, uninstall, reset), status, image management, addon enable/disable/list/status, node add (online or from an offline node package), removal, start and stop, system dump, proxy settings (`k2s system proxy`), backup, restore, certificate operations, health checks, and compaction of the managed Windows worker disk on mixed-OS setups. Not yet available on Linux: system upgrade, compaction on Linux-only setups,  addon export/import, node rename, and image repair. These return an unsupported or not-implemented error. A runtime warning is printed to stderr on every CLI invocation on Linux.

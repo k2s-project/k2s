@@ -17,7 +17,7 @@ k2s image registry -h
 In the following example you can see how to add a registry:
 
 ```console
-k2s image registry add shsk2s.azurecr.io
+k2s image registry add myregistry.example.com
 ```
 
 You will be asked for username and password. Container runtimes on *Windows* and *Linux* node will be automatically configured to get access to the added registry. Credentials are stored so that you can switch easily between configured registries.

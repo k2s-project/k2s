@@ -138,6 +138,7 @@ if [[ ${#label_terms[@]} -gt 0 ]]; then
   done
   label_filter+=" && ($include_filter)"
 fi
+exclude_terms=()
 if [[ "$offline_mode" == true ]]; then
   # Align with the Windows runner (execute_all_tests.ps1): offline mode does
   # not filter out 'internet-required' labelled suites, because the label is
@@ -145,25 +146,49 @@ if [[ "$offline_mode" == true ]]; then
   # suites check SYSTEM_OFFLINE_MODE (exported above) at runtime and skip the
   # individual internet-dependent specs via Skip("Offline-Mode").
   echo "Offline mode: internet-dependent specs skip themselves at runtime via SYSTEM_OFFLINE_MODE"
+  exclude_terms+=("internet-required")
 fi
 if [[ -n "$exclude_tags" ]]; then
   IFS=',' read -ra excluded <<< "$exclude_tags"
   for tag in "${excluded[@]}"; do
     tag="${tag//[[:space:]]/}"
-    [[ -n "$tag" ]] && label_filter+=" && !$tag"
+    if [[ -n "$tag" ]]; then
+      label_filter+=" && !$tag"
+      exclude_terms+=("$tag")
+    fi
   done
 fi
 
-# Only suites labelled linux-host are compiled and run; 'ginkgo labels' reads the labels without compiling.
+# Match package labels before compilation, as the PowerShell runner does.
 suites=()
 while IFS= read -r suite_dir; do
   suite_labels="$("$ginkgo" labels "$suite_dir" 2>/dev/null || true)"
-  if [[ "$suite_labels" == *'"linux-host"'* ]]; then
-    suites+=("$suite_dir")
+  [[ "$suite_labels" == *'"linux-host"'* ]] || continue
+
+  if [[ ${#label_terms[@]} -gt 0 ]]; then
+    matches=false
+    for tag in "${label_terms[@]}"; do
+      if [[ "$suite_labels" == *"\"$tag\""* ]]; then
+        matches=true
+        break
+      fi
+    done
+    [[ "$matches" == true ]] || continue
   fi
+
+  is_excluded=false
+  for tag in "${exclude_terms[@]}"; do
+    if [[ "$suite_labels" == *"\"$tag\""* ]]; then
+      is_excluded=true
+      break
+    fi
+  done
+  [[ "$is_excluded" == false ]] || continue
+
+  suites+=("$suite_dir")
 done < <(find ./test/e2e -name '*_test.go' -printf '%h\n' | sort -u)
 if [[ ${#suites[@]} -eq 0 ]]; then
-  echo "error: no e2e suites labelled linux-host found" >&2
+  echo "error: no e2e suites match label filter: $label_filter" >&2
   exit 1
 fi
 

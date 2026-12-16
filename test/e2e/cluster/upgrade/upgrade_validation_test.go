@@ -20,12 +20,12 @@ import (
 )
 
 const (
-	albumApp1Name   = "albums-win1"
-	albumApp2Name   = "albums-win2"
-	albumLinux1Name = "albums-linux1"
-	albumLinux2Name = "albums-linux2"
-	albumsNamespace = "k2s"
-	albumsImageRepo = "shsk2s.azurecr.io/example.albums-golang-win"
+	albumApp1Name         = "albums-win1"
+	albumApp2Name         = "albums-win2"
+	albumLinux1Name       = "albums-linux1"
+	albumLinux2Name       = "albums-linux2"
+	albumsNamespace       = "k2s"
+	albumsImageNameSuffix = "/example.albums-golang-win"
 )
 
 var (
@@ -63,11 +63,26 @@ var _ = Describe("Upgrade Validation", func() {
 		})
 
 		It("user application images are preserved after upgrade", func(ctx SpecContext) {
+			// Derive the expected repository from the preserved pre-upgrade deployment so
+			// upgrades from both legacy ACR releases and GHCR releases validate the exact
+			// image reference that was backed up and restored without retagging.
+			workloadImage := strings.TrimSpace(suite.Kubectl().MustExec(
+				ctx,
+				"get", "deployment", albumApp1Name,
+				"-n", albumsNamespace,
+				"-o", "jsonpath={.spec.template.spec.containers[0].image}",
+			))
+			Expect(workloadImage).NotTo(BeEmpty(), "deployment %s/%s should specify a container image", albumsNamespace, albumApp1Name)
+
+			imageRepo := imageRepository(workloadImage)
+			Expect(imageRepo).To(HaveSuffix(albumsImageNameSuffix),
+				"unexpected image repository %q on deployment %s/%s", imageRepo, albumsNamespace, albumApp1Name)
+
 			output := suite.K2sCli().MustExec(ctx, "image", "ls")
 
 			// Only check for images, not specific tags
 			expectedImages := []string{
-				albumsImageRepo,
+				imageRepo,
 				// Add other images to check here
 			}
 
@@ -213,4 +228,16 @@ func getControlPlaneNode(ctx context.Context) string {
 	}
 
 	return ""
+}
+
+func imageRepository(imageRef string) string {
+	ref := imageRef
+	if idx := strings.Index(ref, "@"); idx != -1 {
+		ref = ref[:idx]
+	}
+	lastSlash := strings.LastIndex(ref, "/")
+	if lastColon := strings.LastIndex(ref, ":"); lastColon > lastSlash {
+		ref = ref[:lastColon]
+	}
+	return ref
 }

@@ -92,7 +92,7 @@ download_dependencies() {
     for dependency in $(dependency_closure "$package_name"); do
         [[ "$dependency" == "$package_name" || -n "${BASE_PACKAGES[$dependency]:-}" ]] && continue
         apt-cache policy "$dependency" 2>/dev/null | grep -q 'Candidate: [^(]' || continue
-        sudo apt-get download "$dependency" 2>/dev/null || log_info "WARNING: could not download dependency $dependency"
+        sudo apt-get download "$dependency" 2>/dev/null || { log_info "ERROR: could not download dependency $dependency"; return 1; }
     done
 }
 
@@ -100,7 +100,7 @@ load_base_packages || exit 1
 
 for package in "${PACKAGES[@]}"; do
     download_package "$package" || exit 1
-    download_dependencies "$package"
+    download_dependencies "$package" || exit 1
 done
 
 if ! ls "$PREREQ_DEB_PACKAGES_PATH"/jq_*.deb "$PREREQ_DEB_PACKAGES_PATH"/unzip_*.deb >/dev/null 2>&1; then

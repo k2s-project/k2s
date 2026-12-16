@@ -1,0 +1,125 @@
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Manually delete a container image tag (and optionally its untagged multi-arch child manifests)
+# from ghcr.io/k2s-project using GITHUB_TOKEN (requires the package to be linked to this repository).
+name: Repo - Delete GHCR Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      package_name:
+        description: 'Package name under ghcr.io/k2s-project (e.g. pause-win or sig-storage/smbplugin)'
+        required: true
+        type: string
+      tag_or_digest:
+        description: 'Tag (e.g. v1.8.0) or digest (sha256:...) to delete'
+        required: true
+        type: string
+      delete_child_manifests:
+        description: 'Also delete untagged child manifests referenced by a multi-arch index/manifest list'
+        required: false
+        type: boolean
+        default: true
+      dry_run:
+        description: 'Preview deletions without deleting anything'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  packages: write
+
+jobs:
+  delete-ghcr-image:
+    name: Delete GHCR image version
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete package version from GHCR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ORG: ${{ github.repository_owner }}
+          RAW_PACKAGE: ${{ inputs.package_name }}
+          TAG_OR_DIGEST: ${{ inputs.tag_or_digest }}
+          DELETE_CHILDREN: ${{ inputs.delete_child_manifests }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          # Normalize package name (strip optional ghcr.io/<org>/ prefix)
+          PKG="${RAW_PACKAGE#ghcr.io/${ORG}/}"
+          PKG="${PKG#/}"
+          ENCODED_PKG=$(jq -rn --arg v "$PKG" '$v | @uri')
+
+          echo "[DeleteGHCR] Target: ghcr.io/${ORG}/${PKG} (${TAG_OR_DIGEST})"
+          echo "[DeleteGHCR] delete_child_manifests=${DELETE_CHILDREN}, dry_run=${DRY_RUN}"
+
+          VERSIONS_JSON=$(gh api --paginate "/orgs/${ORG}/packages/container/${ENCODED_PKG}/versions?per_page=100" | jq -s 'add // []')
+
+          if [[ "$TAG_OR_DIGEST" == sha256:* ]]; then
+            TARGET_JSON=$(echo "$VERSIONS_JSON" | jq -c --arg d "$TAG_OR_DIGEST" 'first(.[] | select(.name == $d))')
+          else
+            TARGET_JSON=$(echo "$VERSIONS_JSON" | jq -c --arg t "$TAG_OR_DIGEST" 'first(.[] | select((.metadata.container.tags // []) | index($t)))')
+          fi
+
+          if [[ -z "$TARGET_JSON" || "$TARGET_JSON" == "null" ]]; then
+            echo "::error::No version found in ghcr.io/${ORG}/${PKG} matching '${TAG_OR_DIGEST}'"
+            exit 1
+          fi
+
+          TARGET_ID=$(echo "$TARGET_JSON" | jq -r '.id')
+          TARGET_DIGEST=$(echo "$TARGET_JSON" | jq -r '.name')
+          TARGET_TAGS=$(echo "$TARGET_JSON" | jq -r '(.metadata.container.tags // []) | join(", ")')
+          echo "[DeleteGHCR] Matched version id=${TARGET_ID} digest=${TARGET_DIGEST} tags=[${TARGET_TAGS}]"
+
+          CHILD_IDS=()
+          if [[ "$DELETE_CHILDREN" == "true" ]]; then
+            TOKEN=$(curl -fsSL -u "x-access-token:${GH_TOKEN}" \
+              "https://ghcr.io/token?scope=repository:${ORG}/${PKG}:pull&service=ghcr.io" | jq -r '.token')
+
+            MANIFEST=$(curl -fsSL \
+              -H "Authorization: Bearer ${TOKEN}" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+              "https://ghcr.io/v2/${ORG}/${PKG}/manifests/${TARGET_DIGEST}")
+
+            mapfile -t CHILD_DIGESTS < <(echo "$MANIFEST" | jq -r '.manifests[]?.digest // empty' | sort -u)
+            if [[ "${#CHILD_DIGESTS[@]}" -gt 0 ]]; then
+              echo "[DeleteGHCR] Found ${#CHILD_DIGESTS[@]} child manifest(s) in index."
+              for d in "${CHILD_DIGESTS[@]}"; do
+                CHILD_JSON=$(echo "$VERSIONS_JSON" | jq -c --arg d "$d" 'first(.[] | select(.name == $d))')
+                if [[ -z "$CHILD_JSON" || "$CHILD_JSON" == "null" ]]; then
+                  echo "[DeleteGHCR] Child digest ${d} not found in package versions (already deleted?); skipping."
+                  continue
+                fi
+                CHILD_TAG_COUNT=$(echo "$CHILD_JSON" | jq '(.metadata.container.tags // []) | length')
+                CHILD_ID=$(echo "$CHILD_JSON" | jq -r '.id')
+                if [[ "$CHILD_TAG_COUNT" -gt 0 ]]; then
+                  echo "[DeleteGHCR] Skipping child id=${CHILD_ID} (${d}) because it still has tags."
+                  continue
+                fi
+                CHILD_IDS+=("${CHILD_ID}:${d}")
+              done
+            else
+              echo "[DeleteGHCR] Single manifest (no child manifests)."
+            fi
+          fi
+
+          delete_version() {
+            local id="$1"
+            local label="$2"
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "[DeleteGHCR] DRY RUN: DELETE /orgs/${ORG}/packages/container/${ENCODED_PKG}/versions/${id} (${label})"
+            else
+              echo "[DeleteGHCR] Deleting version id=${id} (${label})..."
+              gh api -X DELETE "/orgs/${ORG}/packages/container/${ENCODED_PKG}/versions/${id}"
+            fi
+          }
+
+          delete_version "$TARGET_ID" "target ${TAG_OR_DIGEST} / ${TARGET_DIGEST}"
+          for entry in "${CHILD_IDS[@]}"; do
+            cid="${entry%%:*}"
+            cdigest="${entry#*:}"
+            delete_version "$cid" "untagged child ${cdigest}"
+          done
+
+          echo "[DeleteGHCR] Done."

@@ -32,5 +32,5 @@ PS> C:\ws\k2s\smallsetup\ps-modules\windows-support\Build_Windows_Images.ps1 -Na
 
 ## PreDev Registry
 ```PowerShell
-PS> C:\ws\k2s\smallsetup\ps-modules\windows-support\Build_Windows_Images.ps1 -Name "diskwriter" -Tag "v1.0.0" -Registry "shsk2s.azurecr.io" -Dockerfile "C:\ws\k2s\test\e2e\addons\storage\smb\diskwriter\Dockerfile" -WorkDir "C:\ws\k2s\test\e2e\addons\storage\smb\diskwriter" -RegUser <user> -RegPw <pw>
+PS> C:\ws\k2s\smallsetup\ps-modules\windows-support\Build_Windows_Images.ps1 -Name "diskwriter" -Tag "v1.0.0" -Registry "ghcr.io/k2s-project" -Dockerfile "C:\ws\k2s\test\e2e\addons\storage\smb\diskwriter\Dockerfile" -WorkDir "C:\ws\k2s\test\e2e\addons\storage\smb\diskwriter" -RegUser <user> -RegPw <pw>
 ```

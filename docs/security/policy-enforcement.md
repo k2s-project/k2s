@@ -122,7 +122,6 @@ spec:
                     value:
                       - "ghcr.io/*"
                       - "registry.k8s.io/*"
-                      - "shsk2s.azurecr.io/*"
 ```
 
 ## Applying Policies

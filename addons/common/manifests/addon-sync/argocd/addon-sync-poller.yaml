@@ -62,7 +62,7 @@ spec:
               runAsUserName: "NT AUTHORITY\\SYSTEM"
           containers:
             - name: addon-sync
-              image: shsk2s.azurecr.io/pause-win:v1.8.0
+              image: ghcr.io/k2s-project/pause-win:v1.8.0
               imagePullPolicy: IfNotPresent
               resources:
                 requests:

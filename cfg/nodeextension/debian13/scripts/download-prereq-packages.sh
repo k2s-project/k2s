@@ -38,7 +38,7 @@ mkdir -p "$PREREQ_DEB_PACKAGES_PATH"
 echo 'APT::Sandbox::User "root";' | sudo tee /etc/apt/apt.conf.d/10sandbox-for-k2s > /dev/null
 
 if [ -n "$PROXY" ]; then
-    log_info "Configuring apt proxy: $PROXY"
+    log_info "Configuring apt proxy"
     printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$PROXY" "$PROXY" | sudo tee /etc/apt/apt.conf.d/95k2s-proxy > /dev/null
 fi
 

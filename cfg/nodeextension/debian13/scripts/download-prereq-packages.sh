@@ -104,7 +104,7 @@ for package in "${PACKAGES[@]}"; do
 done
 
 for package in "${PACKAGES[@]}"; do
-    if ! ls "$PREREQ_DEB_PACKAGES_PATH/${package}_*.deb" >/dev/null 2>&1; then
+    if ! compgen -G "$PREREQ_DEB_PACKAGES_PATH/${package}_*.deb" >/dev/null; then
         log_info "ERROR: required package was not downloaded: $package"
         exit 1
     fi

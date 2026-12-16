@@ -241,8 +241,6 @@ signing_work=""
 kubeadm_dir=""
 apt_snapshot_dir=""
 apt_snapshot_manifest=""
-apt_config_path=""
-apt_state_dir=""
 apt_lock_acquired=false
 restore_host_apt_files() {
   [[ -n "$apt_snapshot_manifest" ]] || return 0
@@ -266,8 +264,10 @@ download_offline_artifacts() {
 mkdir -p "$pkg_dir/kubernetes" "$pkg_dir/buildah" "$artifacts_dir/images"
 export K2S_PACKAGE_DOWNLOAD_ONLY=true
 
-# Package creation must not change the host APT configuration or use packages
-# already installed on the packaging host as implicit dependencies.
+# Package creation must not change the host APT configuration: the files the downloaders touch are restored on exit.
+# Dependencies are resolved against this host's package database on purpose. With an empty database the bundle
+# would carry base system libraries (libc6, libblkid1, util-linux, ...), and upgrading those on the target host
+# breaks packages installed there that are not part of the bundle, which cannot be repaired offline.
 k2s_require_command flock
 exec 9>/run/lock/k2s-node-package.lock
 flock -x 9
@@ -293,21 +293,6 @@ for apt_path in \
     printf '0 %s\n' "$apt_path" >> "$apt_snapshot_manifest"
   fi
 done
-
-apt_state_dir="$(mktemp -d "${TMPDIR:-/tmp}/k2s-apt-state.XXXXXX")"
-trap 'restore_host_apt_files; [[ "$apt_lock_acquired" == true ]] && flock -u 9 2>/dev/null || true; exec 9>&-; rm -rf "$stage" "$artifacts_dir" "$apt_state_dir" "$apt_snapshot_dir"; [[ -z "$signing_work" ]] || rm -rf "$signing_work"; [[ -z "$kubeadm_dir" ]] || rm -rf "$kubeadm_dir"' EXIT
-mkdir -p "$apt_state_dir/lists/partial" "$apt_state_dir/cache/archives/partial"
-: > "$apt_state_dir/status"
-apt_config_path="$apt_state_dir/apt.conf"
-printf 'Dir::State::status "%s";\nDir::State::extended_states "%s";\nDir::State::lists "%s";\nDir::Cache "%s";\nDir::Cache::archives "%s";\n' \
-  "$apt_state_dir/status" \
-  "$apt_state_dir/extended_states" \
-  "$apt_state_dir/lists" \
-  "$apt_state_dir/cache" \
-  "$apt_state_dir/cache/archives" > "$apt_config_path"
-chmod 600 "$apt_config_path"
-export APT_CONFIG="$apt_config_path"
-export K2S_APT_CONFIG="$apt_config_path"
 
 k2s_log INFO "[Package] Downloading Kubernetes packages ($k8s_version)"
 bash "$nodeext_scripts/download-k8s-packages.sh" "$pkg_dir/kubernetes" "$k8s_version" "$proxy"

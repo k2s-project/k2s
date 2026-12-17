@@ -1861,6 +1861,17 @@ You're not viewing the latest release version.
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#hidden-virtual-network-interfaces" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hidden virtual network interfaces
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#hyper-v-control-plane-startup" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2943,6 +2954,17 @@ You're not viewing the latest release version.
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#hidden-virtual-network-interfaces" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Hidden virtual network interfaces
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#hyper-v-control-plane-startup" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3083,6 +3105,35 @@ SPDX-License-Identifier: Apache-2.0
 -->
 
 <h1 id="networking-architecture-for-k2s">Networking Architecture for <em>K2s</em></h1>
+<h2 id="hidden-virtual-network-interfaces">Hidden virtual network interfaces</h2>
+<p><em>K2s</em> hides the virtual network interfaces it creates on the Windows host: <code>vEthernet (KubeSwitch)</code>,
+<code>vEthernet (cbr0_ep)</code> and <code>vEthernet (Loopbackk2s)</code>. Hidden interfaces are not assigned a Windows network
+location (Public/Private/Domain), so firewall and security policies that are bound to network profiles are not
+affected by the <em>K2s</em> cluster network.</p>
+<p><em>K2s</em> hides an interface in this order and stops at the first method that works:</p>
+<ol>
+<li>The Windows command <code>netsh nlm set hidden</code>, which is available on newer Windows versions only. <em>K2s</em> checks if
+   the command exists.</li>
+<li>If the command does not exist or fails, <em>K2s</em> sets the hidden flag (<code>NCF_HIDDEN</code>, <code>0x8</code>) in the <code>Characteristics</code>
+   value of the adapter's registry key under
+   <code>HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}\&lt;nnnn&gt;</code> and restarts the
+   adapter. Windows keeps the network location of an adapter that is already up until the adapter is restarted, so
+   the restart is part of the method; it only happens if the interface still has a Public or Domain location and
+   briefly interrupts traffic over that interface. The result is verified. If it cannot be verified, the registry
+   change is reverted. This method is used only for the three interfaces named above, never for physical adapters.</li>
+<li>If both fail, <em>K2s</em> behaves as before and sets the network profile of the interface to <code>Private</code>.</li>
+</ol>
+<p>Hidden interfaces are not listed by <code>Get-NetAdapter</code> unless <code>-IncludeHidden</code> is specified:</p>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nb">Get-NetAdapter</span> <span class="n">-IncludeHidden</span> <span class="p">|</span> <span class="nb">Where-Object</span> <span class="n">Name</span> <span class="o">-like</span> <span class="s1">'vEthernet (*'</span>
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a><span class="n">netsh</span> <span class="n">nlm</span> <span class="nb">set </span><span class="n">hidden</span> <span class="k">alias</span> <span class="s2">"vEthernet (KubeSwitch)"</span> <span class="n">action</span> <span class="n">unhide</span> <span class="n">category</span> <span class="n">private</span>
+</code></pre></div>
+<p>The second command reverts the hiding of an interface that was hidden with <code>netsh</code>. For an interface hidden through
+the registry, clear the flag and restart the adapter (in a PowerShell session with the <em>K2s</em> node module loaded):</p>
+<div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nb">Clear-K2sAdapterHiddenFlag</span> <span class="n">-InterfaceAlias</span> <span class="s1">'vEthernet (KubeSwitch)'</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="nb">Restart-NetAdapter</span> <span class="n">-Name</span> <span class="s1">'vEthernet (KubeSwitch)'</span> <span class="n">-IncludeHidden</span>
+</code></pre></div>
+<p>The interfaces are hidden again on the next <code>k2s start</code>. The diagnostics created by <code>k2s system dump</code> include the
+hidden adapters and their registry flag.</p>
 <h2 id="hyper-v-control-plane-startup">Hyper-V control-plane startup</h2>
 <p>When <code>k2s start</code> recreates KubeSwitch, the virtual adapter can appear before
 the <abbr title="Virtual Machine">VM</abbr> network is usable. During this interval, Windows can select a physical
@@ -3153,124 +3204,124 @@ In addition, these solutions introduce packet-processing overhead and extra <abb
 <p><b>Robust and Mature Technology</b>: We are building upon the most stable, battle-tested components of the operating systems themselves. iptables and the Windows Firewall are mature, reliable, and well-understood technologies, minimizing the risk of introducing new bugs or unpredictable behaviors into the networking stack.</p>
 <h2 id="implementation-example-node-firewall-daemonset">Implementation Example: Node Firewall DaemonSet</h2>
 <p>The following DaemonSet manifest provides a reference implementation for applying firewall rules on all Linux nodes. A corresponding DaemonSet using a Windows container image and PowerShell commands would be deployed for Windows nodes.</p>
-<div class="highlight"><span class="filename">Text Only</span><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>apiVersion: apps/v1
-<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>kind: DaemonSet
-<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>metadata:
-<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>  name: k2s-node-firewall-configurator
-<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a>  namespace: kube-system
-<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a>  labels:
-<a id="__codelineno-0-7" name="__codelineno-0-7" href="#__codelineno-0-7"></a>    app.kubernetes.io/name: k2s-node-firewall
-<a id="__codelineno-0-8" name="__codelineno-0-8" href="#__codelineno-0-8"></a>spec:
-<a id="__codelineno-0-9" name="__codelineno-0-9" href="#__codelineno-0-9"></a>  selector:
-<a id="__codelineno-0-10" name="__codelineno-0-10" href="#__codelineno-0-10"></a>    matchLabels:
-<a id="__codelineno-0-11" name="__codelineno-0-11" href="#__codelineno-0-11"></a>      app.kubernetes.io/name: k2s-node-firewall
-<a id="__codelineno-0-12" name="__codelineno-0-12" href="#__codelineno-0-12"></a>  template:
-<a id="__codelineno-0-13" name="__codelineno-0-13" href="#__codelineno-0-13"></a>    metadata:
-<a id="__codelineno-0-14" name="__codelineno-0-14" href="#__codelineno-0-14"></a>      labels:
-<a id="__codelineno-0-15" name="__codelineno-0-15" href="#__codelineno-0-15"></a>        app.kubernetes.io/name: k2s-node-firewall
-<a id="__codelineno-0-16" name="__codelineno-0-16" href="#__codelineno-0-16"></a>    spec:
-<a id="__codelineno-0-17" name="__codelineno-0-17" href="#__codelineno-0-17"></a>      # Target Linux nodes specifically
-<a id="__codelineno-0-18" name="__codelineno-0-18" href="#__codelineno-0-18"></a>      nodeSelector:
-<a id="__codelineno-0-19" name="__codelineno-0-19" href="#__codelineno-0-19"></a>        kubernetes.io/os: linux
-<a id="__codelineno-0-20" name="__codelineno-0-20" href="#__codelineno-0-20"></a>      # Allow this pod to run on any node, including control-plane
-<a id="__codelineno-0-21" name="__codelineno-0-21" href="#__codelineno-0-21"></a>      tolerations:
-<a id="__codelineno-0-22" name="__codelineno-0-22" href="#__codelineno-0-22"></a>      - operator: Exists
-<a id="__codelineno-0-23" name="__codelineno-0-23" href="#__codelineno-0-23"></a>      # Use the host's namespaces to modify its settings
-<a id="__codelineno-0-24" name="__codelineno-0-24" href="#__codelineno-0-24"></a>      hostNetwork: true
-<a id="__codelineno-0-25" name="__codelineno-0-25" href="#__codelineno-0-25"></a>      hostPID: true
-<a id="__codelineno-0-26" name="__codelineno-0-26" href="#__codelineno-0-26"></a>      containers:
-<a id="__codelineno-0-27" name="__codelineno-0-27" href="#__codelineno-0-27"></a>      - name: iptables-configurator
-<a id="__codelineno-0-28" name="__codelineno-0-28" href="#__codelineno-0-28"></a>        image: docker.io/library/alpine:latest # A minimal, secure base image
-<a id="__codelineno-0-29" name="__codelineno-0-29" href="#__codelineno-0-29"></a>        # This pod requires elevated privileges to modify host iptables
-<a id="__codelineno-0-30" name="__codelineno-0-30" href="#__codelineno-0-30"></a>        securityContext:
-<a id="__codelineno-0-31" name="__codelineno-0-31" href="#__codelineno-0-31"></a>          privileged: true
-<a id="__codelineno-0-32" name="__codelineno-0-32" href="#__codelineno-0-32"></a>        command: ["/bin/sh", "-c"]
-<a id="__codelineno-0-33" name="__codelineno-0-33" href="#__codelineno-0-33"></a>        args:
-<a id="__codelineno-0-34" name="__codelineno-0-34" href="#__codelineno-0-34"></a>        - |
-<a id="__codelineno-0-35" name="__codelineno-0-35" href="#__codelineno-0-35"></a>          # Ensure iptables is available
-<a id="__codelineno-0-36" name="__codelineno-0-36" href="#__codelineno-0-36"></a>          apk add --no-cache iptables
-<a id="__codelineno-0-37" name="__codelineno-0-37" href="#__codelineno-0-37"></a>
-<a id="__codelineno-0-38" name="__codelineno-0-38" href="#__codelineno-0-38"></a>          # IPTABLES RULESET FOR UDP RESTRICTION
-<a id="__codelineno-0-39" name="__codelineno-0-39" href="#__codelineno-0-39"></a>
-<a id="__codelineno-0-40" name="__codelineno-0-40" href="#__codelineno-0-40"></a>          # 1. Allow established and related traffic to pass. This is crucial for return packets.
-<a id="__codelineno-0-41" name="__codelineno-0-41" href="#__codelineno-0-41"></a>          iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT || true
-<a id="__codelineno-0-42" name="__codelineno-0-42" href="#__codelineno-0-42"></a>          iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT || true
-<a id="__codelineno-0-43" name="__codelineno-0-43" href="#__codelineno-0-43"></a>
-<a id="__codelineno-0-44" name="__codelineno-0-44" href="#__codelineno-0-44"></a>          # 2. Specifically allow outbound DNS requests (UDP to port 53)
-<a id="__codelineno-0-45" name="__codelineno-0-45" href="#__codelineno-0-45"></a>          iptables -A OUTPUT -p udp --dport 53 -j ACCEPT || true
-<a id="__codelineno-0-46" name="__codelineno-0-46" href="#__codelineno-0-46"></a>
-<a id="__codelineno-0-47" name="__codelineno-0-47" href="#__codelineno-0-47"></a>          # 3. Specifically allow inbound DNS responses (UDP from port 53)
-<a id="__codelineno-0-48" name="__codelineno-0-48" href="#__codelineno-0-48"></a>          iptables -A INPUT -p udp --sport 53 -j ACCEPT || true
-<a id="__codelineno-0-49" name="__codelineno-0-49" href="#__codelineno-0-49"></a>
-<a id="__codelineno-0-50" name="__codelineno-0-50" href="#__codelineno-0-50"></a>          # 4. Drop all other UDP traffic attempting to be forwarded between network interfaces (e.g., pod-to-pod across nodes)
-<a id="__codelineno-0-51" name="__codelineno-0-51" href="#__codelineno-0-51"></a>          iptables -A FORWARD -p udp -j DROP || true
-<a id="__codelineno-0-52" name="__codelineno-0-52" href="#__codelineno-0-52"></a>
-<a id="__codelineno-0-53" name="__codelineno-0-53" href="#__codelineno-0-53"></a>          # 5. Drop all other inbound and outbound UDP traffic from the node itself
-<a id="__codelineno-0-54" name="__codelineno-0-54" href="#__codelineno-0-54"></a>          iptables -A INPUT -p udp -j DROP || true
-<a id="__codelineno-0-55" name="__codelineno-0-55" href="#__codelineno-0-55"></a>          iptables -A OUTPUT -p udp -j DROP || true
-<a id="__codelineno-0-56" name="__codelineno-0-56" href="#__codelineno-0-56"></a>
-<a id="__codelineno-0-57" name="__codelineno-0-57" href="#__codelineno-0-57"></a>          echo "K2s UDP firewall rules applied successfully."
-<a id="__codelineno-0-58" name="__codelineno-0-58" href="#__codelineno-0-58"></a>
-<a id="__codelineno-0-59" name="__codelineno-0-59" href="#__codelineno-0-59"></a>          # Keep the container alive indefinitely
-<a id="__codelineno-0-60" name="__codelineno-0-60" href="#__codelineno-0-60"></a>          sleep infinity
+<div class="highlight"><span class="filename">Text Only</span><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>apiVersion: apps/v1
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a>kind: DaemonSet
+<a id="__codelineno-2-3" name="__codelineno-2-3" href="#__codelineno-2-3"></a>metadata:
+<a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a>  name: k2s-node-firewall-configurator
+<a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a>  namespace: kube-system
+<a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>  labels:
+<a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a>    app.kubernetes.io/name: k2s-node-firewall
+<a id="__codelineno-2-8" name="__codelineno-2-8" href="#__codelineno-2-8"></a>spec:
+<a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a>  selector:
+<a id="__codelineno-2-10" name="__codelineno-2-10" href="#__codelineno-2-10"></a>    matchLabels:
+<a id="__codelineno-2-11" name="__codelineno-2-11" href="#__codelineno-2-11"></a>      app.kubernetes.io/name: k2s-node-firewall
+<a id="__codelineno-2-12" name="__codelineno-2-12" href="#__codelineno-2-12"></a>  template:
+<a id="__codelineno-2-13" name="__codelineno-2-13" href="#__codelineno-2-13"></a>    metadata:
+<a id="__codelineno-2-14" name="__codelineno-2-14" href="#__codelineno-2-14"></a>      labels:
+<a id="__codelineno-2-15" name="__codelineno-2-15" href="#__codelineno-2-15"></a>        app.kubernetes.io/name: k2s-node-firewall
+<a id="__codelineno-2-16" name="__codelineno-2-16" href="#__codelineno-2-16"></a>    spec:
+<a id="__codelineno-2-17" name="__codelineno-2-17" href="#__codelineno-2-17"></a>      # Target Linux nodes specifically
+<a id="__codelineno-2-18" name="__codelineno-2-18" href="#__codelineno-2-18"></a>      nodeSelector:
+<a id="__codelineno-2-19" name="__codelineno-2-19" href="#__codelineno-2-19"></a>        kubernetes.io/os: linux
+<a id="__codelineno-2-20" name="__codelineno-2-20" href="#__codelineno-2-20"></a>      # Allow this pod to run on any node, including control-plane
+<a id="__codelineno-2-21" name="__codelineno-2-21" href="#__codelineno-2-21"></a>      tolerations:
+<a id="__codelineno-2-22" name="__codelineno-2-22" href="#__codelineno-2-22"></a>      - operator: Exists
+<a id="__codelineno-2-23" name="__codelineno-2-23" href="#__codelineno-2-23"></a>      # Use the host's namespaces to modify its settings
+<a id="__codelineno-2-24" name="__codelineno-2-24" href="#__codelineno-2-24"></a>      hostNetwork: true
+<a id="__codelineno-2-25" name="__codelineno-2-25" href="#__codelineno-2-25"></a>      hostPID: true
+<a id="__codelineno-2-26" name="__codelineno-2-26" href="#__codelineno-2-26"></a>      containers:
+<a id="__codelineno-2-27" name="__codelineno-2-27" href="#__codelineno-2-27"></a>      - name: iptables-configurator
+<a id="__codelineno-2-28" name="__codelineno-2-28" href="#__codelineno-2-28"></a>        image: docker.io/library/alpine:latest # A minimal, secure base image
+<a id="__codelineno-2-29" name="__codelineno-2-29" href="#__codelineno-2-29"></a>        # This pod requires elevated privileges to modify host iptables
+<a id="__codelineno-2-30" name="__codelineno-2-30" href="#__codelineno-2-30"></a>        securityContext:
+<a id="__codelineno-2-31" name="__codelineno-2-31" href="#__codelineno-2-31"></a>          privileged: true
+<a id="__codelineno-2-32" name="__codelineno-2-32" href="#__codelineno-2-32"></a>        command: ["/bin/sh", "-c"]
+<a id="__codelineno-2-33" name="__codelineno-2-33" href="#__codelineno-2-33"></a>        args:
+<a id="__codelineno-2-34" name="__codelineno-2-34" href="#__codelineno-2-34"></a>        - |
+<a id="__codelineno-2-35" name="__codelineno-2-35" href="#__codelineno-2-35"></a>          # Ensure iptables is available
+<a id="__codelineno-2-36" name="__codelineno-2-36" href="#__codelineno-2-36"></a>          apk add --no-cache iptables
+<a id="__codelineno-2-37" name="__codelineno-2-37" href="#__codelineno-2-37"></a>
+<a id="__codelineno-2-38" name="__codelineno-2-38" href="#__codelineno-2-38"></a>          # IPTABLES RULESET FOR UDP RESTRICTION
+<a id="__codelineno-2-39" name="__codelineno-2-39" href="#__codelineno-2-39"></a>
+<a id="__codelineno-2-40" name="__codelineno-2-40" href="#__codelineno-2-40"></a>          # 1. Allow established and related traffic to pass. This is crucial for return packets.
+<a id="__codelineno-2-41" name="__codelineno-2-41" href="#__codelineno-2-41"></a>          iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT || true
+<a id="__codelineno-2-42" name="__codelineno-2-42" href="#__codelineno-2-42"></a>          iptables -A OUTPUT -m state --state ESTABLISHED,RELATED -j ACCEPT || true
+<a id="__codelineno-2-43" name="__codelineno-2-43" href="#__codelineno-2-43"></a>
+<a id="__codelineno-2-44" name="__codelineno-2-44" href="#__codelineno-2-44"></a>          # 2. Specifically allow outbound DNS requests (UDP to port 53)
+<a id="__codelineno-2-45" name="__codelineno-2-45" href="#__codelineno-2-45"></a>          iptables -A OUTPUT -p udp --dport 53 -j ACCEPT || true
+<a id="__codelineno-2-46" name="__codelineno-2-46" href="#__codelineno-2-46"></a>
+<a id="__codelineno-2-47" name="__codelineno-2-47" href="#__codelineno-2-47"></a>          # 3. Specifically allow inbound DNS responses (UDP from port 53)
+<a id="__codelineno-2-48" name="__codelineno-2-48" href="#__codelineno-2-48"></a>          iptables -A INPUT -p udp --sport 53 -j ACCEPT || true
+<a id="__codelineno-2-49" name="__codelineno-2-49" href="#__codelineno-2-49"></a>
+<a id="__codelineno-2-50" name="__codelineno-2-50" href="#__codelineno-2-50"></a>          # 4. Drop all other UDP traffic attempting to be forwarded between network interfaces (e.g., pod-to-pod across nodes)
+<a id="__codelineno-2-51" name="__codelineno-2-51" href="#__codelineno-2-51"></a>          iptables -A FORWARD -p udp -j DROP || true
+<a id="__codelineno-2-52" name="__codelineno-2-52" href="#__codelineno-2-52"></a>
+<a id="__codelineno-2-53" name="__codelineno-2-53" href="#__codelineno-2-53"></a>          # 5. Drop all other inbound and outbound UDP traffic from the node itself
+<a id="__codelineno-2-54" name="__codelineno-2-54" href="#__codelineno-2-54"></a>          iptables -A INPUT -p udp -j DROP || true
+<a id="__codelineno-2-55" name="__codelineno-2-55" href="#__codelineno-2-55"></a>          iptables -A OUTPUT -p udp -j DROP || true
+<a id="__codelineno-2-56" name="__codelineno-2-56" href="#__codelineno-2-56"></a>
+<a id="__codelineno-2-57" name="__codelineno-2-57" href="#__codelineno-2-57"></a>          echo "K2s UDP firewall rules applied successfully."
+<a id="__codelineno-2-58" name="__codelineno-2-58" href="#__codelineno-2-58"></a>
+<a id="__codelineno-2-59" name="__codelineno-2-59" href="#__codelineno-2-59"></a>          # Keep the container alive indefinitely
+<a id="__codelineno-2-60" name="__codelineno-2-60" href="#__codelineno-2-60"></a>          sleep infinity
 </code></pre></div>
 <h2 id="implementation-example-node-firewall-daemonset-for-windows">Implementation Example: Node Firewall DaemonSet for Windows</h2>
-<div class="highlight"><span class="filename">Text Only</span><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a># Filename: windows-node-firewall-daemonset.yaml
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a>apiVersion: apps/v1
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>kind: DaemonSet
-<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a>metadata:
-<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a>  name: k2s-windows-node-firewall
-<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a>  namespace: kube-system
-<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a>  labels:
-<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a>    app.kubernetes.io/name: k2s-node-firewall
-<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a>spec:
-<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a>  selector:
-<a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a>    matchLabels:
-<a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a>      app.kubernetes.io/name: k2s-windows-node-firewall
-<a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a>  template:
-<a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a>    metadata:
-<a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a>      labels:
-<a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a>        app.kubernetes.io/name: k2s-windows-node-firewall
-<a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a>    spec:
-<a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a>      nodeSelector:
-<a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a>        kubernetes.io/os: windows
-<a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a>      tolerations:
-<a id="__codelineno-1-21" name="__codelineno-1-21" href="#__codelineno-1-21"></a>      - operator: Exists
-<a id="__codelineno-1-22" name="__codelineno-1-22" href="#__codelineno-1-22"></a>      securityContext:
-<a id="__codelineno-1-23" name="__codelineno-1-23" href="#__codelineno-1-23"></a>        windowsOptions:
-<a id="__codelineno-1-24" name="__codelineno-1-24" href="#__codelineno-1-24"></a>          hostProcess: true
-<a id="__codelineno-1-25" name="__codelineno-1-25" href="#__codelineno-1-25"></a>          runAsUserName: "System"
-<a id="__codelineno-1-26" name="__codelineno-1-26" href="#__codelineno-1-26"></a>      hostNetwork: true
-<a id="__codelineno-1-27" name="__codelineno-1-27" href="#__codelineno-1-27"></a>      containers:
-<a id="__codelineno-1-28" name="__codelineno-1-28" href="#__codelineno-1-28"></a>      - name: powershell-configurator
-<a id="__codelineno-1-29" name="__codelineno-1-29" href="#__codelineno-1-29"></a>        image: mcr.microsoft.com/powershell:lts-nanoserver-1809
-<a id="__codelineno-1-30" name="__codelineno-1-30" href="#__codelineno-1-30"></a>        command:
-<a id="__codelineno-1-31" name="__codelineno-1-31" href="#__codelineno-1-31"></a>        - "powershell.exe"
-<a id="__codelineno-1-32" name="__codelineno-1-32" href="#__codelineno-1-32"></a>        - "-Command"
-<a id="__codelineno-1-33" name="__codelineno-1-33" href="#__codelineno-1-33"></a>        args:
-<a id="__codelineno-1-34" name="__codelineno-1-34" href="#__codelineno-1-34"></a>        - |
-<a id="__codelineno-1-35" name="__codelineno-1-35" href="#__codelineno-1-35"></a>          # Define a unique group name for our rules
-<a id="__codelineno-1-36" name="__codelineno-1-36" href="#__codelineno-1-36"></a>          $group = 'K2s-UDP-Policy'
-<a id="__codelineno-1-37" name="__codelineno-1-37" href="#__codelineno-1-37"></a>
-<a id="__codelineno-1-38" name="__codelineno-1-38" href="#__codelineno-1-38"></a>          # Remove any pre-existing rules in this group to ensure a clean state
-<a id="__codelineno-1-39" name="__codelineno-1-39" href="#__codelineno-1-39"></a>          Get-NetFirewallRule -Group $group | Remove-NetFirewallRule
-<a id="__codelineno-1-40" name="__codelineno-1-40" href="#__codelineno-1-40"></a>
-<a id="__codelineno-1-41" name="__codelineno-1-41" href="#__codelineno-1-41"></a>          # Rule 1: Block all inbound UDP traffic by default.
-<a id="__codelineno-1-42" name="__codelineno-1-42" href="#__codelineno-1-42"></a>          New-NetFirewallRule -DisplayName 'Block All UDP Inbound' -Group $group -Direction Inbound -Action Block -Protocol UDP -Profile Any
-<a id="__codelineno-1-43" name="__codelineno-1-43" href="#__codelineno-1-43"></a>
-<a id="__codelineno-1-44" name="__codelineno-1-44" href="#__codelineno-1-44"></a>          # Rule 2: Explicitly allow inbound DNS responses (overrides the block rule).
-<a id="__codelineno-1-45" name="__codelineno-1-45" href="#__codelineno-1-45"></a>          New-NetFirewallRule -DisplayName 'Allow DNS Inbound (UDP)' -Group $group -Direction Inbound -Action Allow -Protocol UDP -LocalPort 53 -Profile Any
-<a id="__codelineno-1-46" name="__codelineno-1-46" href="#__codelineno-1-46"></a>
-<a id="__codelineno-1-47" name="__codelineno-1-47" href="#__codelineno-1-47"></a>          # Rule 3: Block all outbound UDP traffic by default.
-<a id="__codelineno-1-48" name="__codelineno-1-48" href="#__codelineno-1-48"></a>          New-NetFirewallRule -DisplayName 'Block All UDP Outbound' -Group $group -Direction Outbound -Action Block -Protocol UDP -Profile Any
-<a id="__codelineno-1-49" name="__codelineno-1-49" href="#__codelineno-1-49"></a>
-<a id="__codelineno-1-50" name="__codelineno-1-50" href="#__codelineno-1-50"></a>          # Rule 4: Explicitly allow outbound DNS requests.
-<a id="__codelineno-1-51" name="__codelineno-1-51" href="#__codelineno-1-51"></a>          New-NetFirewallRule -DisplayName 'Allow DNS Outbound (UDP)' -Group $group -Direction Outbound -Action Allow -Protocol UDP -RemotePort 53 -Profile Any
-<a id="__codelineno-1-52" name="__codelineno-1-52" href="#__codelineno-1-52"></a>
-<a id="__codelineno-1-53" name="__codelineno-1-53" href="#__codelineno-1-53"></a>          Write-Host "K2s Windows UDP firewall rules applied."
-<a id="__codelineno-1-54" name="__codelineno-1-54" href="#__codelineno-1-54"></a>
-<a id="__codelineno-1-55" name="__codelineno-1-55" href="#__codelineno-1-55"></a>          # Keep the container alive
-<a id="__codelineno-1-56" name="__codelineno-1-56" href="#__codelineno-1-56"></a>          Start-Sleep -Seconds 2147483647
+<div class="highlight"><span class="filename">Text Only</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a># Filename: windows-node-firewall-daemonset.yaml
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a>apiVersion: apps/v1
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a>kind: DaemonSet
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a>metadata:
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a>  name: k2s-windows-node-firewall
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a>  namespace: kube-system
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a>  labels:
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a>    app.kubernetes.io/name: k2s-node-firewall
+<a id="__codelineno-3-9" name="__codelineno-3-9" href="#__codelineno-3-9"></a>spec:
+<a id="__codelineno-3-10" name="__codelineno-3-10" href="#__codelineno-3-10"></a>  selector:
+<a id="__codelineno-3-11" name="__codelineno-3-11" href="#__codelineno-3-11"></a>    matchLabels:
+<a id="__codelineno-3-12" name="__codelineno-3-12" href="#__codelineno-3-12"></a>      app.kubernetes.io/name: k2s-windows-node-firewall
+<a id="__codelineno-3-13" name="__codelineno-3-13" href="#__codelineno-3-13"></a>  template:
+<a id="__codelineno-3-14" name="__codelineno-3-14" href="#__codelineno-3-14"></a>    metadata:
+<a id="__codelineno-3-15" name="__codelineno-3-15" href="#__codelineno-3-15"></a>      labels:
+<a id="__codelineno-3-16" name="__codelineno-3-16" href="#__codelineno-3-16"></a>        app.kubernetes.io/name: k2s-windows-node-firewall
+<a id="__codelineno-3-17" name="__codelineno-3-17" href="#__codelineno-3-17"></a>    spec:
+<a id="__codelineno-3-18" name="__codelineno-3-18" href="#__codelineno-3-18"></a>      nodeSelector:
+<a id="__codelineno-3-19" name="__codelineno-3-19" href="#__codelineno-3-19"></a>        kubernetes.io/os: windows
+<a id="__codelineno-3-20" name="__codelineno-3-20" href="#__codelineno-3-20"></a>      tolerations:
+<a id="__codelineno-3-21" name="__codelineno-3-21" href="#__codelineno-3-21"></a>      - operator: Exists
+<a id="__codelineno-3-22" name="__codelineno-3-22" href="#__codelineno-3-22"></a>      securityContext:
+<a id="__codelineno-3-23" name="__codelineno-3-23" href="#__codelineno-3-23"></a>        windowsOptions:
+<a id="__codelineno-3-24" name="__codelineno-3-24" href="#__codelineno-3-24"></a>          hostProcess: true
+<a id="__codelineno-3-25" name="__codelineno-3-25" href="#__codelineno-3-25"></a>          runAsUserName: "System"
+<a id="__codelineno-3-26" name="__codelineno-3-26" href="#__codelineno-3-26"></a>      hostNetwork: true
+<a id="__codelineno-3-27" name="__codelineno-3-27" href="#__codelineno-3-27"></a>      containers:
+<a id="__codelineno-3-28" name="__codelineno-3-28" href="#__codelineno-3-28"></a>      - name: powershell-configurator
+<a id="__codelineno-3-29" name="__codelineno-3-29" href="#__codelineno-3-29"></a>        image: mcr.microsoft.com/powershell:lts-nanoserver-1809
+<a id="__codelineno-3-30" name="__codelineno-3-30" href="#__codelineno-3-30"></a>        command:
+<a id="__codelineno-3-31" name="__codelineno-3-31" href="#__codelineno-3-31"></a>        - "powershell.exe"
+<a id="__codelineno-3-32" name="__codelineno-3-32" href="#__codelineno-3-32"></a>        - "-Command"
+<a id="__codelineno-3-33" name="__codelineno-3-33" href="#__codelineno-3-33"></a>        args:
+<a id="__codelineno-3-34" name="__codelineno-3-34" href="#__codelineno-3-34"></a>        - |
+<a id="__codelineno-3-35" name="__codelineno-3-35" href="#__codelineno-3-35"></a>          # Define a unique group name for our rules
+<a id="__codelineno-3-36" name="__codelineno-3-36" href="#__codelineno-3-36"></a>          $group = 'K2s-UDP-Policy'
+<a id="__codelineno-3-37" name="__codelineno-3-37" href="#__codelineno-3-37"></a>
+<a id="__codelineno-3-38" name="__codelineno-3-38" href="#__codelineno-3-38"></a>          # Remove any pre-existing rules in this group to ensure a clean state
+<a id="__codelineno-3-39" name="__codelineno-3-39" href="#__codelineno-3-39"></a>          Get-NetFirewallRule -Group $group | Remove-NetFirewallRule
+<a id="__codelineno-3-40" name="__codelineno-3-40" href="#__codelineno-3-40"></a>
+<a id="__codelineno-3-41" name="__codelineno-3-41" href="#__codelineno-3-41"></a>          # Rule 1: Block all inbound UDP traffic by default.
+<a id="__codelineno-3-42" name="__codelineno-3-42" href="#__codelineno-3-42"></a>          New-NetFirewallRule -DisplayName 'Block All UDP Inbound' -Group $group -Direction Inbound -Action Block -Protocol UDP -Profile Any
+<a id="__codelineno-3-43" name="__codelineno-3-43" href="#__codelineno-3-43"></a>
+<a id="__codelineno-3-44" name="__codelineno-3-44" href="#__codelineno-3-44"></a>          # Rule 2: Explicitly allow inbound DNS responses (overrides the block rule).
+<a id="__codelineno-3-45" name="__codelineno-3-45" href="#__codelineno-3-45"></a>          New-NetFirewallRule -DisplayName 'Allow DNS Inbound (UDP)' -Group $group -Direction Inbound -Action Allow -Protocol UDP -LocalPort 53 -Profile Any
+<a id="__codelineno-3-46" name="__codelineno-3-46" href="#__codelineno-3-46"></a>
+<a id="__codelineno-3-47" name="__codelineno-3-47" href="#__codelineno-3-47"></a>          # Rule 3: Block all outbound UDP traffic by default.
+<a id="__codelineno-3-48" name="__codelineno-3-48" href="#__codelineno-3-48"></a>          New-NetFirewallRule -DisplayName 'Block All UDP Outbound' -Group $group -Direction Outbound -Action Block -Protocol UDP -Profile Any
+<a id="__codelineno-3-49" name="__codelineno-3-49" href="#__codelineno-3-49"></a>
+<a id="__codelineno-3-50" name="__codelineno-3-50" href="#__codelineno-3-50"></a>          # Rule 4: Explicitly allow outbound DNS requests.
+<a id="__codelineno-3-51" name="__codelineno-3-51" href="#__codelineno-3-51"></a>          New-NetFirewallRule -DisplayName 'Allow DNS Outbound (UDP)' -Group $group -Direction Outbound -Action Allow -Protocol UDP -RemotePort 53 -Profile Any
+<a id="__codelineno-3-52" name="__codelineno-3-52" href="#__codelineno-3-52"></a>
+<a id="__codelineno-3-53" name="__codelineno-3-53" href="#__codelineno-3-53"></a>          Write-Host "K2s Windows UDP firewall rules applied."
+<a id="__codelineno-3-54" name="__codelineno-3-54" href="#__codelineno-3-54"></a>
+<a id="__codelineno-3-55" name="__codelineno-3-55" href="#__codelineno-3-55"></a>          # Keep the container alive
+<a id="__codelineno-3-56" name="__codelineno-3-56" href="#__codelineno-3-56"></a>          Start-Sleep -Seconds 2147483647
 </code></pre></div>
 <p>Conclusion</p>
 <p>By implementing UDP security policies via a host-firewall DaemonSet, <em>K2s</em> strikes an optimal balance. We secure the cluster by closing the UDP gap while staying true to our core tenets: delivering a Kubernetes distribution that is exceptionally fast, operationally simple, and ready for the most demanding production workloads.</p>

@@ -3466,7 +3466,7 @@ SPDX-License-Identifier: Apache-2.0
 <div class="tabbed-block">
 <ul>
 <li><strong>Bare-metal target</strong>: the target <abbr title="Internet Protocol">IP</abbr> must be in a physical network subnet (<abbr title="Local Area Network">LAN</abbr>/Wi-Fi/Ethernet) reachable by the Windows host. It must not be an address from the K2s internal KubeSwitch network.</li>
-<li><strong>Existing Hyper-V <abbr title="Virtual Machine">VM</abbr></strong>: attach the <abbr title="Virtual Machine">VM</abbr> to KubeSwitch, keep it running, and assign it an <abbr title="Internet Protocol">IP</abbr> in the KubeSwitch <abbr title="Classless Inter-Domain Routing">CIDR</abbr>, for example <code>172.19.1.x</code>. The Windows host's KubeSwitch network profile must be <code>Private</code>.</li>
+<li><strong>Existing Hyper-V <abbr title="Virtual Machine">VM</abbr></strong>: attach the <abbr title="Virtual Machine">VM</abbr> to KubeSwitch, keep it running, and assign it an <abbr title="Internet Protocol">IP</abbr> in the KubeSwitch <abbr title="Classless Inter-Domain Routing">CIDR</abbr>, for example <code>172.19.1.x</code>. The Windows host's KubeSwitch must be hidden (default) or have the network profile <code>Private</code>.</li>
 <li>
 <p>Verify reachability from the K2s host before continuing:</p>
 <div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="nb">Test-NetConnection</span> <span class="n">-ComputerName</span> <span class="p">&lt;</span><span class="n">node-ip</span><span class="p">&gt;</span> <span class="n">-Port</span> <span class="n">22</span>

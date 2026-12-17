@@ -1204,7 +1204,7 @@ function Get-ClusterIPWebhookImages {
     Write-Log 'Get images used by clusterip-webhook'
 
     $defaultRegistry = Get-DefaultRegistry
-    &$executeRemoteCommand "sudo crictl pull $defaultRegistry/clusterip-webhook:v1.3.21"
+    &$executeRemoteCommand "sudo crictl pull $defaultRegistry/clusterip-webhook:v1.3.22"
 }
 
 function AddRegistryMirrors {

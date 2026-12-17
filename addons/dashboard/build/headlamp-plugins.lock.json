@@ -8,7 +8,7 @@
       "name": "flux",
       "pluginDir": "flux-plugin",
       "version": "0.8.0",
-      "image": "ghcr.io/k2s-project/headlamp-plugin-flux:0.8.0",
+      "image": "ghcr.io/k2s-project/k2s-headlamp-plugin-flux:0.8.0",
       "detectionSource": "github-releases",
       "acquisition": "prebuilt",
       "upstreamReleaseRef": {
@@ -32,7 +32,7 @@
       "name": "cert-manager",
       "pluginDir": "cert-manager-plugin",
       "version": "0.1.1",
-      "image": "ghcr.io/k2s-project/headlamp-plugin-cert-manager:0.1.1",
+      "image": "ghcr.io/k2s-project/k2s-headlamp-plugin-cert-manager:0.1.1",
       "detectionSource": "github-releases",
       "acquisition": "prebuilt",
       "upstreamReleaseRef": {
@@ -56,7 +56,7 @@
       "name": "prometheus",
       "pluginDir": "prometheus-plugin",
       "version": "0.9.1",
-      "image": "ghcr.io/k2s-project/headlamp-plugin-prometheus:0.9.1",
+      "image": "ghcr.io/k2s-project/k2s-headlamp-plugin-prometheus:0.9.1",
       "detectionSource": "github-releases",
       "acquisition": "prebuilt",
       "upstreamReleaseRef": {
@@ -80,7 +80,7 @@
       "name": "keda",
       "pluginDir": "keda-plugin",
       "version": "0.1.2",
-      "image": "ghcr.io/k2s-project/headlamp-plugin-keda:0.1.2",
+      "image": "ghcr.io/k2s-project/k2s-headlamp-plugin-keda:0.1.2",
       "detectionSource": "github-releases",
       "acquisition": "prebuilt",
       "upstreamReleaseRef": {

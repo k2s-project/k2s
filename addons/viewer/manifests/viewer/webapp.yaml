@@ -23,11 +23,9 @@ spec:
         commonappsaccess: syngo
         appType: web
     spec:
-      imagePullSecrets:
-        - name: regcred
       containers:
         - name: viewerwebapp
-          image: ghcr.io/k2s-project/viewer:3
+          image: ghcr.io/k2s-project/k2s-viewer:3
           ports:
             - containerPort: 80
           volumeMounts:

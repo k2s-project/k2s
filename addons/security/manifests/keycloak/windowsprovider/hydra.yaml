@@ -84,7 +84,7 @@ spec:
     spec:
       initContainers:
         - name: init-hydra-db
-          image: ghcr.io/k2s-project/login:v1.2.0 #windows_image
+          image: ghcr.io/k2s-project/k2s-login:v1.2.0 #windows_image
           workingDir: '%CONTAINER_SANDBOX_MOUNT_POINT%'
           command:
             - "%CONTAINER_SANDBOX_MOUNT_POINT%\\hydra.exe migrate -c %CONTAINER_SANDBOX_MOUNT_POINT%\\config\\hydra.yml sql -e --yes"
@@ -95,7 +95,7 @@ spec:
               mountPath: 'C:\config'
       containers:
         - name: hydra
-          image: ghcr.io/k2s-project/login:v1.2.0 #windows_image
+          image: ghcr.io/k2s-project/k2s-login:v1.2.0 #windows_image
           workingDir: '%CONTAINER_SANDBOX_MOUNT_POINT%'
           command:
             - "%CONTAINER_SANDBOX_MOUNT_POINT%\\hydra.exe serve all -c %CONTAINER_SANDBOX_MOUNT_POINT%\\config\\hydra.yml --dev"

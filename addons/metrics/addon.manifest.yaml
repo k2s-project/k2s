@@ -21,7 +21,7 @@ spec:
         windows:
           curl: []
           additionalImages:
-            - ghcr.io/k2s-project/prometheus-community/windows-exporter
+            - ghcr.io/k2s-project/prometheus-community/k2s-windows-exporter
           additionalImagesFiles:
             - ../common/manifests/windows-exporter/daemonset.yaml
       commands:

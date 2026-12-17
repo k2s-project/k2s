@@ -7,7 +7,8 @@ $configModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\config\config.
 $pathModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\path\path.module.psm1"
 $logModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\log\log.module.psm1"
 $registryModule = "$PSScriptRoot\..\..\..\..\cluster\k2s.cluster.module\image\registry\registry.module.psm1"
-Import-Module $logModule, $pathModule, $configModule, $registryModule
+$ctrModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\ctr\ctr.module.psm1"
+Import-Module $logModule, $pathModule, $configModule, $registryModule, $ctrModule
 
 #Import all modules under artifacts for downloading
 Get-ChildItem -Path "$PSScriptRoot\artifacts\" -Filter '*.psm1' -Recurse | Where-Object { $_.FullName -ne "$PSCommandPath" } | Foreach-Object { Import-Module $_.FullName }

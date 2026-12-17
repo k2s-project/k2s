@@ -3,8 +3,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 BeforeAll {
-    $ctrModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\ctr\ctr.module.psm1"
-    Import-Module $ctrModule -Force
     $module = "$PSScriptRoot\downloader.module.psm1"
     Remove-Module downloader.module -Force -ErrorAction SilentlyContinue
     $moduleName = (Import-Module $module -PassThru -Force).Name

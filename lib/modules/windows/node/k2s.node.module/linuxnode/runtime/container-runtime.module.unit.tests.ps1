@@ -553,7 +553,7 @@ Describe 'Registry of a Linux node with containerd' -Tag 'unit', 'ci', 'containe
         $installedConfig = @(
             '# Managed by K2s', 'version = 2', '',
             '[plugins."io.containerd.grpc.v1.cri".registry]', '  config_path = "/etc/containerd/certs.d"', '',
-            '  [plugins."io.containerd.grpc.v1.cri".registry.configs."shsk2s.azurecr.io".auth]', '    auth = "installed"'
+            '  [plugins."io.containerd.grpc.v1.cri".registry.configs."preinstalled.example".auth]', '    auth = "installed"'
         )
         $installedBuildKitConfig = @('# Managed by K2s', '[worker.containerd]', '  enabled = true')
 
@@ -624,8 +624,8 @@ Describe 'Registry of a Linux node with containerd' -Tag 'unit', 'ci', 'containe
             ) | Where-Object { $_ -ne '' })
 
         # a registry with credentials from the installation keeps them: a second table would stop containerd
-        Invoke-RegistryCommands (Get-ContainerdRegistryAuthCommands -Registry 'shsk2s.azurecr.io' -UserName 'user' -Password 'other') | Should -BeNullOrEmpty
-        @(Get-ConfigurationLines $configPath | Where-Object { $_ -like '*"shsk2s.azurecr.io".auth]' }).Count | Should -Be 1
+        Invoke-RegistryCommands (Get-ContainerdRegistryAuthCommands -Registry 'preinstalled.example' -UserName 'user' -Password 'other') | Should -BeNullOrEmpty
+        @(Get-ConfigurationLines $configPath | Where-Object { $_ -like '*"preinstalled.example".auth]' }).Count | Should -Be 1
 
         Invoke-RegistryCommands (Get-ContainerdRegistryRemovalCommands -Registry 'registry.example:5000') | Should -Be @('systemctl try-restart buildkit', 'systemctl restart containerd')
         Get-ConfigurationLines $configPath | Should -Be ($installedConfig | Where-Object { $_ -ne '' })

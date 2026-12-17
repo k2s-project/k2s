@@ -155,18 +155,18 @@ must_fail verify_artifacts "$source_path"
 grep -Fq 'missing or incomplete' "$TEST_DIR/output"
 pass 'rejects damaged or incomplete artifacts'
 
-config="$(render_containerd_config 'registry.k8s.io/pause:3.10.1' 'dG9rZW4=')"
+config="$(render_containerd_config 'registry.k8s.io/pause:3.10.1')"
 grep -Fxq '  sandbox_image = "registry.k8s.io/pause:3.10.1"' <<< "$config"
 grep -Fxq '      SystemdCgroup = true' <<< "$config"
 grep -Fxq '    bin_dir = "/opt/cni/bin"' <<< "$config"
 grep -Fxq '    config_path = "/etc/containerd/certs.d"' <<< "$config"
-grep -Fxq '    [plugins."io.containerd.grpc.v1.cri".registry.configs."shsk2s.azurecr.io".auth]' <<< "$config"
-grep -Fxq '      auth = "dG9rZW4="' <<< "$config"
-if render_containerd_config '' 'dG9rZW4=' | grep -q 'sandbox_image'; then exit 1; fi
-pass 'configures containerd for the kubelet: systemd cgroups, pause image, registry directory and credential'
+# the default registry is public: credentials only come with 'k2s image registry add'
+if grep -q 'auth' <<< "$config"; then exit 1; fi
+if render_containerd_config '' | grep -q 'sandbox_image'; then exit 1; fi
+pass 'configures containerd for the kubelet: systemd cgroups, pause image and registry directory, no credential'
 
 # the setting belongs to the table of the CRI plugin, so it stands before the first sub-table
-[[ "$(render_containerd_config '' 'dG9rZW4=')" == *$'[plugins."io.containerd.grpc.v1.cri"]\n  image_pull_with_sync_fs = true\n\n  [plugins.'* ]]
+[[ "$(render_containerd_config '')" == *$'[plugins."io.containerd.grpc.v1.cri"]\n  image_pull_with_sync_fs = true\n\n  [plugins.'* ]]
 [[ "$config" == *$'  sandbox_image = "registry.k8s.io/pause:3.10.1"\n  image_pull_with_sync_fs = true\n\n  [plugins.'* ]]
 pass 'lets containerd write a pulled image to the disk, so that a power loss does not damage it'
 
@@ -186,7 +186,7 @@ kubeadm() {
 }
 # stand-in: a link to a file that does not exist cannot be created on every test machine
 ln() { printf '%s\n' "$*" > "$TEST_DIR/ln-call"; }
-configure_runtime 'dG9rZW4=' 'http://proxy:8080' 'localhost,.svc' "$root"
+configure_runtime 'http://proxy:8080' 'localhost,.svc' "$root"
 grep -Fxq '  sandbox_image = "registry.k8s.io/pause:3.10.1"' "$root/etc/containerd/config.toml"
 [[ -d "$root/etc/containerd/certs.d" ]]
 grep -Fxq 'ExecStart=/usr/local/bin/containerd' "$root/etc/systemd/system/containerd.service"
@@ -206,33 +206,18 @@ pass 'lets nerdctl use the registry credentials of the node'
 refuse_foreign_containerd "$root"
 pass 'continues on a machine whose containerd was installed by K2s'
 
-configure_runtime 'dG9rZW4=' '' '' "$root"
+configure_runtime '' '' "$root"
 for service in containerd buildkit; do
     [[ ! -e "$root/etc/systemd/system/$service.service.d/http-proxy.conf" ]]
 done
 pass 'removes the proxy settings when no proxy is used'
 
 kubeadm() { return 1; }
-configure_runtime 'dG9rZW4=' '' '' "$root" > "$TEST_DIR/output"
+configure_runtime '' '' "$root" > "$TEST_DIR/output"
 grep -Fq 'WARNING: Could not resolve the pause image' "$TEST_DIR/output"
 if grep -q 'sandbox_image' "$root/etc/containerd/config.toml"; then exit 1; fi
 pass 'keeps the containerd default pause image when kubeadm cannot name one'
 unset -f kubeadm
-
-auth_file="$TEST_DIR/auth.json"
-printf '{\n  "auths": {\n    "shsk2s.azurecr.io": {\n      "auth": "cHJldHR5"\n    }\n  }\n}\n' > "$auth_file"
-[[ "$(registry_credential "$auth_file")" == cHJldHR5 ]]
-printf '{"auths":{"other.example":{"auth":"b3RoZXI="},"shsk2s.azurecr.io":{"auth":"Y29tcGFjdA=="}}}' > "$auth_file"
-[[ "$(registry_credential "$auth_file")" == 'Y29tcGFjdA==' ]]
-pass 'reads the registry credential stored by the Kubernetes package installation'
-
-printf '{"auths":{"other.example":{"auth":"b3RoZXI="}}}' > "$auth_file"
-must_fail registry_credential "$auth_file"
-grep -Fq 'No credential for shsk2s.azurecr.io' "$TEST_DIR/output"
-if grep -q 'b3RoZXI=' "$TEST_DIR/output"; then exit 1; fi
-must_fail registry_credential "$TEST_DIR/missing.json"
-grep -Fq 'install the Kubernetes packages first' "$TEST_DIR/output"
-pass 'fails without a credential for the K2s registry and never uses the one of another registry'
 
 # --- invariants of the script files -------------------------------------------------------------
 for script in download-containerd-artifacts.sh install-containerd-artifacts.sh; do

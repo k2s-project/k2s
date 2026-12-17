@@ -297,19 +297,19 @@ k2s_log_output() { cat; }
 K2S_CONTAINERD_REGISTRIES_DIR="$TEST_DIR/certs.d"
 K2S_BUILDKIT_CONFIG_FILE="$TEST_DIR/buildkitd.toml"
 printf '[worker.containerd]\n  enabled = true\n' > "$K2S_BUILDKIT_CONFIG_FILE"
-jq() { printf 'docker.io shsk2s.azurecr.io\n'; }
+jq() { printf 'docker.io mirror.example\n'; }
 K2S_LINUX_RUNTIME=containerd
 mark_containerd_as_managed
 : > "$CALLS"
 k2s_configure_mirror_registries
 grep -Fq 'server = "https://registry-1.docker.io"' "$K2S_CONTAINERD_REGISTRIES_DIR/docker.io/hosts.toml"
-grep -Fq '[host."https://shsk2s.azurecr.io"]' "$K2S_CONTAINERD_REGISTRIES_DIR/docker.io/hosts.toml"
-grep -Fq 'mirrors = ["shsk2s.azurecr.io"]' "$K2S_BUILDKIT_CONFIG_FILE"
+grep -Fq '[host."https://mirror.example"]' "$K2S_CONTAINERD_REGISTRIES_DIR/docker.io/hosts.toml"
+grep -Fq 'mirrors = ["mirror.example"]' "$K2S_BUILDKIT_CONFIG_FILE"
 grep -Fxq 'systemctl try-restart buildkit' "$CALLS"
 if grep -Fq 'crio' "$CALLS"; then exit 1; fi
 k2s_remove_mirror_registries
 [[ ! -e "$K2S_CONTAINERD_REGISTRIES_DIR/docker.io" ]]
-if grep -Fq 'shsk2s.azurecr.io' "$K2S_BUILDKIT_CONFIG_FILE"; then exit 1; fi
+if grep -Fq 'mirror.example' "$K2S_BUILDKIT_CONFIG_FILE"; then exit 1; fi
 unset -f jq
 pass 'configures and removes containerd mirror registries on native Linux without touching CRI-O'
 unset -f k2s_dns_stop ss
@@ -349,11 +349,9 @@ installed_units='containerd crio'
 pass 'selects the runtime on a worker with the steps of the host, and reports a failure of them'
 
 : > "$TEST_DIR/remote-commands"
-k2s_node_install_packages 'dG9rZW4=' > /dev/null
-# buildah, token copy, Kubernetes packages, token removal, then containerd
-[[ "$(wc -l < "$TEST_DIR/remote-commands")" -eq 5 ]]
-if grep -Fq 'dG9rZW4=' "$TEST_DIR/remote-commands"; then exit 1; fi
-[[ "$(sed -n 4p "$TEST_DIR/remote-commands")" == 'rm -f /tmp/k2s-node/registry-token' ]]
+k2s_node_install_packages '' '' > /dev/null
+# buildah, Kubernetes packages, then containerd
+[[ "$(wc -l < "$TEST_DIR/remote-commands")" -eq 3 ]]
 [[ "$(tail -n 1 "$TEST_DIR/remote-commands")" == 'sudo bash /tmp/k2s-node/scripts/install-containerd-artifacts.sh /tmp/k2s-node/packages/debian13/containerd' ]]
 k2s_node_import_images > /dev/null
 grep -Fxq 'sudo ctr -n k8s.io images import --local --sync-fs /tmp/k2s-node/images/pause.tar && sync' "$TEST_DIR/remote-commands"
@@ -369,7 +367,7 @@ grep -Fxq "  criSocket: $crio_socket" "$TEST_DIR/remote-input"
 pass 'joins the worker with the socket of the cluster runtime'
 
 : > "$TEST_DIR/remote-commands"
-k2s_node_install_packages 'dG9rZW4=' > /dev/null
+k2s_node_install_packages '' '' > /dev/null
 k2s_node_import_images > /dev/null
 if grep -q 'containerd' "$TEST_DIR/remote-commands"; then exit 1; fi
 grep -Fxq 'sudo buildah pull oci-archive:/tmp/k2s-node/images/pause.tar' "$TEST_DIR/remote-commands"

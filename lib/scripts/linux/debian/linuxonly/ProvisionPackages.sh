@@ -120,9 +120,9 @@ case "$operation" in
     if [[ "${K2S_LINUX_RUNTIME:-crio}" == containerd ]]; then
       k2s_require_file "$node_extension_dir/install-containerd-artifacts.sh" || exit 1
 
-      # after the Kubernetes packages: the script takes over their registry credential and pause image
+      # after the Kubernetes packages: the script takes over their pause image
       k2s_log INFO "Installing containerd artifacts from $target_dir/containerd"
-      bash "$node_extension_dir/install-containerd-artifacts.sh" "$target_dir/containerd" "${2:-}" "${5:-}"
+      bash "$node_extension_dir/install-containerd-artifacts.sh" "$target_dir/containerd" "${2:-}" "${4:-}"
     fi
     ;;
   *)

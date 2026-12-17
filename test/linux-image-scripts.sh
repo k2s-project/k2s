@@ -116,7 +116,7 @@ jq() {
 }
 export -f systemctl sync ctr dpkg nerdctl buildah crictl jq
 
-installed_config=$'# Managed by K2s\nversion = 2\n  [plugins."io.containerd.grpc.v1.cri".registry.configs."shsk2s.azurecr.io".auth]\n    auth = "installed"'
+installed_config=$'# Managed by K2s\nversion = 2\n  [plugins."io.containerd.grpc.v1.cri".registry.configs."preinstalled.example".auth]\n    auth = "installed"'
 installed_buildkit_config=$'# Managed by K2s\n[worker.containerd]\n  enabled = true'
 # Gives the node the configuration files of a fresh installation.
 reset_node() {
@@ -176,7 +176,7 @@ expect_calls 'systemctl restart containerd' 'systemctl restart containerd'
 pass 'gives containerd the credentials of a registry once, for the image pulls of the kubelet'
 
 : > "$CALLS"
-k2s_containerd_set_registry_auth shsk2s.azurecr.io user other
+k2s_containerd_set_registry_auth preinstalled.example user other
 [[ ! -s "$CALLS" ]]
 [[ "$(settings_of "$K2S_CONTAINERD_CONFIG_FILE")" == "$installed_config$auth_entry" ]]
 pass 'keeps the credentials that a registry got with the installation: a second table would stop containerd'

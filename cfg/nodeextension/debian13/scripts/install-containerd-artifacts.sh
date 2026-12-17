@@ -10,8 +10,8 @@
 # are neither enabled nor started: a node runs exactly one container runtime, which is enabled when
 # it is selected for the node.
 #
-# Has to run after the Kubernetes packages are installed: it takes over the registry credential and
-# the pause image from that installation.
+# Has to run after the Kubernetes packages are installed: it takes over the pause image from that
+# installation.
 
 set -euo pipefail
 
@@ -20,8 +20,7 @@ CONTAINERD_SOCKET='/run/containerd/containerd.sock'
 CONTAINERD_CONFIG_FILE='/etc/containerd/config.toml'
 REGISTRY_CONFIG_DIR='/etc/containerd/certs.d'
 BUILDKIT_CONFIG_FILE='/etc/buildkit/buildkitd.toml'
-K2S_REGISTRY='shsk2s.azurecr.io'
-# written by the Kubernetes package installation (install-k8s-packages.sh)
+# credentials of registries added with 'k2s image registry add'; written when the first one is added
 REGISTRY_AUTH_FILE='/root/.config/containers/auth.json'
 # K2s calls nerdctl with DOCKER_CONFIG set to the directory of this link, so that a node has one record of registry credentials
 NERDCTL_CONFIG_LINK='/root/.config/containers/config.json'
@@ -137,7 +136,7 @@ EOF
 }
 
 render_containerd_config() {
-    local pause_image="$1" registry_token="$2"
+    local pause_image="$1"
     printf '# Managed by K2s\nversion = 2\n\n[plugins."io.containerd.grpc.v1.cri"]\n'
     if [[ -n "$pause_image" ]]; then
         printf '  sandbox_image = "%s"\n' "$pause_image"
@@ -159,9 +158,6 @@ render_containerd_config() {
 
   [plugins."io.containerd.grpc.v1.cri".registry]
     config_path = "$REGISTRY_CONFIG_DIR"
-
-    [plugins."io.containerd.grpc.v1.cri".registry.configs."$K2S_REGISTRY".auth]
-      auth = "$registry_token"
 EOF
 }
 
@@ -200,19 +196,6 @@ kubeadm_pause_image() {
     kubeadm config images list --kubernetes-version "$version" 2>/dev/null | grep '/pause:' | tail -n 1 || true
 }
 
-# Prints the credential of the K2s registry stored on this node. It is read here instead of being
-# passed as an argument, so that it never shows up in a command line or a log.
-registry_credential() {
-    local auth_file="${1:-$REGISTRY_AUTH_FILE}" registry_pattern="${K2S_REGISTRY//./\\.}" credential
-    credential="$(sudo cat "$auth_file" 2>/dev/null | tr -d '\r\n' \
-        | sed -n "s/.*\"$registry_pattern\"[[:space:]]*:[[:space:]]*{[[:space:]]*\"auth\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" || true)"
-    if [[ -z "$credential" ]]; then
-        fail "No credential for $K2S_REGISTRY in '$auth_file': install the Kubernetes packages first"
-        return 1
-    fi
-    printf '%s\n' "$credential"
-}
-
 # K2s manages only the containerd that it installed, which is marked in its configuration. A containerd
 # that came with the machine, for example as part of Docker, would lose its configuration here.
 refuse_foreign_containerd() {
@@ -238,14 +221,14 @@ write_root_file() {
 }
 
 configure_runtime() {
-    local registry_token="$1" proxy="$2" no_proxy="$3" root="${4:-}" pause_image service drop_in
+    local proxy="$1" no_proxy="$2" root="${3:-}" pause_image service drop_in
     pause_image="$(kubeadm_pause_image)"
     if [[ -z "$pause_image" ]]; then
         log 'WARNING: Could not resolve the pause image from kubeadm; keeping the containerd default'
     fi
 
-    # written first: its header marks the containerd of this machine as managed by K2s; mode 0600 for the registry credential
-    render_containerd_config "$pause_image" "$registry_token" | write_root_file "$root$CONTAINERD_CONFIG_FILE" 0600
+    # written first: its header marks the containerd of this machine as managed by K2s; mode 0600 for registry credentials added later
+    render_containerd_config "$pause_image" | write_root_file "$root$CONTAINERD_CONFIG_FILE" 0600
     render_containerd_unit | write_root_file "$root/etc/systemd/system/containerd.service" 0644
     render_buildkit_unit | write_root_file "$root/etc/systemd/system/buildkit.service" 0644
     sudo mkdir -p "$root$REGISTRY_CONFIG_DIR"
@@ -265,15 +248,14 @@ configure_runtime() {
 
 main() {
     local source_path="${1:?Argument missing: SourcePath}" proxy="${2:-}" no_proxy="${3:-$DEFAULT_NO_PROXY}"
-    local arch registry_token
+    local arch
     arch="$(node_architecture)"
 
     log "Installing the containerd runtime for '$arch' from '$source_path'"
     verify_artifacts "$source_path"
     refuse_foreign_containerd
-    registry_token="$(registry_credential)"
     # the configuration comes first: once it marks containerd as managed by K2s, a repeated run continues
-    configure_runtime "$registry_token" "$proxy" "$no_proxy"
+    configure_runtime "$proxy" "$no_proxy"
     install_binaries "$source_path" "$arch"
     sudo systemctl daemon-reload
 

@@ -838,7 +838,6 @@ Function Install-ContainerdArtifacts {
 
     Write-Log "[ContainerdInstall] Installing the containerd runtime on '$IpAddress' from '$SourcePath'"
 
-    # the registry credential is read by the script on the node, so that it is not logged as an argument
     $noProxy = Get-KubenodeNoProxy
     $scriptSourcePath = "$(Get-LinuxScriptPath -InstalledDistribution $InstalledDistribution)\install-containerd-artifacts.sh"
 

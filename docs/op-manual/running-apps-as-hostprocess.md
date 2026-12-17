@@ -93,7 +93,7 @@ spec:
     kubernetes.io/os: windows
   containers:
     - name: pause
-      image: shsk2s.azurecr.io/pause-win:v1.8.0
+      image: ghcr.io/k2s-project/pause-win:v1.8.0
       imagePullPolicy: IfNotPresent
   restartPolicy: Always
 ---

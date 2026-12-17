@@ -67,7 +67,7 @@ Describe "Get-DefaultRegistry" -Tag "unit", "ci" {
     It "should return defaultRegistry from cfg/config.json" {
         $result = Get-DefaultRegistry
         $result | Should -Not -BeNullOrEmpty
-        $result | Should -Be 'shsk2s.azurecr.io'
+        $result | Should -Be 'ghcr.io/k2s-project'
     }
 }
 

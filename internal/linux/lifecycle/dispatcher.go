@@ -14,8 +14,7 @@ import (
 	"github.com/k2s-project/k2s/internal/providers/bash"
 )
 
-// Operation carries non-secret lifecycle inputs. The shell reads registry.dat
-// itself so credentials never appear in this operation document.
+// Operation carries non-secret lifecycle inputs.
 type Operation struct {
 	InstallDir           string   `json:"installDir"`
 	ConfigDir            string   `json:"configDir"`

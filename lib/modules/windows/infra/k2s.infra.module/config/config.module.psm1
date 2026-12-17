@@ -620,12 +620,6 @@ function Get-DefaultRegistry {
     return Get-ConfigValue -Path $SetupJsonFile -Key 'defaultRegistry'
 }
 
-function Get-RegistryToken() {
-    # Read the token from the file
-    $token = Get-Content -Path "$kubePath\bin\registry.dat" -Raw
-    return [string]$token
-}
-
 function Get-MinimalProvisioningBaseMemorySize {
     return 2GB
 }
@@ -754,7 +748,6 @@ Get-ControlPlaneNodeDefaultSwitchName,
 Get-ConfigVMNodeHostname,
 Set-ConfigVMNodeHostname,
 Get-DefaultRegistry,
-Get-RegistryToken,
 Get-SshConfigDir,
 Get-MinimalProvisioningBaseImageDiskSize,
 Get-MinimalProvisioningBaseMemorySize,

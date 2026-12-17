@@ -1,0 +1,185 @@
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Generic workflow to copy/publish a container image (single-arch or multi-arch manifest list)
+# from a staging or upstream registry to ghcr.io/k2s-project using GITHUB_TOKEN (no PAT required).
+# Designed to be triggered via workflow_dispatch from external CI (e.g. Argo autoupdate workflows).
+name: Repo - Publish GHCR Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_image:
+        description: 'Full source image reference (e.g. registry.internal/staging/pause-win:v1.8.1)'
+        required: true
+        type: string
+      target_image:
+        description: 'Target image:tag under ghcr.io/k2s-project (e.g. pause-win:v1.8.1 or sig-storage/smbplugin:v1.20.1-windows-hp)'
+        required: true
+        type: string
+      runner_labels:
+        description: 'Optional JSON array of runner labels (defaults to vars.K2S_PUBLISH_RUNNER_LABELS or ["ubuntu-latest"])'
+        required: false
+        type: string
+        default: ''
+      source_insecure:
+        description: 'Allow insecure HTTP / self-signed TLS when pulling from source_image'
+        required: false
+        type: boolean
+        default: false
+      allow_overwrite:
+        description: 'Allow overwriting an existing tag on ghcr.io/k2s-project'
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Validate source and target without pushing to GHCR'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  packages: write
+
+jobs:
+  publish-ghcr-image:
+    name: Publish image to GHCR
+    runs-on: ${{ fromJSON(inputs.runner_labels != '' && inputs.runner_labels || vars.K2S_PUBLISH_RUNNER_LABELS || '["ubuntu-latest"]') }}
+    steps:
+      - name: Ensure crane is installed
+        shell: bash
+        env:
+          CRANE_VERSION: 'v0.20.3'
+        run: |
+          set -euo pipefail
+          if command -v crane >/dev/null 2>&1; then
+            echo "[PublishGHCR] Using existing crane: $(crane version)"
+            exit 0
+          fi
+
+          OS=$(uname -s)
+          case "$OS" in
+            Linux*)  CRANE_OS="Linux";  EXT="tar.gz" ;;
+            MINGW*|MSYS*|CYGWIN*) CRANE_OS="Windows"; EXT="tar.gz" ;;
+            *) echo "::error::Unsupported OS: $OS"; exit 1 ;;
+          esac
+
+          ARCH=$(uname -m)
+          case "$ARCH" in
+            x86_64|amd64) CRANE_ARCH="x86_64" ;;
+            aarch64|arm64) CRANE_ARCH="arm64" ;;
+            *) echo "::error::Unsupported arch: $ARCH"; exit 1 ;;
+          esac
+
+          INSTALL_DIR="${RUNNER_TEMP}/crane"
+          mkdir -p "$INSTALL_DIR"
+          URL="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_${CRANE_OS}_${CRANE_ARCH}.${EXT}"
+          echo "[PublishGHCR] Downloading crane ${CRANE_VERSION} from ${URL}..."
+          curl -fsSL "$URL" | tar -xz -C "$INSTALL_DIR"
+          echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+          "${INSTALL_DIR}/crane" version
+
+      - name: Copy image to GHCR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ORG: ${{ github.repository_owner }}
+          ACTOR: ${{ github.actor }}
+          SOURCE_IMAGE: ${{ inputs.source_image }}
+          RAW_TARGET: ${{ inputs.target_image }}
+          SOURCE_INSECURE: ${{ inputs.source_insecure }}
+          ALLOW_OVERWRITE: ${{ inputs.allow_overwrite }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          STAGING_USER: ${{ secrets.STAGING_REGISTRY_USERNAME }}
+          STAGING_PASS: ${{ secrets.STAGING_REGISTRY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          # Normalize target reference (strip optional ghcr.io/<org>/ prefix)
+          TARGET_REL="${RAW_TARGET#ghcr.io/${ORG}/}"
+          TARGET_REL="${TARGET_REL#/}"
+
+          if [[ "$TARGET_REL" != *:* ]]; then
+            echo "::error::target_image must include an explicit tag (got '${RAW_TARGET}')"
+            exit 1
+          fi
+
+          # Reject path traversal or whitespace
+          if [[ "$TARGET_REL" =~ [[:space:]] || "$TARGET_REL" == *".."* ]]; then
+            echo "::error::Invalid target_image '${RAW_TARGET}'"
+            exit 1
+          fi
+
+          TARGET_REF="ghcr.io/${ORG}/${TARGET_REL}"
+          SOURCE_HOST="${SOURCE_IMAGE%%/*}"
+
+          echo "[PublishGHCR] Source: ${SOURCE_IMAGE}"
+          echo "[PublishGHCR] Target: ${TARGET_REF}"
+          echo "[PublishGHCR] allow_overwrite=${ALLOW_OVERWRITE}, source_insecure=${SOURCE_INSECURE}, dry_run=${DRY_RUN}"
+
+          # Authenticate to GHCR using GITHUB_TOKEN
+          echo "${GH_TOKEN}" | crane auth login ghcr.io -u "${ACTOR}" --password-stdin
+
+          # Optionally authenticate to a private staging registry if secrets are configured
+          if [[ -n "${STAGING_USER}" && -n "${STAGING_PASS}" && "${SOURCE_HOST}" != "ghcr.io" ]]; then
+            echo "[PublishGHCR] Logging in to source registry ${SOURCE_HOST}..."
+            echo "${STAGING_PASS}" | crane auth login "${SOURCE_HOST}" -u "${STAGING_USER}" --password-stdin
+          fi
+
+          INSECURE_FLAG=()
+          if [[ "$SOURCE_INSECURE" == "true" ]]; then
+            INSECURE_FLAG=(--insecure)
+          fi
+
+          # Verify source exists and capture its digest
+          SOURCE_DIGEST=$(crane digest "${INSECURE_FLAG[@]}" "${SOURCE_IMAGE}")
+          echo "[PublishGHCR] Source digest: ${SOURCE_DIGEST}"
+
+          # Guard against accidental overwrite unless explicitly allowed
+          if EXISTING_DIGEST=$(crane digest "${TARGET_REF}" 2>/dev/null); then
+            echo "[PublishGHCR] Target ${TARGET_REF} already exists with digest ${EXISTING_DIGEST}"
+            if [[ "${EXISTING_DIGEST}" == "${SOURCE_DIGEST}" ]]; then
+              echo "[PublishGHCR] Digests are already identical; nothing to do."
+              {
+                echo "### GHCR Publish (Already Up-to-Date)"
+                echo "- **Source:** \`${SOURCE_IMAGE}\`"
+                echo "- **Target:** \`${TARGET_REF}\`"
+                echo "- **Digest:** \`${SOURCE_DIGEST}\`"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [[ "${ALLOW_OVERWRITE}" != "true" ]]; then
+              echo "::error::Target ${TARGET_REF} already exists with a different digest (${EXISTING_DIGEST} != ${SOURCE_DIGEST}). Pass allow_overwrite=true to replace it."
+              exit 1
+            fi
+            echo "[PublishGHCR] Overwriting existing tag as requested (allow_overwrite=true)."
+          fi
+
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "[PublishGHCR] DRY RUN: crane copy ${INSECURE_FLAG[*]} ${SOURCE_IMAGE} ${TARGET_REF}"
+            {
+              echo "### GHCR Publish (Dry Run)"
+              echo "- **Source:** \`${SOURCE_IMAGE}\`"
+              echo "- **Target:** \`${TARGET_REF}\`"
+              echo "- **Source Digest:** \`${SOURCE_DIGEST}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "[PublishGHCR] Copying manifest/index to ${TARGET_REF}..."
+          crane copy "${INSECURE_FLAG[@]}" "${SOURCE_IMAGE}" "${TARGET_REF}"
+
+          PUBLISHED_DIGEST=$(crane digest "${TARGET_REF}")
+          echo "[PublishGHCR] Published digest: ${PUBLISHED_DIGEST}"
+
+          if [[ "${PUBLISHED_DIGEST}" != "${SOURCE_DIGEST}" ]]; then
+            echo "::error::Digest mismatch after copy: source=${SOURCE_DIGEST}, target=${PUBLISHED_DIGEST}"
+            exit 1
+          fi
+
+          {
+            echo "### GHCR Publish Succeeded"
+            echo "- **Source:** \`${SOURCE_IMAGE}\`"
+            echo "- **Target:** \`${TARGET_REF}\`"
+            echo "- **Digest:** \`${PUBLISHED_DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

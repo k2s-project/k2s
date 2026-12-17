@@ -12,10 +12,10 @@ Reads headlamp-plugins.lock.json, acquires each compiled plugin bundle, validate
 the Headlamp runtime layout, builds a minimal OCI image (busybox base + plugin
 layer) with crane, validates that the built image exposes /plugins/<dir>/main.js,
 and writes an offline OCI tarball per image. With -Push, images are published to
-shsk2s.azurecr.io so the K2s offline packaging/export pipeline can bundle them.
+ghcr.io/k2s-project so the K2s offline packaging/export pipeline can bundle them.
 
 This closes the Phase 3 P0 gap: addons/dashboard/addon.manifest.yaml references
-shsk2s.azurecr.io/headlamp-plugin-* under additionalImages, but nothing produced
+ghcr.io/k2s-project/headlamp-plugin-* under additionalImages, but nothing produced
 those images. This script is the producer.
 
 .PARAMETER LockFile
@@ -49,7 +49,7 @@ Build all three images offline-to-tarball and pin checksums on first run.
 
 .EXAMPLE
 .\Build-HeadlampPluginImages.ps1 -Push
-Build and publish all three images to shsk2s.azurecr.io.
+Build and publish all three images to ghcr.io/k2s-project.
 #>
 [CmdletBinding()]
 param(

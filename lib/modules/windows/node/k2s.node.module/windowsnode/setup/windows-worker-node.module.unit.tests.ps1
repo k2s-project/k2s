@@ -25,7 +25,7 @@ BeforeAll {
     function Get-NetRoute { [CmdletBinding()] param($AddressFamily, $PolicyStore, $DestinationPrefix, $InterfaceIndex) }
     function New-NetRoute { [CmdletBinding()] param($DestinationPrefix, $InterfaceIndex, $NextHop, $RouteMetric, $PolicyStore) }
     function Remove-NetRoute { [CmdletBinding(SupportsShouldProcess)] param([Parameter(ValueFromPipeline)]$InputObject) }
-    function Enable-NetAdapter { [CmdletBinding(SupportsShouldProcess)] param($Name) }
+    function Enable-NetAdapter { [CmdletBinding(SupportsShouldProcess)] param($Name, [switch]$IncludeHidden) }
 }
 
 Describe 'Set-RoutesToKubemaster' -Tag 'unit', 'ci', 'network' {
@@ -315,7 +315,7 @@ Describe 'Test-NetworkL2BridgeReady' -Tag 'unit', 'ci', 'network' {
 
         Test-NetworkL2BridgeReady -PodSubnetworkNumber '1' | Should -BeTrue
 
-        Should -Invoke Enable-NetAdapter -Times 1 -Exactly -ParameterFilter { $Name -eq 'vEthernet (cbr0_ep)' }
+        Should -Invoke Enable-NetAdapter -Times 1 -Exactly -ParameterFilter { $Name -eq 'vEthernet (cbr0_ep)' -and $IncludeHidden }
         Should -Invoke Get-NetAdapter -Times 2 -Exactly -ParameterFilter { $IncludeHidden }
     }
 }

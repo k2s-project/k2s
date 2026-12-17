@@ -294,10 +294,10 @@ if ([string]::IsNullOrEmpty(`$Nodes)) {
                     Mock Get-ConfiguredLogDirectory { 'TestDrive:\logs' }
 
                     $images = @(
-                        @{ repository = 'ghcr.io/k2s-project/linkerd/proxy'; tag = 'edge-25.4.4'; imageid = 'f941e69465d6'; node = 'kubemaster'; size = '53.5MB' },
-                        @{ repository = 'ghcr.io/k2s-project/linkerd/proxy-init'; tag = 'v2.4.2'; imageid = '2c6e24514307'; node = 'kubemaster'; size = '21.8MB' },
-                        @{ repository = 'ghcr.io/k2s-project/linkerd/proxy'; tag = 'edge-25.4.4'; imageid = 'efb043ee1b09'; node = 'winhost'; size = '132MB' },
-                        @{ repository = 'ghcr.io/k2s-project/linkerd/proxy-init'; tag = 'v2.4.2'; imageid = '0adc48dddff4'; node = 'winhost'; size = '121MB' }
+                        @{ repository = 'ghcr.io/k2s-project/linkerd/k2s-proxy'; tag = 'edge-25.4.4'; imageid = 'f941e69465d6'; node = 'kubemaster'; size = '53.5MB' },
+                        @{ repository = 'ghcr.io/k2s-project/linkerd/k2s-proxy-init'; tag = 'v2.4.2'; imageid = '2c6e24514307'; node = 'kubemaster'; size = '21.8MB' },
+                        @{ repository = 'ghcr.io/k2s-project/linkerd/k2s-proxy'; tag = 'edge-25.4.4'; imageid = 'efb043ee1b09'; node = 'winhost'; size = '132MB' },
+                        @{ repository = 'ghcr.io/k2s-project/linkerd/k2s-proxy-init'; tag = 'v2.4.2'; imageid = '0adc48dddff4'; node = 'winhost'; size = '121MB' }
                     )
 
                     $result = Backup-K2sImages -BackupDirectory 'TestDrive:\backup' -Images $images `
@@ -309,8 +309,8 @@ if ([string]::IsNullOrEmpty(`$Nodes)) {
 
                     $tarFiles = @($result.Images | ForEach-Object { $_.TarFile })
                     ($tarFiles | Select-Object -Unique).Count | Should -Be 4
-                    $tarFiles | Should -Contain 'images\images\ghcr.io_k2s-project_linkerd_proxy-edge-25.4.4.tar'
-                    $tarFiles | Should -Contain 'images\images\ghcr.io_k2s-project_linkerd_proxy-edge-25.4.4-winhost.tar'
+                    $tarFiles | Should -Contain 'images\images\ghcr.io_k2s-project_linkerd_k2s-proxy-edge-25.4.4.tar'
+                    $tarFiles | Should -Contain 'images\images\ghcr.io_k2s-project_linkerd_k2s-proxy-edge-25.4.4-winhost.tar'
 
                     # Each tar holds the export of the node recorded for it, so restore imports the right OS variant
                     foreach ($entry in $result.Images) {
@@ -354,7 +354,7 @@ if ([string]::IsNullOrEmpty(`$Nodes)) {
                     $noOutputScript = Join-Path $TestDrive 'Export-Image-noop.ps1'
                     Set-Content -Path $noOutputScript -Value 'param([string] $ExportPath, [string] $Nodes)'
 
-                    $images = @(@{ repository = 'ghcr.io/k2s-project/linkerd/proxy'; tag = 'edge-25.4.4'; imageid = 'f941e69465d6'; node = 'kubemaster'; size = '53.5MB' })
+                    $images = @(@{ repository = 'ghcr.io/k2s-project/linkerd/k2s-proxy'; tag = 'edge-25.4.4'; imageid = 'f941e69465d6'; node = 'kubemaster'; size = '53.5MB' })
 
                     $result = Backup-K2sImages -BackupDirectory 'TestDrive:\backup-fail' -Images $images `
                         -CrictlExePath 'C:\old\bin\crictl.exe' -CrictlConfigPath 'C:\old\bin\crictl.yaml' -ExportImageScriptPath $noOutputScript

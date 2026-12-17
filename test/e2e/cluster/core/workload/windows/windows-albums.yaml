@@ -19,7 +19,7 @@ spec:
     spec:
       containers:
         - name: albums-win1
-          image: ghcr.io/k2s-project/example.albums-golang-win:v1.5.0 #windows_image
+          image: ghcr.io/k2s-project/k2s-example.albums-golang-win:v1.5.0 #windows_image
           ports:
             - containerPort: 80
           env:
@@ -90,7 +90,7 @@ spec:
     spec:
       containers:
         - name: albums-win2
-          image: ghcr.io/k2s-project/example.albums-golang-win:v1.5.0 #windows_image
+          image: ghcr.io/k2s-project/k2s-example.albums-golang-win:v1.5.0 #windows_image
           ports:
             - containerPort: 80
           env:

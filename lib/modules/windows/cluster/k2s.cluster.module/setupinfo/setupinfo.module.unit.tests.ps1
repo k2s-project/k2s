@@ -15,7 +15,6 @@ Describe 'Confirm-SetupNameIsValid' -Tag 'unit', 'ci' {
         @{ Name = ''; Expected = 'system-not-installed' }
         @{ Name = 'invalid-name'; Expected = "invalid:'invalid-name'" }
         @{ Name = 'k2s'; Expected = $null }
-        @{ Name = 'BuildOnlyEnv'; Expected = $null }
     ) {
         InModuleScope $moduleName -Parameters @{Name = $Name; Expected = $Expected } {
             $result = Confirm-SetupNameIsValid -SetupName $Name

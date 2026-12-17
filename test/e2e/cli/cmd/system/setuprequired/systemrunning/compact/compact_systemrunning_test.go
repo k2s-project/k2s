@@ -13,7 +13,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/test/framework"
 )
 
@@ -45,9 +44,6 @@ func skipIfUnsupportedSetup() {
 	ic := suite.SetupInfo().RuntimeConfig.InstallConfig()
 	if ic.WslEnabled() {
 		Skip("skipped: compact is not available for WSL-based setup")
-	}
-	if ic.SetupName() == definitions.SetupNameBuildOnlyEnv {
-		Skip("skipped: compact is not available for build-only setup")
 	}
 }
 
@@ -102,7 +98,7 @@ var _ = Describe("system compact", Ordered, func() {
 
 		AfterAll(func(ctx context.Context) {
 			ic := suite.SetupInfo().RuntimeConfig.InstallConfig()
-			if ic.WslEnabled() || ic.SetupName() == definitions.SetupNameBuildOnlyEnv {
+			if ic.WslEnabled() {
 				return
 			}
 			GinkgoWriter.Println("Restarting cluster after --no-restart compact test...")

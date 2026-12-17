@@ -266,42 +266,47 @@ function Install-PesterIfNecessary {
         $PesterVersion = $(throw 'PesterVersion not specified')
     )
     
-    $pesterModule = $null
-    try {
-        $pesterModule = Get-InstalledModule -Name Pester -ErrorAction SilentlyContinue
-    } catch {
-        # PowerShellGet 1.0.0.1 has a bug with null dates in module metadata
-        Write-Warning "Get-InstalledModule failed (likely PowerShellGet bug): $_"
-        Write-Warning "Consider updating PowerShellGet: Install-Module -Name PowerShellGet -Force -AllowClobber"
+    # Pester 3.x ships with Windows and cannot run the tests, hence the floor for the fallback.
+    $preferredVersion = [version]$PesterVersion
+    $fallbackFloor = [version]'5.0.0'
+    $getHighestInstalled = {
+        Get-Module -Name Pester -ListAvailable | Sort-Object -Property Version -Descending | Select-Object -First 1
     }
 
-    if (!$pesterModule) {
-        Write-Output 'Pester not found, installing it..'
+    $highest = & $getHighestInstalled
+    if ($null -ne $highest -and $highest.Version -ge $preferredVersion) {
+        Write-Output "Found Pester version $($highest.Version)"
+    }
+    else {
+        $found = if ($null -ne $highest) { $highest.Version } else { 'none' }
+        Write-Output "Pester $PesterVersion or higher not found (installed: $found), installing it.."
 
-        $pkgProviderVersion = '2.8.5.201 '
+        try {
+            $pkgProviderVersion = '2.8.5.201 '
+            $proxyParams = @{}
+            if ($Proxy -ne '') {
+                $proxyParams.Proxy = $Proxy
+            }
 
-        if ($Proxy -ne '') {
-            Install-PackageProvider -Name NuGet -MinimumVersion $pkgProviderVersion -Force -Proxy $Proxy
-            Register-PSRepository -Default -Proxy $Proxy -ErrorAction SilentlyContinue
-            Install-Module -Name Pester -Proxy $Proxy -Force -SkipPublisherCheck -MinimumVersion $PesterVersion
+            Install-PackageProvider -Name NuGet -MinimumVersion $pkgProviderVersion -Force @proxyParams
+            Register-PSRepository -Default -ErrorAction SilentlyContinue @proxyParams
+            Install-Module -Name Pester -MinimumVersion $PesterVersion -Force -SkipPublisherCheck -ErrorAction Stop @proxyParams
         }
-        else {
-            Install-PackageProvider -Name NuGet -MinimumVersion $pkgProviderVersion -Force
-            Register-PSRepository -Default -ErrorAction SilentlyContinue
-            Install-Module -Name Pester -Force -SkipPublisherCheck -MinimumVersion $PesterVersion
+        catch {
+            Write-Warning "Could not install Pester $PesterVersion or higher: $($_.Exception.Message)"
         }
-        return
+
+        $highest = & $getHighestInstalled
+        if ($null -eq $highest -or $highest.Version -lt $fallbackFloor) {
+            throw "No Pester version $fallbackFloor or higher is available and $PesterVersion could not be installed."
+        }
+        if ($highest.Version -lt $preferredVersion) {
+            Write-Warning "Falling back to installed Pester $($highest.Version) instead of $PesterVersion or higher."
+        }
     }
 
-    $foundVersion = "$($pesterModule.Version.Major).$($pesterModule.Version.Minor).$($pesterModule.Version.Build)"
-
-    Write-Output "Found Pester version $foundVersion"
-
-    if ($foundVersion -ne $PesterVersion) {
-        Write-Output "Updating Pester to version $PesterVersion.."
-
-        Update-Module -Name Pester -RequiredVersion $PesterVersion -Force -Proxy "$Proxy"
-    }
+    # An explicit import replaces an already loaded older version.
+    Import-Module -Name Pester -RequiredVersion $highest.Version -Force -ErrorAction Stop
 }
 
 function Start-GinkgoTests {

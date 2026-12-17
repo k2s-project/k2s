@@ -14,7 +14,6 @@ import (
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/common"
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/status"
 	"github.com/k2s-project/k2s/internal/contracts/config"
-	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/test/reflection"
 	"github.com/stretchr/testify/mock"
 )
@@ -537,33 +536,6 @@ var _ = Describe("status pkg", func() {
 							Expect(err).ToNot(HaveOccurred())
 
 							printerMock.AssertExpectations(GinkgoT())
-						})
-
-						When("setup is build-only", func() {
-							BeforeEach(func() {
-								runtimeConfig = config.NewK2sRuntimeConfig(nil, config.NewK2sInstallConfig(definitions.SetupNameBuildOnlyEnv, false, "test-version", false, false), nil)
-								loadedStatus.K8sVersionInfo = nil
-							})
-
-							It("returns without printing K8s components status", func() {
-								printerMock := &mockObject{}
-								printerMock.On(reflection.GetFunctionName(printerMock.StartSpinner), mock.Anything).Return(spinnerMock, nil)
-								printerMock.On(reflection.GetFunctionName(printerMock.PrintHeader), mock.Anything)
-								printerMock.On(reflection.GetFunctionName(printerMock.PrintCyanFg), mock.Anything).Return("")
-								printerMock.On(reflection.GetFunctionName(printerMock.Println), mock.Anything)
-								printerMock.On(reflection.GetFunctionName(printerMock.PrintSuccess), mock.Anything)
-
-								loadMock := &mockObject{}
-								loadMock.On(reflection.GetFunctionName(loadMock.load)).Return(loadedStatus, nil)
-
-								sut := status.NewUserFriendlyPrinter(runtimeConfig, false, printerMock, loadMock.load)
-
-								err := sut.Print()
-
-								Expect(err).ToNot(HaveOccurred())
-
-								printerMock.AssertExpectations(GinkgoT())
-							})
 						})
 
 						It("prints K8s versions", func() {

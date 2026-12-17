@@ -63,5 +63,13 @@ var _ = Describe("install", func() {
 				Expect(install(cmd, nil)).ToNot(Succeed())
 			})
 		})
+
+		When("arguments are passed", func() {
+			It("rejects them instead of running the installer", func() {
+				Expect(InstallCmd.Args).ToNot(BeNil())
+				Expect(InstallCmd.Args(InstallCmd, nil)).To(Succeed())
+				Expect(InstallCmd.Args(InstallCmd, []string{"buildonly"})).ToNot(Succeed())
+			})
+		})
 	})
 })

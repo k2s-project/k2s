@@ -14,7 +14,6 @@ const (
 	KubeconfigName = "config"
 
 	SetupNameK2s                   = "k2s"
-	SetupNameBuildOnlyEnv          = "BuildOnlyEnv"
 	K2sRuntimeConfigFileName       = "setup.json"
 	EffectiveInstallConfigFileName = "effective-install-config.json"
 	EffectiveInstallConfigPathKey  = "EffectiveInstallConfigPath"

@@ -10,7 +10,7 @@ The Kubemaster VM uses a dynamically expanding VHDX. It grows when data is writt
 
 !!! note "Supported setups"
     `k2s system compact` works with **standard k2s** and **Linux-only** setups.
-    It is **not available** for WSL-based or build-only installations (no Hyper-V VHDX present).
+    It is **not available** for WSL-based installations (no Hyper-V VHDX present).
     On a [Linux host](#linux-host-qcow2), it compacts the QCOW2 disk of the managed *Windows* worker instead.
 
 ## How It Works

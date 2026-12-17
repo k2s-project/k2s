@@ -156,8 +156,15 @@ Describe "Get-SshConfigDir" {
 Describe 'AdditionalNoProxy' -Tag 'unit', 'ci' {
     BeforeAll {
         Import-Module "$PSScriptRoot\config.module.psm1" -Force
-        # Write-Log comes from the caller; make it visible so it can be mocked.
-        Import-Module "$PSScriptRoot\..\log\log.module.psm1" -Force
+        InModuleScope config.module {
+            function script:Write-Log { }
+        }
+    }
+
+    AfterAll {
+        InModuleScope config.module {
+            Remove-Item function:script:Write-Log
+        }
     }
 
     Context 'Get-ConfigAdditionalNoProxy' {

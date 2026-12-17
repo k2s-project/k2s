@@ -6,6 +6,7 @@ package users
 import (
 	"fmt"
 	"log/slog"
+	"runtime"
 
 	"github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/contracts/users"
@@ -51,6 +52,10 @@ func (a *UserAdmission) AddById(userId string) error {
 
 func (a *UserAdmission) AddByName(userName string) error {
 	return a.add(func() (*users.OSUser, error) { return a.userProvider.FindByName(userName) })
+}
+
+func OSSupportsAdmission() bool {
+	return runtime.GOOS == "windows"
 }
 
 func (a *UserAdmission) add(findUserFunc func() (*users.OSUser, error)) error {

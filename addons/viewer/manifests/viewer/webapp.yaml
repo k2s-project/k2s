@@ -27,7 +27,7 @@ spec:
         - name: regcred
       containers:
         - name: viewerwebapp
-          image: shsk2s.azurecr.io/viewer:3
+          image: ghcr.io/k2s-project/viewer:3
           ports:
             - containerPort: 80
           volumeMounts:

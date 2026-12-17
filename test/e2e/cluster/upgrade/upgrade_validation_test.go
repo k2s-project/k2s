@@ -75,7 +75,7 @@ var _ = Describe("Upgrade Validation", func() {
 			Expect(workloadImage).NotTo(BeEmpty(), "deployment %s/%s should specify a container image", albumsNamespace, albumApp1Name)
 
 			imageRepo := imageRepository(workloadImage)
-			Expect(imageRepo).To(HaveSuffix(albumsImageNameSuffix),
+			Expect(isAlbumsImageRepository(imageRepo)).To(BeTrue(),
 				"unexpected image repository %q on deployment %s/%s", imageRepo, albumsNamespace, albumApp1Name)
 
 			output := suite.K2sCli().MustExec(ctx, "image", "ls")
@@ -196,6 +196,31 @@ var _ = Describe("Upgrade Validation", func() {
 		})
 	})
 })
+
+func TestAlbumsImageRepository(t *testing.T) {
+	tests := []struct {
+		imageRef string
+		expected bool
+	}{
+		{"registry.example:5000/example.albums-golang-win:v1", true},
+		{"ghcr.io/k2s-project/example.albums-golang-win:v1", true},
+		{"ghcr.io/k2s-project/k2s-example.albums-golang-win:v1", true},
+		{"ghcr.io/k2s-project/k2s-example.albums-golang-win@sha256:abc", true},
+		{"ghcr.io/k2s-project/other-example.albums-golang-win:v1", false},
+		{"ghcr.io/k2s-project/k2s-example.albums-golang-win-other:v1", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.imageRef, func(t *testing.T) {
+			NewWithT(t).Expect(isAlbumsImageRepository(imageRepository(tt.imageRef))).To(Equal(tt.expected))
+		})
+	}
+}
+
+func isAlbumsImageRepository(repo string) bool {
+	return strings.HasSuffix(repo, albumsImageNameSuffix) ||
+		strings.HasSuffix(repo, "/k2s-example.albums-golang-win")
+}
 
 func isPodReady(pod corev1.Pod) bool {
 	for _, condition := range pod.Status.Conditions {

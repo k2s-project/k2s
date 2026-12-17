@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 # linkerdinit
 
 Replacement for the upstream `linkerd2-proxy-init` inside the **Windows** Linkerd
-data-plane image (`ghcr.io/k2s-project/linkerd/proxy:<edge-tag>`).
+data-plane image (`ghcr.io/k2s-project/linkerd/k2s-proxy:<edge-tag>`).
 
 ## Why this exists
 

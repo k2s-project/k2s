@@ -29,6 +29,6 @@ spec:
       effect: 'NoSchedule'
   containers:
     - name: pause
-      image: ghcr.io/k2s-project/pause-win:v1.8.0
+      image: ghcr.io/k2s-project/k2s-pause-win:v1.8.0
       imagePullPolicy: IfNotPresent
   restartPolicy: Always

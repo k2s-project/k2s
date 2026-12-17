@@ -40,6 +40,7 @@ BeforeAll {
     function Remove-FlannelConflictingRoutesOnLoopback {}
     function Wait-NetworkL2BridgeReady { param($PodSubnetworkNumber) }
     function Add-HostBridgeIpReservation { param($PodSubnetworkNumber) }
+    function Set-KubeSwitchToPrivate {}
     function Get-KubeBinPath {}
     function Get-KubePath {}
     function Get-ConfigControlPlaneNodeHostname {}
@@ -351,6 +352,7 @@ Describe 'Default Switch recreation during reboot recovery' -Tag 'unit', 'ci', '
         Mock Confirm-LoopbackAdapterIP {}
         Mock Remove-FlannelConflictingRoutesOnLoopback {}
         Mock Wait-NetworkL2BridgeReady { $script:startupSteps += 'bridge-ready' }
+        Mock Set-KubeSwitchToPrivate { $script:startupSteps += 'kubeswitch' }
         Mock Add-HostBridgeIpReservation {}
         Mock Get-KubeBinPath { 'TestDrive:\no-nssm' }
         Mock Get-KubePath { 'C:\k2s' }
@@ -361,7 +363,7 @@ Describe 'Default Switch recreation during reboot recovery' -Tag 'unit', 'ci', '
 
     It 'confirms services stopped before recovery and validates the bridge before Linux route repair' {
         Start-K8sNetworkingServices
-        ($script:startupSteps -join ',') | Should -Be 'stop:kubeproxy,stopped:kubeproxy,stop:kubelet,stopped:kubelet,stop:flanneld,stopped:flanneld,resolve,start:flanneld,bridge-ready,validate,start:kubelet,start:kubeproxy,linux-routes'
+        ($script:startupSteps -join ',') | Should -Be 'stop:kubeproxy,stopped:kubeproxy,stop:kubelet,stopped:kubelet,stop:flanneld,stopped:flanneld,resolve,start:flanneld,bridge-ready,kubeswitch,validate,start:kubelet,start:kubeproxy,linux-routes'
         Should -Invoke Stop-Service -Times 3 -Exactly -ParameterFilter { $NoWait }
     }
 

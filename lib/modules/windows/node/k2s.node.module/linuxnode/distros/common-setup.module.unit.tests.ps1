@@ -274,7 +274,6 @@ Describe 'Debian13 shared image hardening order' -Tag 'unit', 'ci' {
             Mock Get-BuildahDebPackagesPath { '/tmp/buildah' }
             Mock Get-BuildahDebPackagesFromInternet {}
             Mock Install-BuildahDebPackages { $script:hardeningEvents.Add('buildah') }
-            Mock Get-RegistryToken { 'test-token' }
             Mock Install-CliToolsOnKubeMaster { $script:hardeningEvents.Add('cli') }
             Mock Get-FlannelImages { $script:hardeningEvents.Add('flannel') }
             Mock Get-ClusterIPWebhookImages { $script:hardeningEvents.Add('webhook') }
@@ -411,10 +410,9 @@ Describe 'Get-GpuContainerImages' -Tag 'unit', 'ci', 'gpu' {
 }
 
 Describe 'Install-KubernetesArtifacts' -Tag 'unit', 'ci', 'provisioning' {
-    It 'passes the registry token to the install script as its secret argument' {
+    It 'invokes the install script with the expected arguments' {
         InModuleScope $moduleName {
             Mock Write-Log {}
-            Mock Get-RegistryToken { 'test-token' }
             Mock Get-ConfigWslFlag { $false }
             Mock Get-KubenodeNoProxy { 'localhost,127.0.0.1' }
             Mock Get-LinuxScriptPath { 'C:\k2s\cfg\nodeextension\debian13\scripts' }
@@ -424,7 +422,9 @@ Describe 'Install-KubernetesArtifacts' -Tag 'unit', 'ci', 'provisioning' {
 
             Should -Invoke Invoke-RemoteScript -Times 1 -Exactly -ParameterFilter {
                 $LocalScriptPath -eq 'C:\k2s\cfg\nodeextension\debian13\scripts\install-k8s-packages.sh' -and
-                $Arguments[2] -eq 'test-token' -and $SecretArgumentIndex -eq 2
+                $Arguments[0] -eq '/tmp/kubernetes' -and
+                $Arguments[2] -eq 'false' -and
+                $Arguments[3] -eq 'localhost,127.0.0.1'
             }
         }
     }
@@ -719,13 +719,10 @@ Describe 'Export-SystemImageArchivesToWindowsHost' -Tag 'unit', 'ci' {
 }
 
 Describe 'Install-Tools' -Tag 'unit', 'ci', 'provisioning' {
-    It 'never puts the registry credential into a command or a log message' {
+    It 'configures unqualified search registries and restarts CRI-O without writing registry auth' {
         InModuleScope $moduleName {
-            $script:logMessages = @()
             $script:commands = @()
-            $script:copiedContent = $null
-            Mock Write-Log { $script:logMessages += "$($Messages -join ' ')" }
-            Mock Get-RegistryToken { 'super-secret-token' }
+            Mock Write-Log {}
             Mock Get-BuildahDebPackagesPath { '/tmp/buildah' }
             Mock Get-BuildahDebPackagesFromInternet {}
             Mock Install-BuildahDebPackages {}
@@ -736,19 +733,11 @@ Describe 'Install-Tools' -Tag 'unit', 'ci', 'provisioning' {
                 $script:commands += $CmdToExecute
                 [pscustomobject]@{ Success = $true; Output = '' }
             }
-            Mock Copy-ToRemoteComputerViaUserAndPwd {
-                $script:copiedContent = Get-Content -Path $Source -Raw
-                $script:copiedTarget = $Target
-            }
 
             Install-Tools -UserName 'remote' -UserPwd 'pwd' -IpAddress '172.19.1.101'
 
-            $script:copiedContent | Should -Match 'super-secret-token'
-            $script:copiedTarget | Should -BeLike '/tmp/k2s-secret-*/auth.json'
-            ($script:commands -join "`n") | Should -Not -Match 'super-secret-token'
-            ($script:logMessages -join "`n") | Should -Not -Match 'super-secret-token'
-            $script:commands | Should -Contain "sudo install -m 600 -D $($script:copiedTarget) /root/.config/containers/auth.json"
-            ($script:commands | Where-Object { $_ -like 'rm -rf /tmp/k2s-secret-*' }) | Should -Not -BeNullOrEmpty
+            ($script:commands -join "`n") | Should -Not -Match 'auth\.json'
+            $script:commands | Should -Contain 'sudo systemctl daemon-reload'
         }
     }
 }

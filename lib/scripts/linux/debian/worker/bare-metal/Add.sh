@@ -90,10 +90,6 @@ if [[ -n $node_package ]]; then
   [[ -n $kubeadm_deb ]] || { k2s_log ERROR 'The node package has no kubeadm package.'; exit 1; }
 fi
 
-registry_token_file="$K2S_INSTALL_DIR/bin/registry.dat"
-[[ -f $registry_token_file ]] || { k2s_log ERROR "Registry credentials are missing: $registry_token_file"; exit 1; }
-registry_token="$(sed '1s/^\xEF\xBB\xBF//' "$registry_token_file" | tr -d '\r\n[:space:]')"
-
 k2s_node_check_prerequisites
 if [[ -n $kubeadm_deb ]]; then
   k2s_node_check_package_architecture "$kubeadm_deb"
@@ -129,7 +125,7 @@ k2s_node_harden prepare
 if [[ -z $package_dir ]]; then
   k2s_node_download_packages "$(kubeadm version -o short)" "$proxy"
 fi
-k2s_node_install_packages "$registry_token" "$proxy" "$no_proxy"
+k2s_node_install_packages "$proxy" "$no_proxy"
 if [[ -n $package_dir ]]; then
   k2s_node_import_images
 fi

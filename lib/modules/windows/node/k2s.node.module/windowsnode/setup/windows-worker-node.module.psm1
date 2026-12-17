@@ -79,6 +79,10 @@ function Start-WindowsWorkerNodeOnWindowsHost {
 
     Start-WindowsWorkerNode -DnsServers $DnsServers -ResetHns:$ResetHns -AdditionalHooksDir $AdditionalHooksDir -UseCachedK2sVSwitches:$UseCachedK2sVSwitches -SkipHeaderDisplay:$SkipHeaderDisplay -PodSubnetworkNumber $PodSubnetworkNumber
 
+    # the cbr0 endpoint is ready now: hide the loopback adapter and the endpoint, or set them to the private network profile if hiding failed
+    Set-PrivateNetworkProfileForLoopbackAdapter
+    Set-K2sL2BridgeEndpointHiddenOrPrivate
+
     $clusterCIDRNextHop = Get-ConfiguredClusterCIDRNextHop -PodSubnetworkNumber $PodSubnetworkNumber
     Add-WinDnsProxyListenAddress -IpAddress $clusterCIDRNextHop
 
@@ -328,7 +332,7 @@ function Test-NetworkL2BridgeReady {
 
     if ($adapter.Status -eq 'Disabled') {
         Write-Log "[Network] Enabling disabled cbr0 endpoint adapter '$endpointInterfaceAlias'"
-        Enable-NetAdapter -Name $endpointInterfaceAlias -Confirm:$false -ErrorAction SilentlyContinue
+        Enable-NetAdapter -Name $endpointInterfaceAlias -IncludeHidden -Confirm:$false -ErrorAction SilentlyContinue
         $adapter = Get-NetAdapter -Name $endpointInterfaceAlias -IncludeHidden -ErrorAction SilentlyContinue
     }
     if ($null -eq $adapter -or $adapter.Status -notin @('Up', 'Disconnected')) {

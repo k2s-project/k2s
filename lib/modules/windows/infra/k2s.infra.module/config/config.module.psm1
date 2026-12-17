@@ -547,6 +547,34 @@ function Set-ConfigControlPlaneNodeHostname($hostname) {
 
 <#
 .SYNOPSIS
+Returns the additional hosts/subnets persisted in setup.json (key 'AdditionalNoProxy') that must
+bypass the HTTP proxy, or an empty array when none are set.
+.DESCRIPTION
+Get-K2sHosts derives the NO_PROXY value of the Windows services from cfg\config.json, where the
+control plane is the VM of a Windows host (ipControlPlane). A Windows worker of a Linux host has
+no such VM: its control plane is the Linux host, which the worker reaches at addresses config.json
+does not know. Without them in NO_PROXY, kubelet, kube-proxy and flanneld send their API server
+traffic through the host's HTTP proxy, which answers '502 Bad Gateway'.
+#>
+function Get-ConfigAdditionalNoProxy {
+    $value = Get-ConfigValue -Path $SetupJsonFile -Key 'AdditionalNoProxy'
+    if ([string]::IsNullOrWhiteSpace($value)) {
+        return @()
+    }
+    return @(($value -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+
+function Set-ConfigAdditionalNoProxy {
+    param (
+        [string[]] $Value = $(throw 'Please provide the hosts and subnets.')
+    )
+    $entries = @($Value | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+    Set-ConfigValue -Path $SetupJsonFile -Key 'AdditionalNoProxy' -Value ($entries -join ',')
+    Write-Log "Saved additional NO_PROXY entries '$($entries -join ',')' in file '$SetupJsonFile'"
+}
+
+<#
+.SYNOPSIS
 Returns the persisted log root from setup.json (key 'LogRoot') or $null when unset.
 #>
 function Get-ConfigLogRoot {
@@ -712,6 +740,8 @@ Set-ConfigHostGW,
 Get-ConfigL2BridgeAdapterName,
 Set-ConfigL2BridgeAdapterName,
 Set-ConfigControlPlaneNodeHostname,
+Get-ConfigAdditionalNoProxy,
+Set-ConfigAdditionalNoProxy,
 Get-ConfigLogRoot,
 Set-ConfigLogRoot,
 Get-ControlPlaneNodeDefaultSwitchName,

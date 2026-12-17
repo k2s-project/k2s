@@ -239,7 +239,9 @@ function Invoke-DownloadWindowsNodeArtifacts {
         [parameter(Mandatory = $false, HelpMessage = 'HTTP proxy if available')]
         [string] $Proxy = '',
         [parameter(Mandatory = $false, HelpMessage = 'The path to local builds of Kubernetes binaries')]
-        [string] $K8sBinsPath = ''
+        [string] $K8sBinsPath = '',
+        [parameter(Mandatory = $false, HelpMessage = 'Leave the downloaded artifacts in the downloads folder instead of packing them into the artifacts zip file. The caller is responsible for moving them.')]
+        [boolean] $SkipArchive = $false
     )
 
     if (Test-Path($windowsNodeArtifactsDownloadsDirectory)) {
@@ -324,6 +326,11 @@ function Invoke-DownloadWindowsNodeArtifacts {
 
     Write-Log 'Finished downloading artifacts for the Windows node'
 
+    if ($SkipArchive) {
+        Write-Log "Skip creating the compressed file '$windowsNodeArtifactsZipFilePath'; the artifacts stay in '$windowsNodeArtifactsDownloadsDirectory'"
+        return
+    }
+
     if (Test-Path($windowsNodeArtifactsZipFilePath)) {
         Write-Log "Remove already existing file '$windowsNodeArtifactsZipFilePath'"
         Remove-Item $windowsNodeArtifactsZipFilePath -Force
@@ -355,11 +362,18 @@ function Invoke-DeployWinArtifacts {
         [parameter(Mandatory = $false, HelpMessage = 'Force the installation online. This option is needed if the files for an offline installation are available but you want to recreate them.')]
         [boolean] $ForceOnlineInstallation = $false,
         [parameter(Mandatory = $false, HelpMessage = 'The path to local builds of Kubernetes binaries')]
-        [string] $K8sBinsPath = ''
+        [string] $K8sBinsPath = '',
+        [parameter(Mandatory = $false, HelpMessage = 'Move the downloaded artifacts straight into the artifacts folder instead of compressing them into a zip file and expanding it again. Always downloads online and leaves no zip file, so it cannot be used to prepare an offline installation.')]
+        [boolean] $SkipArchive = $false
     )
 
+    if ($SkipArchive -and $DeleteFilesForOfflineInstallation) {
+        throw "The parameters 'SkipArchive' and 'DeleteFilesForOfflineInstallation' cannot be combined: SkipArchive leaves no zip file for an offline installation."
+    }
+
     $isZipFileAlreadyAvailable = Test-Path -Path "$windowsNodeArtifactsZipFilePath"
-    $downloadArtifacts = ($ForceOnlineInstallation -or !$isZipFileAlreadyAvailable)
+    # Without an archive there is nothing that could be reused, so always download.
+    $downloadArtifacts = ($SkipArchive -or $ForceOnlineInstallation -or !$isZipFileAlreadyAvailable)
 
     Write-Log "Download Windows node artifacts?: $downloadArtifacts"
     Write-Log " - force online installation?: $ForceOnlineInstallation"
@@ -374,9 +388,31 @@ function Invoke-DeployWinArtifacts {
         }
         Write-Log "Create folder '$downloadsDirectory'"
         New-Item -Path "$downloadsDirectory" -ItemType Directory -Force -ErrorAction SilentlyContinue
-        Invoke-DownloadWindowsNodeArtifacts -KubernetesVersion $KubernetesVersion -Proxy $Proxy -K8sBinsPath $K8sBinsPath
+        Invoke-DownloadWindowsNodeArtifacts -KubernetesVersion $KubernetesVersion -Proxy $Proxy -K8sBinsPath $K8sBinsPath -SkipArchive $SkipArchive
+
+        if ($SkipArchive) {
+            # Compressing and expanding ~1 GB is pure overhead when the artifacts are consumed right
+            # away (it took over 20 minutes on a nested-virtualization Windows worker). Both folders
+            # are below the same bin folder, so moving the content is a rename, not a copy.
+            if (Test-Path($windowsNodeArtifactsDirectory)) {
+                Write-Log "Remove content of folder '$windowsNodeArtifactsDirectory'"
+                Remove-Item "$windowsNodeArtifactsDirectory\*" -Recurse -Force
+            }
+            else {
+                Write-Log "Create folder '$windowsNodeArtifactsDirectory'"
+                mkdir $windowsNodeArtifactsDirectory -ErrorAction SilentlyContinue | Out-Null
+            }
+            Write-Log "Move the artifacts from '$windowsNodeArtifactsDownloadsDirectory' to '$windowsNodeArtifactsDirectory'"
+            Move-Item -Path "$windowsNodeArtifactsDownloadsDirectory\*" -Destination $windowsNodeArtifactsDirectory -Force
+        }
+
         Write-Log "Remove folder '$downloadsDirectory'"
         Remove-Item -Path "$downloadsDirectory" -Recurse -Force -ErrorAction SilentlyContinue
+
+        if ($SkipArchive) {
+            Write-Log '  done'
+            return
+        }
     }
 
     # expand zip file with windows node artifacts

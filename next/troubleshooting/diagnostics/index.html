@@ -3211,7 +3211,7 @@ SPDX-License-Identifier: Apache-2.0
 <tr>
 <td><code>apipa-address</code></td>
 <td><em>Windows</em></td>
-<td>Warns if an active network adapter has an <abbr title="Automatic Private IP Addressing">APIPA</abbr> address (<code>169.254.x.x</code>) (see <a href="../known-issues/#microsoft-apipa-link-local-address">Microsoft <abbr title="Automatic Private IP Addressing">APIPA</abbr> / Link-Local Address</a>); skipped for <em>Linux</em>-only and build-only setups</td>
+<td>Warns if an active network adapter has an <abbr title="Automatic Private IP Addressing">APIPA</abbr> address (<code>169.254.x.x</code>) (see <a href="../known-issues/#microsoft-apipa-link-local-address">Microsoft <abbr title="Automatic Private IP Addressing">APIPA</abbr> / Link-Local Address</a>); skipped for <em>Linux</em>-only setups</td>
 </tr>
 <tr>
 <td><code>hyperv-vmms</code></td>
@@ -3221,7 +3221,7 @@ SPDX-License-Identifier: Apache-2.0
 <tr>
 <td><code>cluster-certificates</code></td>
 <td><em>Windows</em>, <em>Linux</em></td>
-<td>Fails if the cluster <abbr title="Certificate Authority">CA</abbr>, the client certificate in the kubeconfig or the <abbr title="Application Programming Interface">API</abbr> server certificate has expired and warns if one expires within 30 days (renew them with <a href="../../user-guide/k2s-cli/#system-certificate-renew"><code>k2s system certificate renew --force</code></a>); skipped for build-only setups</td>
+<td>Fails if the cluster <abbr title="Certificate Authority">CA</abbr>, the client certificate in the kubeconfig or the <abbr title="Application Programming Interface">API</abbr> server certificate has expired and warns if one expires within 30 days (renew them with <a href="../../user-guide/k2s-cli/#system-certificate-renew"><code>k2s system certificate renew --force</code></a>)</td>
 </tr>
 <tr>
 <td><code>linux-service-crio</code>, <code>linux-service-kubelet</code>, <code>linux-service-k2s-httpproxy</code>, <code>linux-service-k2s-dnsproxy</code></td>

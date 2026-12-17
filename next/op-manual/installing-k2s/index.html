@@ -1308,17 +1308,6 @@ You're not viewing the latest release version.
 </li>
         
           <li class="md-nav__item">
-  <a href="#option-2-development-only" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        [Option 2] Development-Only
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#experimental-linux-host" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3078,17 +3067,6 @@ You're not viewing the latest release version.
 </li>
         
           <li class="md-nav__item">
-  <a href="#option-2-development-only" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        [Option 2] Development-Only
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#experimental-linux-host" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3256,7 +3234,6 @@ SPDX-License-Identifier: Apache-2.0
 <p>The <em>K2s</em> setup provides a variety of installation options. Based on the <a href="../../user-guide/hosting-variants/">Hosting Variants</a>, select one of the following setup variants:</p>
 <ul>
 <li><a href="#option-1-host-default">Option 1: Host</a> (Default, <em>Windows</em> host acts as a worker node).</li>
-<li><a href="#option-2-development-only">Option 2: Development-Only</a> (no <em><abbr title="Kubernetes">K8s</abbr></em> cluster, for building and testing containers only)</li>
 </ul>
 <p>To inspect the different install options, run:
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="go">&lt;repo&gt;\k2s.exe install -h</span>
@@ -3404,7 +3381,7 @@ Start the installation passing this config:
 <summary>Offline vs. Online Installation Diagram</summary>
 </details>
 <pre class="mermaid"><code>graph TD
-    CallScript["Installation scripts\n (Default, BuildOnlySetup)\n\n with\n [-DeleteFilesForOfflineInstallation]\n [-ForceOnlineInstallation]"] --&gt; if_force_online_installation{"Switch\n ForceOnlineInstallation\n used ?"}
+    CallScript["Installation scripts\n (Default)\n\n with\n [-DeleteFilesForOfflineInstallation]\n [-ForceOnlineInstallation]"] --&gt; if_force_online_installation{"Switch\n ForceOnlineInstallation\n used ?"}
     if_force_online_installation --&gt; |yes| BuildAndProvisionKubemasterBaseImage
     if_force_online_installation --&gt; |no| if_base_image_available{"c\k\bin\Kubemaster-Base.vhdx\n available?"}
     if_base_image_available --&gt; |yes| CopyBaseImage
@@ -3437,10 +3414,6 @@ delete or recreate shared <abbr title="Windows Subsystem for Linux">WSL</abbr> n
 non-overlapping <abbr title="Windows Subsystem for Linux">WSL</abbr> networking, or clean up the partial installation with
 <code>k2s uninstall</code> and install using Hyper-V (omit <code>--wsl</code>). A newly provisioned
 host must still pass validation; Windows can allocate another conflicting subnet.</p>
-<h3 id="option-2-development-only">[Option 2] Development-Only</h3>
-<p>To build and test containers without a <em><abbr title="Kubernetes">K8s</abbr></em> cluster, run:
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="go">&lt;repo&gt;\k2s.exe install buildonly</span>
-</code></pre></div></p>
 <h3 id="experimental-linux-host">[Experimental] Linux Host</h3>
 <p>The native Linux-host implementation supports <strong>Debian 13</strong>. The Kubernetes
 control plane runs directly on the host and uses <strong><abbr title="Container Runtime Interface">CRI</abbr>-O</strong> as its container
@@ -3448,10 +3421,10 @@ runtime. By default, K2s also provisions one K2s-managed Windows worker with
 libvirt/KVM. Use <code>--linux-only</code> to install the native control plane without a
 Windows worker.</p>
 <p>Run the Linux binary with elevated privileges:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="go">sudo ./k2s install --linux-only --proxy http://proxy.example:8080 --no-proxy localhost,127.0.0.1</span>
-<a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a>
-<a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="gp"># </span>Install<span class="w"> </span>the<span class="w"> </span>native<span class="w"> </span>control<span class="w"> </span>plane<span class="w"> </span>and<span class="w"> </span>a<span class="w"> </span>managed<span class="w"> </span>Windows<span class="w"> </span>worker<span class="w"> </span>from<span class="w"> </span>a<span class="w"> </span>prepared<span class="w"> </span>QCOW2<span class="w"> </span>image.
-<a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="go">sudo ./k2s install --worker-cpus 4 --worker-memory 8GB --worker-disk 64GB --windows-qcow2-path /path/to/WindowsWorker-Base.qcow2</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="go">sudo ./k2s install --linux-only --proxy http://proxy.example:8080 --no-proxy localhost,127.0.0.1</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>
+<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="gp"># </span>Install<span class="w"> </span>the<span class="w"> </span>native<span class="w"> </span>control<span class="w"> </span>plane<span class="w"> </span>and<span class="w"> </span>a<span class="w"> </span>managed<span class="w"> </span>Windows<span class="w"> </span>worker<span class="w"> </span>from<span class="w"> </span>a<span class="w"> </span>prepared<span class="w"> </span>QCOW2<span class="w"> </span>image.
+<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="go">sudo ./k2s install --worker-cpus 4 --worker-memory 8GB --worker-disk 64GB --windows-qcow2-path /path/to/WindowsWorker-Base.qcow2</span>
 </code></pre></div>
 <p>The installer requires <code>ssh</code> and <code>ssh-keygen</code> (Debian package <code>openssh-client</code>) and fails
 the prerequisite check before changing the host if it is missing. It creates the
@@ -3577,18 +3550,18 @@ entry and <code>windowsQCOW2Path</code> supplies the prepared image location.</p
 <h2 id="advanced-installation-options">Advanced Installation Options</h2>
 <h3 id="install-without-starting">Install Without Starting</h3>
 <p>To install the cluster without automatically starting it (useful for pre-provisioning):</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="go">&lt;repo&gt;\k2s.exe install --skip-start</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="go">&lt;repo&gt;\k2s.exe install --skip-start</span>
 </code></pre></div>
 <p>Start the cluster later with <code>k2s start</code>.</p>
 <h3 id="using-locally-built-kubernetes-binaries">Using Locally-Built Kubernetes Binaries</h3>
 <p>For development or testing with custom Kubernetes builds:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="go">&lt;repo&gt;\k2s.exe install --k8s-bins "C:\path\to\k8s-binaries"</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="go">&lt;repo&gt;\k2s.exe install --k8s-bins "C:\path\to\k8s-binaries"</span>
 </code></pre></div>
 <p>The directory must contain the Kubernetes binaries (kubelet, kubeadm, kubectl, kube-proxy).</p>
 <h3 id="post-install-restarts">Post-Install Restarts</h3>
 <p>The <code>restartPostInstallCount</code> config option triggers automatic cluster restarts after installation. This can help stabilise the cluster on systems where the first start encounters transient issues:</p>
-<div class="highlight"><span class="filename">YAML</span><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="nt">env</span><span class="p">:</span>
-<a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="w">  </span><span class="nt">restartPostInstallCount</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<div class="highlight"><span class="filename">YAML</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="nt">env</span><span class="p">:</span>
+<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="w">  </span><span class="nt">restartPostInstallCount</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
 </code></pre></div>
 <h3 id="configuration-reference">Configuration Reference</h3>
 <p>For the full list of configuration files and their settings (network CIDRs, registry mirrors, runtime state, and more), see the <a href="../configuration-reference/">Configuration Reference</a>.</p>
@@ -3601,7 +3574,7 @@ SPDX-License-Identifier: Apache-2.0
 <hr />
 <ol>
 <li id="fn:1">
-<p>Creating of and installing from an offline package is currently supported for <a href="../../user-guide/hosting-variants/#host-default">Host Variant</a> and <a href="../../user-guide/hosting-variants/#development-only">Development-Only</a> only.&#160;<a class="footnote-backref" href="#fnref:1" title="Jump back to footnote 1 in the text">&#8617;</a></p>
+<p>Creating of and installing from an offline package is currently supported for the <a href="../../user-guide/hosting-variants/#host-default">Host Variant</a> only.&#160;<a class="footnote-backref" href="#fnref:1" title="Jump back to footnote 1 in the text">&#8617;</a></p>
 </li>
 </ol>
 </div>

@@ -762,23 +762,6 @@ You're not viewing the latest release version.
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="install">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#install-buildonly" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        install buildonly
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
 </li>
       
         <li class="md-nav__item">
@@ -3549,23 +3532,6 @@ You're not viewing the latest release version.
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="install">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#install-buildonly" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        install buildonly
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
 </li>
       
         <li class="md-nav__item">
@@ -4444,15 +4410,10 @@ SPDX-License-Identifier: Apache-2.0
 - Maximum memory must be ≥ startup memory (if specified)
 - Dynamic memory is <strong>not supported with WSL2</strong> (<code>--wsl</code> flag uses static memory only)</p>
 </div>
-<h3 id="install-buildonly">install buildonly</h3>
-<p>Installs a minimal <em>buildonly</em> setup (Linux <abbr title="Virtual Machine">VM</abbr> without Windows worker node, intended for container image building only).</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="go">k2s install buildonly [flags]</span>
-</code></pre></div>
-<p>Accepts the flags <code>--master-cpus</code>, <code>--master-memory</code>, <code>--master-memory-min</code>, <code>--master-memory-max</code>, <code>--master-disk</code>, <code>--proxy</code>, <code>--no-proxy</code>, <code>--config</code>, <code>--wsl</code>, <code>--force-online-installation</code>, <code>--delete-files-for-offline-installation</code> and <code>--append-log</code> (same meaning as for <code>install</code>).</p>
 <hr />
 <h2 id="uninstall">uninstall</h2>
 <p>Removes the <em>K2s</em> cluster from the host machine.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="go">k2s uninstall [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="go">k2s uninstall [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4483,7 +4444,7 @@ SPDX-License-Identifier: Apache-2.0
 <hr />
 <h2 id="start">start</h2>
 <p>Starts a previously installed <em>K2s</em> cluster.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="go">k2s start [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="go">k2s start [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4519,7 +4480,7 @@ SPDX-License-Identifier: Apache-2.0
 <hr />
 <h2 id="stop">stop</h2>
 <p>Stops the running <em>K2s</em> cluster.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="go">k2s stop [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="go">k2s stop [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4555,7 +4516,7 @@ SPDX-License-Identifier: Apache-2.0
 <hr />
 <h2 id="status">status</h2>
 <p>Prints status information about the <em>K2s</em> cluster.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="go">k2s status [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="go">k2s status [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4576,7 +4537,7 @@ SPDX-License-Identifier: Apache-2.0
 <hr />
 <h2 id="version">version</h2>
 <p>Prints the installed <em>K2s</em> version.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="go">k2s version</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="go">k2s version</span>
 </code></pre></div>
 <hr />
 <h2 id="image">image</h2>
@@ -4584,7 +4545,7 @@ SPDX-License-Identifier: Apache-2.0
 <p>The subcommands <code>pull</code>, <code>push</code>, <code>tag</code>, <code>export</code>, <code>import</code>, <code>rm</code>, <code>clean</code>, <code>registry add</code>, <code>registry rm</code> and <code>registry ls</code> additionally accept <code>--node</code> (node name, e.g. <code>worker-1</code>) and <code>--nodes</code> (comma-separated node names) to target specific nodes.</p>
 <h3 id="image-ls">image ls</h3>
 <p>List images on all nodes.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="go">k2s image ls [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="go">k2s image ls [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4623,7 +4584,7 @@ SPDX-License-Identifier: Apache-2.0
 <p>[!NOTE]
 Building Windows container images (<code>--windows</code>) is only supported on Windows worker nodes and will return an error when invoked on a Linux-only installation.</p>
 </blockquote>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="go">k2s image build [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="go">k2s image build [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4673,7 +4634,7 @@ Building Windows container images (<code>--windows</code>) is only supported on 
 </table>
 <h3 id="image-pull">image pull</h3>
 <p>Pull an image onto a Kubernetes node.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="go">k2s image pull &lt;image&gt; [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="go">k2s image pull &lt;image&gt; [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4693,7 +4654,7 @@ Building Windows container images (<code>--windows</code>) is only supported on 
 </table>
 <h3 id="image-push">image push</h3>
 <p>Push an image into a registry.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="go">k2s image push [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="go">k2s image push [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4718,7 +4679,7 @@ Building Windows container images (<code>--windows</code>) is only supported on 
 </table>
 <h3 id="image-tag">image tag</h3>
 <p>Tag an existing image with a new name.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="go">k2s image tag [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="go">k2s image tag [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4748,7 +4709,7 @@ Building Windows container images (<code>--windows</code>) is only supported on 
 </table>
 <h3 id="image-export">image export</h3>
 <p>Export an image to a tar archive.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="go">k2s image export [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="go">k2s image export [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4783,7 +4744,7 @@ Building Windows container images (<code>--windows</code>) is only supported on 
 </table>
 <h3 id="image-import">image import</h3>
 <p>Import an image from a tar archive.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="go">k2s image import [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="go">k2s image import [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4827,7 +4788,7 @@ Building Windows container images (<code>--windows</code>) is only supported on 
 </div>
 <h3 id="image-rm">image rm</h3>
 <p>Remove a container image.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="go">k2s image rm [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="go">k2s image rm [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4862,11 +4823,11 @@ Building Windows container images (<code>--windows</code>) is only supported on 
 </table>
 <h3 id="image-clean">image clean</h3>
 <p>Remove all non-system container images from every node.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="go">k2s image clean</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="go">k2s image clean</span>
 </code></pre></div>
 <h3 id="image-repair">image repair</h3>
 <p>Restore missing Kubernetes system images on the control-plane node from the local image archives.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="go">k2s image repair [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="go">k2s image repair [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4905,7 +4866,7 @@ Building Windows container images (<code>--windows</code>) is only supported on 
 <p>[!NOTE]
 Resetting Windows container storage is Windows-specific and is not supported on Linux-only or Linux host installations.</p>
 </blockquote>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="go">k2s image reset-win-storage [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="go">k2s image reset-win-storage [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4947,7 +4908,7 @@ Resetting Windows container storage is Windows-specific and is not supported on 
 <p>Manage configured container registries.</p>
 <p>On Linux hosts, registry additions and removals configure <code>/etc/containers/registries.conf.d/</code> drop-in files and Buildah credentials natively without PowerShell.</p>
 <h4 id="image-registry-add">image registry add</h4>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="go">k2s image registry add &lt;registry-url&gt; [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="go">k2s image registry add &lt;registry-url&gt; [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -4981,17 +4942,17 @@ Resetting Windows container storage is Windows-specific and is not supported on 
 </tbody>
 </table>
 <h4 id="image-registry-rm">image registry rm</h4>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="go">k2s image registry rm &lt;registry-url&gt;</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="go">k2s image registry rm &lt;registry-url&gt;</span>
 </code></pre></div>
 <h4 id="image-registry-ls">image registry ls</h4>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="go">k2s image registry ls</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="go">k2s image registry ls</span>
 </code></pre></div>
 <hr />
 <h2 id="addons">addons</h2>
 <p>Manage optional cluster addons. See the <a href="../addons/">Addons</a> page for a full overview.</p>
 <h3 id="addons-ls">addons ls</h3>
 <p>List all available addons and their status.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="go">k2s addons ls [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="go">k2s addons ls [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5011,19 +4972,19 @@ Resetting Windows container storage is Windows-specific and is not supported on 
 </table>
 <h3 id="addons-enable-disable">addons enable / disable</h3>
 <p>Enable or disable a specific addon. The subcommands and their flags are defined dynamically from each addon's <code>addon.manifest.yaml</code>.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="go">k2s addons enable &lt;addon&gt; [flags]</span>
-<a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="go">k2s addons disable &lt;addon&gt; [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="go">k2s addons enable &lt;addon&gt; [flags]</span>
+<a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="go">k2s addons disable &lt;addon&gt; [flags]</span>
 </code></pre></div>
 <div class="admonition example">
 <p class="admonition-title">Example</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="go">k2s addons enable ingress nginx</span>
-<a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a><span class="go">k2s addons enable registry</span>
-<a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a><span class="go">k2s addons disable dashboard</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="go">k2s addons enable ingress nginx</span>
+<a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="go">k2s addons enable registry</span>
+<a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a><span class="go">k2s addons disable dashboard</span>
 </code></pre></div>
 </div>
 <h3 id="addons-status">addons status</h3>
 <p>Print the status of a specific addon.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="go">k2s addons status &lt;addon&gt; [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="go">k2s addons status &lt;addon&gt; [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5051,7 +5012,7 @@ package omission options. Single-implementation addons do not produce this
 layer. Import restores these shared files to the addon root without replacing
 implementation-specific READMEs.</p>
 <p>importer when importing archives containing this layer.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="go">k2s addons export &lt;addon&gt; [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="go">k2s addons export &lt;addon&gt; [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5089,7 +5050,7 @@ implementation-specific READMEs.</p>
 </div>
 <h3 id="addons-import">addons import</h3>
 <p>Import a previously exported addon from an OCI artifact.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="go">k2s addons import &lt;addon&gt; [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="go">k2s addons import &lt;addon&gt; [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5146,21 +5107,21 @@ implementation-specific READMEs.</p>
 </tbody>
 </table>
 <p>Use <code>--node</code> to import images onto a specific worker node, control-plane, or local Windows worker, or <code>--nodes</code> to import them onto multiple nodes. Only select nodes present in your installation; native Linux import supports Linux targets only. When both <code>--node</code> and <code>--nodes</code> are provided, <code>--nodes</code> takes precedence. Target nodes must exist and be in the <code>Ready</code> state; otherwise the command fails without importing anything.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a><span class="gp"># </span>Import<span class="w"> </span>an<span class="w"> </span>addon<span class="w"> </span>and<span class="w"> </span>distribute<span class="w"> </span>its<span class="w"> </span>images<span class="w"> </span>to<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>worker<span class="w"> </span>node
-<a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a><span class="go">k2s addons import registry -f C:\tmp\addons.oci.tar --node worker-1</span>
-<a id="__codelineno-29-3" name="__codelineno-29-3" href="#__codelineno-29-3"></a>
-<a id="__codelineno-29-4" name="__codelineno-29-4" href="#__codelineno-29-4"></a><span class="gp"># </span>Import<span class="w"> </span>an<span class="w"> </span>addon<span class="w"> </span>and<span class="w"> </span>distribute<span class="w"> </span>its<span class="w"> </span>images<span class="w"> </span>to<span class="w"> </span>multiple<span class="w"> </span>worker<span class="w"> </span>nodes
-<a id="__codelineno-29-5" name="__codelineno-29-5" href="#__codelineno-29-5"></a><span class="go">k2s addons import registry -f C:\tmp\addons.oci.tar --nodes worker-1,worker-2</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="gp"># </span>Import<span class="w"> </span>an<span class="w"> </span>addon<span class="w"> </span>and<span class="w"> </span>distribute<span class="w"> </span>its<span class="w"> </span>images<span class="w"> </span>to<span class="w"> </span>a<span class="w"> </span>specific<span class="w"> </span>worker<span class="w"> </span>node
+<a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a><span class="go">k2s addons import registry -f C:\tmp\addons.oci.tar --node worker-1</span>
+<a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a>
+<a id="__codelineno-28-4" name="__codelineno-28-4" href="#__codelineno-28-4"></a><span class="gp"># </span>Import<span class="w"> </span>an<span class="w"> </span>addon<span class="w"> </span>and<span class="w"> </span>distribute<span class="w"> </span>its<span class="w"> </span>images<span class="w"> </span>to<span class="w"> </span>multiple<span class="w"> </span>worker<span class="w"> </span>nodes
+<a id="__codelineno-28-5" name="__codelineno-28-5" href="#__codelineno-28-5"></a><span class="go">k2s addons import registry -f C:\tmp\addons.oci.tar --nodes worker-1,worker-2</span>
 </code></pre></div>
 <div class="admonition note">
 <p class="admonition-title">Linux host</p>
 <p>On a Linux host the import is done by the Bash script <code>lib/scripts/linux/debian/host/addon/Import-Addon.sh</code>; no PowerShell is involved. It needs <code>tar</code>, <code>sha256sum</code>, <code>jq</code> and <a href="https://github.com/mikefarah/yq" target="_blank" rel="noopener">yq</a>, which the K2s Linux host installation already provides. The addon files are staged into the <code>addons</code> directory and the Linux images are imported into the container runtime of the host. <code>--omit</code> works as described above. Without <code>--node</code>/<code>--nodes</code> the images go to the local host only. With <code>--node</code>/<code>--nodes</code> they go exactly to the selected nodes: the local host node (its node name or <code>linux</code>) is imported directly, and an additional Linux worker is reached over <abbr title="Secure Shell">SSH</abbr> (archive copy to disk-backed <code>/var/tmp</code>, <code>sudo buildah pull</code>, cleanup). A worker must be listed in the cluster descriptor (<code>cluster.json</code>) with <abbr title="Internet Protocol">IP</abbr> address and user, and must be <code>Ready</code>. Explicit local targets are checked for readiness using the actual local node name. Windows nodes are rejected, and the Windows images of the artifact are not imported. The offline packages are put in place like on Windows, so that the addons can be enabled offline: the Debian packages replace <code>~/.&lt;addon&gt;</code>, a Linux package with an absolute destination is copied there on the host, and one with a relative destination goes to <code>~/.&lt;addon&gt;/&lt;destination&gt;</code>; when the last selected node is an additional Linux worker, the Debian packages and relatively placed Linux packages go to that worker instead. Windows packages are skipped. All explicitly selected nodes are checked before anything is imported. Remote temporary archives are removed after successful imports and failed uploads/imports; cleanup failures are reported alongside the original error.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a><span class="go">k2s addons import registry -f /tmp/addons.oci.tar</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a><span class="go">k2s addons import registry -f /tmp/addons.oci.tar</span>
 </code></pre></div>
 </div>
 <h3 id="addons-backup">addons backup</h3>
 <p>Back up addon data (persistent volumes, configuration).</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="go">k2s addons backup &lt;addon&gt; [implementation] [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a><span class="go">k2s addons backup &lt;addon&gt; [implementation] [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5180,7 +5141,7 @@ implementation-specific READMEs.</p>
 </table>
 <h3 id="addons-restore">addons restore</h3>
 <p>Restore addon data from a backup.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a><span class="go">k2s addons restore &lt;addon&gt; [implementation] [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="go">k2s addons restore &lt;addon&gt; [implementation] [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5204,7 +5165,7 @@ implementation-specific READMEs.</p>
 <p>Perform system-level tasks — upgrading, packaging, backup/restore, diagnostics, certificates, proxy, users, and network reset.</p>
 <h3 id="system-upgrade">system upgrade</h3>
 <p>Upgrade the installed <em>K2s</em> cluster to the version of the package (full upgrade or in-place delta update).</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="go">k2s system upgrade [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a><span class="go">k2s system upgrade [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5269,7 +5230,7 @@ implementation-specific READMEs.</p>
 </table>
 <h3 id="system-package">system package</h3>
 <p>Build a <em>K2s</em> zip package (optionally offline, delta, node-package, or code-signed).</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a><span class="go">k2s system package [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="go">k2s system package [flags]</span>
 </code></pre></div>
 <p><strong>Full Package Flags</strong></p>
 <table>
@@ -5379,17 +5340,17 @@ implementation-specific READMEs.</p>
 </tbody>
 </table>
 <p>Example for node package creation:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a><span class="go">k2s system package --node-package --os debian12 --target-dir "C:\out" --name "debian12-node.zip"</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a><span class="go">k2s system package --node-package --os debian12 --target-dir "C:\out" --name "debian12-node.zip"</span>
 </code></pre></div>
 <p>Example for node package with GPU support:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a><span class="go">k2s system package --node-package --os debian13 --include-gpu --target-dir "C:\out" --name "debian13-gpu.zip"</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a><span class="go">k2s system package --node-package --os debian13 --include-gpu --target-dir "C:\out" --name "debian13-gpu.zip"</span>
 </code></pre></div>
 <p>Example for an arm64 node package, run on a Linux arm64 host (prerequisites: <a href="../../op-manual/creating-offline-package/#node-package-on-a-linux-host">Node Package on a Linux Host</a>):</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a><span class="go">sudo k2s system package --node-package --os debian13 --arch arm64 --target-dir /tmp/out --name debian13-node-arm64.zip</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a><span class="go">sudo k2s system package --node-package --os debian13 --arch arm64 --target-dir /tmp/out --name debian13-node-arm64.zip</span>
 </code></pre></div>
 <h3 id="system-backup">system backup</h3>
 <p>Back up the cluster (resources, persistent volumes, user images). Supported on both Windows and Linux hosts.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a><span class="go">k2s system backup [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a><span class="go">k2s system backup [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5428,18 +5389,18 @@ implementation-specific READMEs.</p>
 </tbody>
 </table>
 <p><strong>Examples:</strong></p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a><span class="gp"># </span>Full<span class="w"> </span>backup<span class="w"> </span><span class="o">(</span>Windows<span class="o">)</span>
-<a id="__codelineno-39-2" name="__codelineno-39-2" href="#__codelineno-39-2"></a><span class="go">k2s system backup -f C:\backups\k2s-backup.zip</span>
-<a id="__codelineno-39-3" name="__codelineno-39-3" href="#__codelineno-39-3"></a>
-<a id="__codelineno-39-4" name="__codelineno-39-4" href="#__codelineno-39-4"></a><span class="gp"># </span>Full<span class="w"> </span>backup<span class="w"> </span><span class="o">(</span>Linux<span class="o">)</span>
-<a id="__codelineno-39-5" name="__codelineno-39-5" href="#__codelineno-39-5"></a><span class="go">k2s system backup -f /tmp/backups/k2s-backup.zip</span>
-<a id="__codelineno-39-6" name="__codelineno-39-6" href="#__codelineno-39-6"></a>
-<a id="__codelineno-39-7" name="__codelineno-39-7" href="#__codelineno-39-7"></a><span class="gp"># </span>Fast<span class="w"> </span>backup<span class="w"> </span>skipping<span class="w"> </span>images<span class="w"> </span>and<span class="w"> </span>persistent<span class="w"> </span>volumes<span class="w"> </span>with<span class="w"> </span>output<span class="w"> </span>display
-<a id="__codelineno-39-8" name="__codelineno-39-8" href="#__codelineno-39-8"></a><span class="go">k2s system backup -f /tmp/backups/k2s-backup.zip --skip-images --skip-pvs -o</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a><span class="gp"># </span>Full<span class="w"> </span>backup<span class="w"> </span><span class="o">(</span>Windows<span class="o">)</span>
+<a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a><span class="go">k2s system backup -f C:\backups\k2s-backup.zip</span>
+<a id="__codelineno-38-3" name="__codelineno-38-3" href="#__codelineno-38-3"></a>
+<a id="__codelineno-38-4" name="__codelineno-38-4" href="#__codelineno-38-4"></a><span class="gp"># </span>Full<span class="w"> </span>backup<span class="w"> </span><span class="o">(</span>Linux<span class="o">)</span>
+<a id="__codelineno-38-5" name="__codelineno-38-5" href="#__codelineno-38-5"></a><span class="go">k2s system backup -f /tmp/backups/k2s-backup.zip</span>
+<a id="__codelineno-38-6" name="__codelineno-38-6" href="#__codelineno-38-6"></a>
+<a id="__codelineno-38-7" name="__codelineno-38-7" href="#__codelineno-38-7"></a><span class="gp"># </span>Fast<span class="w"> </span>backup<span class="w"> </span>skipping<span class="w"> </span>images<span class="w"> </span>and<span class="w"> </span>persistent<span class="w"> </span>volumes<span class="w"> </span>with<span class="w"> </span>output<span class="w"> </span>display
+<a id="__codelineno-38-8" name="__codelineno-38-8" href="#__codelineno-38-8"></a><span class="go">k2s system backup -f /tmp/backups/k2s-backup.zip --skip-images --skip-pvs -o</span>
 </code></pre></div>
 <h3 id="system-restore">system restore</h3>
 <p>Restore a <em>K2s</em> cluster from a backup.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a><span class="go">k2s system restore [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a><span class="go">k2s system restore [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5469,7 +5430,7 @@ implementation-specific READMEs.</p>
 </table>
 <h3 id="system-dump">system dump</h3>
 <p>Dump full system status to a folder for diagnostics.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a><span class="go">k2s system dump [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a><span class="go">k2s system dump [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5526,7 +5487,7 @@ implementation-specific READMEs.</p>
 </tr>
 </tbody>
 </table>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a><span class="go">k2s system check [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a><span class="go">k2s system check [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5547,7 +5508,7 @@ implementation-specific READMEs.</p>
 <h3 id="system-certificate-renew">system certificate renew</h3>
 <p>Renew Kubernetes certificates. The control plane must be running; the command does not start it. If <code>k2s start</code> fails because the certificates have expired, run this command afterwards. Without <code>--force</code>, the control-plane certificates are renewed only if one of them has expired. If a certificate is missing, the command fails without renewing any certificate, because <code>kubeadm certs renew</code> cannot create missing certificates. The ClusterIP webhook serving certificate is renewed and the K2s entries in the user kubeconfig are refreshed on every run.</p>
 <p>On a <em>Linux</em> host, run the command with <code>sudo</code>; it refreshes the invoking user's <code>~/.kube/config</code>. When the control-plane certificates are renewed, the command also renews the kubelet credentials, restarts the control-plane static pods and waits until the <abbr title="Application Programming Interface">API</abbr> server is ready. If the restart or the wait fails, the next run completes them, also without <code>--force</code>.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a><span class="go">k2s system certificate renew [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a><span class="go">k2s system certificate renew [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5567,7 +5528,7 @@ implementation-specific READMEs.</p>
 </table>
 <h3 id="system-certificate-autorotation">system certificate autorotation</h3>
 <p>Manage kubelet certificate auto-rotation (control-plane node only). The flags are mutually exclusive.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a><span class="go">k2s system certificate autorotation [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a><span class="go">k2s system certificate autorotation [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5596,8 +5557,8 @@ implementation-specific READMEs.</p>
 </tbody>
 </table>
 <h3 id="system-compact">system compact</h3>
-<p>Compact the <abbr title="Virtual Machine">VM</abbr> disk to reclaim unused space. On Windows hosts this compacts the control-plane VHDX; on Linux hosts it compacts the managed Windows worker's QCOW2 disk. The cluster is restored to its previous running/stopped state unless <code>--no-restart</code> is given. Compaction is not supported for Linux-only, <abbr title="Windows Subsystem for Linux">WSL</abbr>-based, or build-only setups. See <a href="../../op-manual/compacting-vhdx-storage/">Compacting VHDX Storage</a>.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a><span class="go">k2s system compact [flags]</span>
+<p>Compact the <abbr title="Virtual Machine">VM</abbr> disk to reclaim unused space. On Windows hosts this compacts the control-plane VHDX; on Linux hosts it compacts the managed Windows worker's QCOW2 disk. The cluster is restored to its previous running/stopped state unless <code>--no-restart</code> is given. Compaction is not supported for Linux-only or <abbr title="Windows Subsystem for Linux">WSL</abbr>-based setups. See <a href="../../op-manual/compacting-vhdx-storage/">Compacting VHDX Storage</a>.</p>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a><span class="go">k2s system compact [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5622,24 +5583,24 @@ implementation-specific READMEs.</p>
 </table>
 <h3 id="system-proxy">system proxy</h3>
 <p>Manage <abbr title="Hypertext Transfer Protocol">HTTP</abbr> proxy settings for the cluster.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a><span class="go">k2s system proxy set &lt;proxy-uri&gt;</span>
-<a id="__codelineno-46-2" name="__codelineno-46-2" href="#__codelineno-46-2"></a><span class="go">k2s system proxy get</span>
-<a id="__codelineno-46-3" name="__codelineno-46-3" href="#__codelineno-46-3"></a><span class="go">k2s system proxy show</span>
-<a id="__codelineno-46-4" name="__codelineno-46-4" href="#__codelineno-46-4"></a><span class="go">k2s system proxy reset</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a><span class="go">k2s system proxy set &lt;proxy-uri&gt;</span>
+<a id="__codelineno-45-2" name="__codelineno-45-2" href="#__codelineno-45-2"></a><span class="go">k2s system proxy get</span>
+<a id="__codelineno-45-3" name="__codelineno-45-3" href="#__codelineno-45-3"></a><span class="go">k2s system proxy show</span>
+<a id="__codelineno-45-4" name="__codelineno-45-4" href="#__codelineno-45-4"></a><span class="go">k2s system proxy reset</span>
 </code></pre></div>
 <p>On a Linux host, <code>set</code>, <code>reset</code> and the override changes update the <code>k2s-httpproxy</code> service,
 the container runtime proxy configuration and, on mixed-<abbr title="Operating System">OS</abbr> setups, the no-proxy list of the
 Windows worker. If the Windows worker is not running, it is updated on the next <code>k2s start</code>.</p>
 <h4 id="system-proxy-override">system proxy override</h4>
 <p>Manage no-proxy overrides.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a><span class="go">k2s system proxy override add &lt;hosts...&gt;</span>
-<a id="__codelineno-47-2" name="__codelineno-47-2" href="#__codelineno-47-2"></a><span class="go">k2s system proxy override delete &lt;hosts...&gt;</span>
-<a id="__codelineno-47-3" name="__codelineno-47-3" href="#__codelineno-47-3"></a><span class="go">k2s system proxy override ls</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-46-1" name="__codelineno-46-1" href="#__codelineno-46-1"></a><span class="go">k2s system proxy override add &lt;hosts...&gt;</span>
+<a id="__codelineno-46-2" name="__codelineno-46-2" href="#__codelineno-46-2"></a><span class="go">k2s system proxy override delete &lt;hosts...&gt;</span>
+<a id="__codelineno-46-3" name="__codelineno-46-3" href="#__codelineno-46-3"></a><span class="go">k2s system proxy override ls</span>
 </code></pre></div>
 <h3 id="system-users-add">system users add</h3>
 <p>Grant a Windows user access to the <em>K2s</em> cluster.</p>
 <p>Not supported on Linux hosts: host access is managed through Linux accounts and sudo, and Kubernetes authentication is configured separately.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-48-1" name="__codelineno-48-1" href="#__codelineno-48-1"></a><span class="go">k2s system users add [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-47-1" name="__codelineno-47-1" href="#__codelineno-47-1"></a><span class="go">k2s system users add [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5664,13 +5625,13 @@ Windows worker. If the Windows worker is not running, it is updated on the next 
 </table>
 <h3 id="system-reset">system reset</h3>
 <p>Reset the local K2s system state.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-49-1" name="__codelineno-49-1" href="#__codelineno-49-1"></a><span class="go">k2s system reset</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-48-1" name="__codelineno-48-1" href="#__codelineno-48-1"></a><span class="go">k2s system reset</span>
 </code></pre></div>
 <p>On Windows this runs the standard host reset flow.</p>
 <p>On Linux hosts this runs the native uninstall-style cleanup for the installed Linux-only setup, removing the cluster state, common CNI interfaces, and persisted K2s runtime configuration so a fresh install can be started afterwards. Host-network-only cleanup remains the responsibility of <code>k2s system reset network</code>.</p>
 <h3 id="system-reset-network">system reset network</h3>
 <p>Reset the host network configuration (requires reboot).</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-50-1" name="__codelineno-50-1" href="#__codelineno-50-1"></a><span class="go">k2s system reset network [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-49-1" name="__codelineno-49-1" href="#__codelineno-49-1"></a><span class="go">k2s system reset network [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5695,7 +5656,7 @@ Windows worker. If the Windows worker is not running, it is updated on the next 
 <p>Currently, <code>node</code> commands document and support additional Linux worker nodes on physical hosts or existing VMs. Support for Windows worker nodes will follow. <code>node rename</code> additionally covers the local Windows worker host.</p>
 <h3 id="node-add">node add</h3>
 <p>Add a Linux worker node to the cluster over <abbr title="Secure Shell">SSH</abbr>. The node's <abbr title="Operating System">OS</abbr> and <abbr title="Central Processing Unit">CPU</abbr> architecture are detected automatically; an unsupported <abbr title="Operating System">OS</abbr> or architecture prints a warning and no node is added. The lowercased hostname of the node becomes its Kubernetes node name.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-51-1" name="__codelineno-51-1" href="#__codelineno-51-1"></a><span class="go">k2s node add [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-50-1" name="__codelineno-50-1" href="#__codelineno-50-1"></a><span class="go">k2s node add [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5732,7 +5693,7 @@ Windows worker. If the Windows worker is not running, it is updated on the next 
 <p>The public <em>K2s</em> <abbr title="Secure Shell">SSH</abbr> key (<code>sshKey</code> section and <code>configDir.ssh</code> of <code>cfg/config.json</code>, e.g. <code>%USERPROFILE%\.ssh\k2s\id_rsa.pub</code> on <em>Windows</em> or <code>~/.ssh/k2s/id_ed25519.pub</code> on a <em>Linux</em> host) must already be authorized on the node (<code>~/.ssh/authorized_keys</code> of the <abbr title="Secure Shell">SSH</abbr> user); <code>k2s node add</code> does not install it. See <a href="../../op-manual/extending-k2s-cluster/">Extending a K2s Cluster</a>.</p>
 <h3 id="node-remove">node remove</h3>
 <p>Remove a node from the cluster.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-52-1" name="__codelineno-52-1" href="#__codelineno-52-1"></a><span class="go">k2s node remove [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-51-1" name="__codelineno-51-1" href="#__codelineno-51-1"></a><span class="go">k2s node remove [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5752,7 +5713,7 @@ Windows worker. If the Windows worker is not running, it is updated on the next 
 </table>
 <h3 id="node-rename">node rename</h3>
 <p>Repair the Kubernetes identity of a worker node after its operating-system hostname was changed. Kubernetes cannot rename a Node, so the command replaces the Node object and reissues the kubelet certificate for the new name. The cluster, the node's pod network range (PodCIDR) and its custom metadata are kept. Run the command from the Windows K2s host; it does not change the <abbr title="Operating System">OS</abbr> hostname itself.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-53-1" name="__codelineno-53-1" href="#__codelineno-53-1"></a><span class="go">k2s node rename --old-name OLD-NODE --new-name NEW-NODE</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-52-1" name="__codelineno-52-1" href="#__codelineno-52-1"></a><span class="go">k2s node rename --old-name OLD-NODE --new-name NEW-NODE</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5838,7 +5799,7 @@ Windows worker. If the Windows worker is not running, it is updated on the next 
 </ul>
 <h3 id="node-copy">node copy</h3>
 <p>Copy files or folders between the host and a node.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-54-1" name="__codelineno-54-1" href="#__codelineno-54-1"></a><span class="go">k2s node copy [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-53-1" name="__codelineno-53-1" href="#__codelineno-53-1"></a><span class="go">k2s node copy [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5888,7 +5849,7 @@ Windows worker. If the Windows worker is not running, it is updated on the next 
 </table>
 <h3 id="node-exec">node exec</h3>
 <p>Execute a command on a remote node.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-55-1" name="__codelineno-55-1" href="#__codelineno-55-1"></a><span class="go">k2s node exec [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-54-1" name="__codelineno-54-1" href="#__codelineno-54-1"></a><span class="go">k2s node exec [flags]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -5933,7 +5894,7 @@ Windows worker. If the Windows worker is not running, it is updated on the next 
 </table>
 <h3 id="node-connect">node connect</h3>
 <p>Open an interactive <abbr title="Secure Shell">SSH</abbr> session to a remote node.</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-56-1" name="__codelineno-56-1" href="#__codelineno-56-1"></a><span class="go">k2s node connect [flags]</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-55-1" name="__codelineno-55-1" href="#__codelineno-55-1"></a><span class="go">k2s node connect [flags]</span>
 </code></pre></div>
 <table>
 <thead>

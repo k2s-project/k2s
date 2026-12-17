@@ -56,8 +56,8 @@ processed_json=$(echo "$raw_json" | jq --argjson incK8s "$include_k8s" --arg def
     ($repo | startswith("docker.io/flannel")) or
     ($repo | startswith("docker.io/calico")) or
     ($repo | startswith("quay.io/coreos")) or
-    ($repo | startswith("\($defaultRegistry)/clusterip-webhook")) or
-    ($repo | startswith("\($defaultRegistry)/pause-win"));
+    ($repo | startswith("\($defaultRegistry)/k2s-clusterip-webhook")) or
+    ($repo | startswith("\($defaultRegistry)/k2s-pause-win"));
 
   def parse_tag($t):
     if ($t == null or $t == "" or $t == "<none>:<none>") then

@@ -40,7 +40,7 @@ spec:
       hostNetwork: true
       initContainers:
         - name: init
-          image: ghcr.io/k2s-project/sig-storage/smbplugin:v1.20.4-hp #windows_image
+          image: ghcr.io/k2s-project/sig-storage/k2s-smbplugin:v1.20.4-hp #windows_image
           imagePullPolicy: IfNotPresent
           command:
             - "powershell.exe"
@@ -48,7 +48,7 @@ spec:
             - "New-Item -ItemType Directory -Path C:\\var\\lib\\kubelet\\plugins\\smb.csi.k8s.io\\ -Force"
       containers:
         - name: node-driver-registrar
-          image: ghcr.io/k2s-project/sig-storage/csi-node-driver-registrar:v2.17.0-hp #windows_image
+          image: ghcr.io/k2s-project/sig-storage/k2s-csi-node-driver-registrar:v2.17.0-hp #windows_image
           imagePullPolicy: IfNotPresent
           command:
             - "csi-node-driver-registrar.exe"
@@ -75,7 +75,7 @@ spec:
               cpu: 30m
               memory: 40Mi
         - name: smb
-          image: ghcr.io/k2s-project/sig-storage/smbplugin:v1.20.4-hp #windows_image
+          image: ghcr.io/k2s-project/sig-storage/k2s-smbplugin:v1.20.4-hp #windows_image
           imagePullPolicy: IfNotPresent
           command:
             - "smbplugin.exe"

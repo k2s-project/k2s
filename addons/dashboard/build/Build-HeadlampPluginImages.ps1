@@ -15,7 +15,7 @@ and writes an offline OCI tarball per image. With -Push, images are published to
 ghcr.io/k2s-project so the K2s offline packaging/export pipeline can bundle them.
 
 This closes the Phase 3 P0 gap: addons/dashboard/addon.manifest.yaml references
-ghcr.io/k2s-project/headlamp-plugin-* under additionalImages, but nothing produced
+ghcr.io/k2s-project/k2s-headlamp-plugin-* under additionalImages, but nothing produced
 those images. This script is the producer.
 
 .PARAMETER LockFile

@@ -910,7 +910,11 @@ function Set-K2sInstallationHome {
 		Import-Module $containerdModule -Force
 		Set-RootPathForImagesInConfig $containerdTomlPath | Out-Null
 		Set-InstallationDirectory $containerdTomlPath | Out-Null
-		Set-UserTokenForRegistryInConfig $containerdTomlPath | Out-Null
+		if ((Test-Path -LiteralPath $containerdTomlPath) -and
+			((Get-Content -LiteralPath $containerdTomlPath -Raw) -match '%CONTAINERD_TOKEN%') -and
+			(Get-Command -Name 'Set-UserTokenForRegistryInConfig' -ErrorAction SilentlyContinue)) {
+			Set-UserTokenForRegistryInConfig $containerdTomlPath | Out-Null
+		}
 		Write-Log '[Update] Regenerated containerd config.toml for new installation path' -Console:$consoleSwitch
 	} catch {
 		# A containerd config.toml left pointing at the source path is a broken state, so fail hard.
@@ -1649,7 +1653,7 @@ Current directory: $deltaRoot
 
 	# 6b. Regenerate containerd config.toml from updated template if the template changed.
 	# The live config.toml is generated at install time from config.toml.template by replacing
-	# %BEST-DRIVE%, %INSTALLATION_DIRECTORY%, and %CONTAINERD_TOKEN% placeholders.
+	# %BEST-DRIVE%, %DEFAULT_REGISTRY%, and %INSTALLATION_DIRECTORY% placeholders.
 	# The template is diffed and staged in the delta package, but the generated config.toml
 	# does not exist in packages, so it must be regenerated after the template is updated.
 	# Without this, containerd keeps using the old sandbox_image (pause-win) version.
@@ -1668,12 +1672,10 @@ Current directory: $deltaRoot
 			}
 			Import-Module $containerdModule -Force
 
-			# 1. Generate config.toml from template (replaces %BEST-DRIVE%)
+			# 1. Generate config.toml from template (replaces %BEST-DRIVE% and %DEFAULT_REGISTRY%)
 			Set-RootPathForImagesInConfig $containerdTomlPath
 			# 2. Replace %INSTALLATION_DIRECTORY% with escaped kubePath
 			Set-InstallationDirectory $containerdTomlPath
-			# 3. Replace %CONTAINERD_TOKEN% with registry auth token
-			Set-UserTokenForRegistryInConfig $containerdTomlPath
 
 			if (Test-Path -LiteralPath $containerdTomlPath) {
 				Write-Log "[Update] Containerd config.toml regenerated successfully at $containerdTomlPath" -Console:$consoleSwitch

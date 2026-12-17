@@ -68,7 +68,7 @@ function Get-WindowsImagesFromPackage {
 
                 # Parse image name from filename
                 # Expected format: registry.domain__repo__subpath_tag.tar
-                # Example: shsk2s.azurecr.io__pause-win_v1.5.0.tar
+                # Example: ghcr.io__k2s-project__pause-win_v1.8.0.tar
                 # Double underscore (__) separates registry from image path
                 # Single underscore (_) before version is the tag separator
                 $imageName = $fileName -replace '\.tar$', ''

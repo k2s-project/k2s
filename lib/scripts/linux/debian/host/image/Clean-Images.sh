@@ -30,7 +30,7 @@ k2s_log INFO "Cleaning non-Kubernetes container images"
 
 failed=0
 cleaned_any=false
-default_registry="$(jq -r '.smallsetup.defaultRegistry // "shsk2s.azurecr.io"' "$K2S_INSTALL_DIR/cfg/config.json" 2>/dev/null || echo 'shsk2s.azurecr.io')"
+default_registry="$(jq -r '.smallsetup.defaultRegistry // "ghcr.io/k2s-project"' "$K2S_INSTALL_DIR/cfg/config.json" 2>/dev/null || echo 'ghcr.io/k2s-project')"
 
 # Clean non-Kubernetes images from buildah if available; Buildah lists the image store of CRI-O,
 # which a containerd node does not use

@@ -19,7 +19,7 @@ spec:
     spec:
       containers:
         - name: albums-win3
-          image: shsk2s.azurecr.io/example.albums-golang-win:v1.0.0 #windows_image
+          image: ghcr.io/k2s-project/example.albums-golang-win:v1.0.0 #windows_image
           ports:
             - containerPort: 8083
           env:

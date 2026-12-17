@@ -10,8 +10,8 @@ This folder is the **producer** for the K2s‑owned Headlamp plugin OCI images t
 `dashboard` addon injects into the Headlamp deployment as init‑containers.
 
 K2s owns these images (it does **not** consume upstream plugin images at runtime): each
-plugin is built from a vendored, checksum‑pinned compiled bundle and published to the
-private registry **`shsk2s.azurecr.io`**, so the whole flow is offline‑reproducible and
+plugin is built from a vendored, checksum‑pinned compiled bundle and published to
+**`ghcr.io/k2s-project`**, so the whole flow is offline‑reproducible and
 air‑gap friendly.
 
 > Looking for how plugins are *activated* at runtime? See
@@ -32,7 +32,7 @@ headlamp-plugins.lock.json            (single source of truth: name, version,
 Build-HeadlampPluginImages.ps1 -Push  (crane append bundle → busybox base; crane push)
         │      (invoked by the dashboard autoupdate workflow — see §4)
         ▼
-shsk2s.azurecr.io/headlamp-plugin-*   (published OCI image, manifest-verified)
+ghcr.io/k2s-project/headlamp-plugin-*   (published OCI image, manifest-verified)
         │
         ▼
 addon.manifest.yaml additionalImages  (declares the images to the offline packager)
@@ -63,8 +63,8 @@ an image — runtime only **activates** an already‑published image.
 | Artifact | Responsibility |
 |---|---|
 | **`plugins/<name>-<ver>.tar.gz`** | Vendored, compiled Headlamp plugin bundle (the upstream GitHub Release asset). Contains `main.js` + `package.json`. Committed in‑repo so the image is reproducible from a clean checkout with no network egress. Each has a `.license` sidecar. |
-| **`headlamp-plugins.lock.json`** | **Single source of truth.** For every plugin it pins: `name`, `version`, `pluginDir`, the published `image` ref (`shsk2s.azurecr.io/headlamp-plugin-<name>:<ver>`), the `baseImage`, and `prebuilt.{url,localPath,sha256}`. Consumed by the producer and validated by `headlamp-plugin-images.unit.tests.ps1`. Must stay in lock‑step with `addon.manifest.yaml` (`additionalImages`) and `Get-RegisteredHeadlampPlugins`. |
-| **`Build-HeadlampPluginImages.ps1`** | Thin orchestrator (the **producer**). Reads the lock, then per plugin: acquire bundle → build layer tar → `crane append` onto the pinned busybox base → validate image layout → (with `-Push`) `crane push` to ACR. Flags: `-LockFile`, `-OutputDir`, `-CraneExe`, `-Mode prebuilt|source`, `-PluginName`, `-Push`, `-UpdateLock`, `-Proxy`. |
+| **`headlamp-plugins.lock.json`** | **Single source of truth.** For every plugin it pins: `name`, `version`, `pluginDir`, the published `image` ref (`ghcr.io/k2s-project/headlamp-plugin-<name>:<ver>`), the `baseImage`, and `prebuilt.{url,localPath,sha256}`. Consumed by the producer and validated by `headlamp-plugin-images.unit.tests.ps1`. Must stay in lock‑step with `addon.manifest.yaml` (`additionalImages`) and `Get-RegisteredHeadlampPlugins`. |
+| **`Build-HeadlampPluginImages.ps1`** | Thin orchestrator (the **producer**). Reads the lock, then per plugin: acquire bundle → build layer tar → `crane append` onto the pinned busybox base → validate image layout → (with `-Push`) `crane push` to GHCR. Flags: `-LockFile`, `-OutputDir`, `-CraneExe`, `-Mode prebuilt|source`, `-PluginName`, `-Push`, `-UpdateLock`, `-Proxy`. |
 | **`Build-HeadlampPluginImages.Methods.ps1`** | Dot‑sourced core methods: `Get-HeadlampPluginLock`, `Resolve-CraneExe`, `Invoke-PluginAcquisition` (vendored‑bundle‑first, sha256‑gated), `Expand-PluginTarball`, `Build-PluginFromSource` (optional `-Mode source` via node/npm), `Test-PluginBundleLayout`, `New-PluginLayerTar`, `Build-PluginOciImage`, `Test-PluginImageLayout`. Self‑contained logging (`[HlPlugin]`) so it runs in CI containers without the k2s modules. |
 | **`headlamp-plugin-images.unit.tests.ps1`** | Parity guard: fails the build if lock ↔ `addon.manifest.yaml` `additionalImages` ↔ `Get-RegisteredHeadlampPlugins` ever drift (image names, versions, bundle paths, sha256). |
 | **`../addon.manifest.yaml` → `additionalImages`** | Declares the plugin image refs to the **offline packager** (`addons/Export.ps1`). This is what causes the images to be pulled and bundled into the offline package. |
@@ -91,14 +91,14 @@ Plugin images are built and published by the **dashboard autoupdate Argo workflo
 `build-and-push-headlamp-plugin-images` step. That step:
 
 1. installs `crane`,
-2. logs in to `shsk2s.azurecr.io` using the `shsk2s-push-credentials` secret
+2. logs in to `ghcr.io/k2s-project` using the `shsk2s-push-credentials` secret
    (`crane auth login … --password-stdin`),
 3. clones K2s (for the producer, lock, and vendored bundles),
 4. invokes the **existing producer** — `Build-HeadlampPluginImages.ps1 -Push` — so no
    build logic is duplicated in YAML,
 5. **verifies** every published image with `crane manifest` (and prints the digest).
 
-It runs **before** the plugin update PR steps so the referenced tags already exist in ACR
+It runs **before** the plugin update PR steps so the referenced tags already exist in GHCR
 when anything points at them — the same ordering guarantee used by
 `build-and-push-fluent-bit-win-image` in `33-update-addons-logging.yaml`. The step
 hard‑fails on any build, push, or manifest‑verification error.
@@ -108,9 +108,9 @@ hard‑fails on any build, push, or manifest‑verification error.
 1. **Bundle + lock** — add/replace `plugins/<name>-<newver>.tar.gz` (+ `.license`) and
    update the matching entry in `headlamp-plugins.lock.json` (`version`, `image`,
    `prebuilt.localPath`, `prebuilt.sha256`). Run `-UpdateLock` once to pin a fresh sha256.
-2. **OCI image build + ACR publication** — the autoupdate workflow runs the producer with
+2. **OCI image build + GHCR publication** — the autoupdate workflow runs the producer with
    `-Push`, building from the new bundle and publishing
-   `shsk2s.azurecr.io/headlamp-plugin-<name>:<newver>`, then verifies the manifest.
+   `ghcr.io/k2s-project/headlamp-plugin-<name>:<newver>`, then verifies the manifest.
 3. **Declared references** — update the matching refs in `addon.manifest.yaml`
    (`additionalImages`) and `Get-RegisteredHeadlampPlugins` so all three stay in lock‑step
    (the parity test enforces this).
@@ -134,10 +134,10 @@ No enable‑time build is ever introduced.
 | | Local developer testing | Official publication |
 |---|---|---|
 | **Who** | A developer, manually | The dashboard autoupdate Argo workflow |
-| **Command** | `Build-HeadlampPluginImages.ps1` (build to offline tarballs in `out/`) or `-Push` to a test registry | `Build-HeadlampPluginImages.ps1 -Push` to `shsk2s.azurecr.io` |
+| **Command** | `Build-HeadlampPluginImages.ps1` (build to offline tarballs in `out/`) or `-Push` to a test registry | `Build-HeadlampPluginImages.ps1 -Push` to `ghcr.io/k2s-project` |
 | **Auth** | none needed for `out/` tarballs; your own `crane auth login` for a test push | `shsk2s-push-credentials` secret via `crane auth login --password-stdin` |
 | **Prerequisite** | `crane` on `PATH` (or `-CraneExe`); the vendored bundles are already committed | crane installed in the CI pod |
-| **Result** | local OCI tarballs / test images for inspection | the canonical ACR images consumed by the offline packager |
+| **Result** | local OCI tarballs / test images for inspection | the canonical GHCR images consumed by the offline packager |
 
 Local build (no push), for inspection:
 
@@ -152,8 +152,8 @@ Local build (no push), for inspection:
 > committed under `bin/`. Install it from
 > <https://github.com/google/go-containerregistry/releases> or pass `-CraneExe <path>`.
 
-The **only** sanctioned way to publish to `shsk2s.azurecr.io` is the autoupdate workflow.
-Developers should not push to ACR from a workstation.
+The **only** sanctioned way to publish to `ghcr.io/k2s-project` is the autoupdate workflow.
+Developers should not push to GHCR from a workstation.
 
 ---
 
@@ -161,10 +161,10 @@ Developers should not push to ACR from a workstation.
 
 The published images are declared in `addon.manifest.yaml` under
 `offline_usage.linux.additionalImages`. `addons/Export.ps1` reads that list, pulls
-each image from ACR onto the Linux node, and `Export-Image.ps1` writes it to an OCI archive tar inside the addon
+each image from GHCR onto the Linux node, and `Export-Image.ps1` writes it to an OCI archive tar inside the addon
 OCI artifact. On the target, `Import-Image.ps1` loads it into the image store of the node so the
 init‑container images are present for fully offline activation. The producer's local `out/`
-tarballs are **not** consumed by the offline packager — packaging pulls by reference from ACR.
+tarballs are **not** consumed by the offline packager — packaging pulls by reference from GHCR.
 
 ---
 

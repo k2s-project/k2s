@@ -43,7 +43,7 @@ const (
 	defaultBuildKitConfigFile      = "/etc/buildkit/buildkitd.toml"
 	defaultContainersAuthDir       = "/root/.config/containers"
 	defaultContainersAuthFile      = "/root/.config/containers/auth.json"
-	fallbackDefaultRegistry        = "shsk2s.azurecr.io"
+	fallbackDefaultRegistry        = "ghcr.io/k2s-project"
 )
 
 var containerdRegistryNameRegex = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?(:[0-9]{1,5})?$`)

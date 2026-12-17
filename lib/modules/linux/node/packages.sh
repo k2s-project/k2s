@@ -30,20 +30,17 @@ k2s_install_debian_packages() {
 }
 
 k2s_packages_install() {
-  local version token gateway
+  local version gateway
   version=$(sed -n "/function Get-DefaultK8sVersion/,/^}/s/.*return ['\"]\(v[0-9][0-9.]*\)['\"].*/\1/p" "$K2S_INSTALL_DIR/lib/modules/windows/infra/k2s.infra.module/config/config.module.psm1" | head -1)
-  token=$(tr -d '\r\n[:space:]' < "$K2S_INSTALL_DIR/bin/registry.dat")
-  token=${token#$'\xEF\xBB\xBF'}
-  printf '%s' "$token" | base64 -d >/dev/null 2>&1 || { k2s_log ERROR 'Packaged registry credential is not valid Base64.'; return 1; }
   gateway=$(k2s_cfg '.smallsetup.kubeSwitch')
-  [[ -n "$token" && -n "$version" ]] || return 1
+  [[ -n "$version" ]] || return 1
   K2S_VERSION="$version"
   export K2S_VERSION
   k2s_log INFO "Provisioning Kubernetes version $K2S_VERSION."
   mkdir -p "$K2S_CONFIG_DIR/packages"
   chmod 700 "$K2S_CONFIG_DIR/packages"
   "$K2S_INSTALL_DIR/lib/scripts/linux/debian/linuxonly/ProvisionPackages.sh" download "$K2S_CONFIG_DIR/packages" "$version" "http://$gateway:8181" || return 1
-  "$K2S_INSTALL_DIR/lib/scripts/linux/debian/linuxonly/ProvisionPackages.sh" install "$K2S_CONFIG_DIR/packages" "http://$gateway:8181" "$K2S_INSTALL_DIR/bin/registry.dat" false "$K2S_NO_PROXY" true || return 1
+  "$K2S_INSTALL_DIR/lib/scripts/linux/debian/linuxonly/ProvisionPackages.sh" install "$K2S_CONFIG_DIR/packages" "http://$gateway:8181" false "$K2S_NO_PROXY" true || return 1
   command -v kubeadm kubectl crictl crio buildah >/dev/null || return 1
   if [[ "$(k2s_runtime_name)" == containerd ]]; then
     command -v containerd ctr nerdctl runc buildkitd >/dev/null || return 1

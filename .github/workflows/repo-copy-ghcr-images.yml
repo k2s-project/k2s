@@ -1,0 +1,225 @@
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Duplicates container images in ghcr.io/k2s-project to new package names with a
+# prefix (default: "k2s-") on the last path segment (e.g. "viewer" -> "k2s-viewer",
+# "fluent/fluent-bit" -> "fluent/k2s-fluent-bit") using GITHUB_TOKEN and crane copy.
+# Multi-arch manifest lists and digests are preserved. Existing target tags are
+# skipped by default so the workflow is safe to re-run incrementally.
+name: Repo - Copy GHCR Images with Prefix
+
+on:
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: 'Optional comma-separated source package names under ghcr.io/k2s-project (empty = all 18 packages, e.g. "viewer" or "viewer,login")'
+        required: false
+        type: string
+        default: ''
+      prefix:
+        description: 'Prefix to prepend to the last path segment of each package name'
+        required: false
+        type: string
+        default: 'k2s-'
+      tag_filter:
+        description: 'Optional ERE regex to restrict copied tags (empty = all tags)'
+        required: false
+        type: string
+        default: ''
+      allow_overwrite:
+        description: 'Overwrite target tags that already exist in GHCR'
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: 'Preview all planned copies without pushing to GHCR'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  packages: write
+
+jobs:
+  copy-ghcr-images:
+    name: Duplicate GHCR images with prefix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install crane
+        shell: bash
+        env:
+          CRANE_VERSION: 'v0.20.3'
+        run: |
+          set -euo pipefail
+          if command -v crane >/dev/null 2>&1; then
+            echo "[CopyGHCR] Using existing crane: $(crane version)"
+            exit 0
+          fi
+          TARBALL="go-containerregistry_Linux_x86_64.tar.gz"
+          URL="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/${TARBALL}"
+          TMPDIR=$(mktemp -d)
+          trap 'rm -rf "$TMPDIR"' EXIT
+          curl -fsSL "$URL" -o "${TMPDIR}/${TARBALL}"
+          tar -xzf "${TMPDIR}/${TARBALL}" -C "$TMPDIR" crane
+          install -m 0755 "${TMPDIR}/crane" /usr/local/bin/crane
+          echo "[CopyGHCR] Installed crane: $(crane version)"
+
+      - name: Copy images to prefixed package names
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ACTOR: ${{ github.actor }}
+          ORG: ${{ github.repository_owner }}
+          INPUT_PACKAGES: ${{ inputs.packages }}
+          PREFIX: ${{ inputs.prefix }}
+          TAG_FILTER: ${{ inputs.tag_filter }}
+          ALLOW_OVERWRITE: ${{ inputs.allow_overwrite }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          ORG_LOWER=$(echo "$ORG" | tr '[:upper:]' '[:lower:]')
+          REGISTRY="ghcr.io/${ORG_LOWER}"
+
+          if [ -z "$PREFIX" ]; then
+            echo "::error::prefix must not be empty"
+            exit 1
+          fi
+
+          DEFAULT_PACKAGES=(
+            "clusterip-webhook"
+            "diskwriter"
+            "example.albums-golang-linux"
+            "example.albums-golang-win"
+            "fluent/fluent-bit"
+            "headlamp-plugin-cert-manager"
+            "headlamp-plugin-flux"
+            "headlamp-plugin-keda"
+            "headlamp-plugin-prometheus"
+            "linkerd/proxy"
+            "linkerd/proxy-init"
+            "login"
+            "microsoft-standard-wsl2"
+            "pause-win"
+            "prometheus-community/windows-exporter"
+            "sig-storage/csi-node-driver-registrar"
+            "sig-storage/smbplugin"
+            "viewer"
+          )
+
+          PACKAGES=()
+          if [ -n "$INPUT_PACKAGES" ]; then
+            IFS=',' read -ra RAW_PKGS <<< "$INPUT_PACKAGES"
+            for p in "${RAW_PKGS[@]}"; do
+              trimmed=$(echo "$p" | xargs | sed 's|^/*||; s|/*$||')
+              [ -n "$trimmed" ] && PACKAGES+=("$trimmed")
+            done
+          else
+            PACKAGES=("${DEFAULT_PACKAGES[@]}")
+          fi
+
+          echo "$GH_TOKEN" | crane auth login ghcr.io -u "$GH_ACTOR" --password-stdin
+
+          compute_target_pkg() {
+            local src="$1"
+            if [[ "$src" == */* ]]; then
+              local dir="${src%/*}"
+              local base="${src##*/}"
+              if [[ "$base" == "${PREFIX}"* ]]; then
+                echo "$src"
+              else
+                echo "${dir}/${PREFIX}${base}"
+              fi
+            else
+              if [[ "$src" == "${PREFIX}"* ]]; then
+                echo "$src"
+              else
+                echo "${PREFIX}${src}"
+              fi
+            fi
+          }
+
+          COPIED=0
+          SKIPPED=0
+          FAILED=0
+
+          {
+            echo "## GHCR Image Duplication Summary"
+            echo ""
+            echo "- **Registry:** \`${REGISTRY}\`"
+            echo "- **Prefix:** \`${PREFIX}\`"
+            echo "- **Dry run:** \`${DRY_RUN}\`"
+            echo "- **Allow overwrite:** \`${ALLOW_OVERWRITE}\`"
+            echo ""
+            echo "| Source | Target | Tag | Result |"
+            echo "|--------|--------|-----|--------|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for SRC_PKG in "${PACKAGES[@]}"; do
+            TGT_PKG=$(compute_target_pkg "$SRC_PKG")
+            if [ "$SRC_PKG" = "$TGT_PKG" ]; then
+              echo "[CopyGHCR] Skipping '${SRC_PKG}' (already prefixed with '${PREFIX}')"
+              continue
+            fi
+
+            SRC_REPO="${REGISTRY}/${SRC_PKG}"
+            TGT_REPO="${REGISTRY}/${TGT_PKG}"
+            echo "[CopyGHCR] Listing tags for ${SRC_REPO} ..."
+
+            if ! TAGS=$(crane ls "$SRC_REPO" 2>&1); then
+              echo "::warning::Could not list tags for ${SRC_REPO}: ${TAGS}"
+              echo "| \`${SRC_PKG}\` | \`${TGT_PKG}\` | *(list failed)* | failed |" >> "$GITHUB_STEP_SUMMARY"
+              FAILED=$((FAILED + 1))
+              continue
+            fi
+
+            if [ -z "$TAGS" ]; then
+              echo "[CopyGHCR] No tags found for ${SRC_REPO}"
+              echo "| \`${SRC_PKG}\` | \`${TGT_PKG}\` | *(none)* | skipped |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+
+            while IFS= read -r TAG; do
+              [ -z "$TAG" ] && continue
+              if [ -n "$TAG_FILTER" ] && ! [[ "$TAG" =~ $TAG_FILTER ]]; then
+                continue
+              fi
+
+              SRC_REF="${SRC_REPO}:${TAG}"
+              TGT_REF="${TGT_REPO}:${TAG}"
+
+              if [ "$ALLOW_OVERWRITE" != "true" ] && crane manifest "$TGT_REF" >/dev/null 2>&1; then
+                echo "[CopyGHCR] Exists, skipping: ${TGT_REF}"
+                echo "| \`${SRC_PKG}\` | \`${TGT_PKG}\` | \`${TAG}\` | skipped (exists) |" >> "$GITHUB_STEP_SUMMARY"
+                SKIPPED=$((SKIPPED + 1))
+                continue
+              fi
+
+              if [ "$DRY_RUN" = "true" ]; then
+                echo "[CopyGHCR] [DRY RUN] Would copy ${SRC_REF} -> ${TGT_REF}"
+                echo "| \`${SRC_PKG}\` | \`${TGT_PKG}\` | \`${TAG}\` | dry-run |" >> "$GITHUB_STEP_SUMMARY"
+                COPIED=$((COPIED + 1))
+                continue
+              fi
+
+              echo "[CopyGHCR] Copying ${SRC_REF} -> ${TGT_REF} ..."
+              if crane copy "$SRC_REF" "$TGT_REF"; then
+                echo "| \`${SRC_PKG}\` | \`${TGT_PKG}\` | \`${TAG}\` | copied |" >> "$GITHUB_STEP_SUMMARY"
+                COPIED=$((COPIED + 1))
+              else
+                echo "::error::Failed to copy ${SRC_REF} -> ${TGT_REF}"
+                echo "| \`${SRC_PKG}\` | \`${TGT_PKG}\` | \`${TAG}\` | failed |" >> "$GITHUB_STEP_SUMMARY"
+                FAILED=$((FAILED + 1))
+              fi
+            done <<< "$TAGS"
+          done
+
+          {
+            echo ""
+            echo "**Totals:** copied/planned=\`${COPIED}\`, skipped=\`${SKIPPED}\`, failed=\`${FAILED}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "[CopyGHCR] Done: copied/planned=${COPIED}, skipped=${SKIPPED}, failed=${FAILED}"
+          if [ "$FAILED" -gt 0 ]; then
+            exit 1
+          fi

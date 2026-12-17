@@ -93,8 +93,8 @@ var _ = Describe("Node Image CLI", Label("node-image", "image"), Ordered, func()
 		registryName      = "k2s.registry.local"
 		registryAddress   = "k2s.registry.local:30500"
 
-		linuxSourceImage   = "ghcr.io/k2s-project/example.albums-golang-linux:v1.0.0"
-		windowsSourceImage = "ghcr.io/k2s-project/example.albums-golang-win:v1.0.0"
+		linuxSourceImage   = "ghcr.io/k2s-project/k2s-example.albums-golang-linux:v1.0.0"
+		windowsSourceImage = "ghcr.io/k2s-project/k2s-example.albums-golang-win:v1.0.0"
 	)
 
 	var (

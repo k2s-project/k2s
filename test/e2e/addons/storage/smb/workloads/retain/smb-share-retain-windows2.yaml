@@ -28,7 +28,7 @@ spec:
       terminationGracePeriodSeconds: 10
       containers:
         - name: smb-share-test-windows2
-          image: ghcr.io/k2s-project/diskwriter:v1.2.0
+          image: ghcr.io/k2s-project/k2s-diskwriter:v1.2.0
           command:
             - "diskwriter.exe"
             - "-outfile"

@@ -29,7 +29,7 @@ BeforeAll {
 
     # additionalImages from the manifest (simple line parse — no yaml dependency)
     $script:manifestImages = Get-Content -Path $script:manifestPath |
-        Where-Object { $_ -match "$registryPattern/headlamp-plugin-" } |
+        Where-Object { $_ -match "$registryPattern/k2s-headlamp-plugin-" } |
         ForEach-Object { ($_ -replace '^\s*-\s*', '').Trim() }
 }
 
@@ -41,7 +41,7 @@ Describe 'Headlamp plugin lock file' -Tag 'unit', 'ci', 'addon', 'dashboard' {
     It 'maps each plugin to a /plugins/<pluginDir> matching the image name' {
         foreach ($p in $script:lock.plugins) {
             $p.pluginDir | Should -Not -BeNullOrEmpty
-            $p.image | Should -BeLike "*headlamp-plugin-$($p.name):$($p.version)"
+            $p.image | Should -BeLike "*k2s-headlamp-plugin-$($p.name):$($p.version)"
         }
     }
 

@@ -278,22 +278,22 @@ function Get-RegisteredHeadlampPlugins {
     return @(
         [pscustomobject]@{
             Name     = 'flux-plugin'
-            Image    = "$defaultRegistry/headlamp-plugin-flux:0.8.0"
+            Image    = "$defaultRegistry/k2s-headlamp-plugin-flux:0.8.0"
             Detector = { Test-FluxCapabilityAvailable }
         },
         [pscustomobject]@{
             Name     = 'cert-manager-plugin'
-            Image    = "$defaultRegistry/headlamp-plugin-cert-manager:0.1.1"
+            Image    = "$defaultRegistry/k2s-headlamp-plugin-cert-manager:0.1.1"
             Detector = { Test-CertManagerCapabilityAvailable }
         },
         [pscustomobject]@{
             Name     = 'prometheus-plugin'
-            Image    = "$defaultRegistry/headlamp-plugin-prometheus:0.9.1"
+            Image    = "$defaultRegistry/k2s-headlamp-plugin-prometheus:0.9.1"
             Detector = { Test-PrometheusCapabilityAvailable }
         },
         [pscustomobject]@{
             Name     = 'keda-plugin'
-            Image    = "$defaultRegistry/headlamp-plugin-keda:0.1.2"
+            Image    = "$defaultRegistry/k2s-headlamp-plugin-keda:0.1.2"
             Detector = { Test-KedaCapabilityAvailable }
         }
     )

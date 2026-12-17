@@ -27,7 +27,7 @@ spec:
       dnsPolicy: ClusterFirst
       containers:
       - name: fluent-bit-win
-        image: ghcr.io/k2s-project/fluent/fluent-bit:5.2.1-hp #windows_image
+        image: ghcr.io/k2s-project/fluent/k2s-fluent-bit:5.2.1-hp #windows_image
         args: ["-c", "fluent-bit.conf"]
         imagePullPolicy: IfNotPresent
         resources:

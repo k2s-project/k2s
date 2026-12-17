@@ -22,7 +22,7 @@ spec:
             - nvidia-container-toolkit
           curl: []
           additionalImages:
-            - ghcr.io/k2s-project/microsoft-standard-wsl2:6.18.64.2
+            - ghcr.io/k2s-project/k2s-microsoft-standard-wsl2:6.18.64.2
             - nvcr.io/nvidia/k8s-device-plugin:v0.20.2
             - nvcr.io/nvidia/k8s/dcgm-exporter:4.5.2-4.8.1-ubi9
         windows:

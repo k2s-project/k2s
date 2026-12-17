@@ -51,35 +51,11 @@ kubeletOverrides:             # Optional; supported on Windows-host installation
       maxPods: 100
 ```
 
-### buildonly.config.yaml (Development-Only)
-
-```yaml
-kind: buildonly       # Development-only setup (no K8s cluster)
-apiVersion: v1
-nodes:
-  - role: control-plane
-    resources:
-      cpu: 6
-      memory: 6GB
-      disk: 50GB
-env:
-  httpProxy:
-installBehavior:
-  showOutput: false
-  deleteFilesForOfflineInstallation: false
-  forceOnlineInstallation: false
-  wsl: false
-  appendLog: false
-```
-
-!!! tip
-    Use `kind: k2s` for the Host and Linux-Only variants. Use `kind: buildonly` for the Development-Only variant. The `kind` field determines which installation flow is executed.
-
 ### Key Fields
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `kind` | string | Setup type: `k2s` or `buildonly` |
+| `kind` | string | Setup type: `k2s` |
 | `nodes[].resources.cpu` | integer | Virtual CPU count for the Linux control-plane VM |
 | `nodes[].resources.memory` | string | RAM with unit suffix (e.g. `6GB`) |
 | `nodes[].resources.disk` | string | Disk size with unit suffix (e.g. `50GB`) |
@@ -107,7 +83,7 @@ After installation, *K2s* persists cluster state in `setup.json`, located in the
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `SetupType` | string | Active setup type: `k2s`, `buildonly`, or `linuxonly` |
+| `SetupType` | string | Active setup type: `k2s` or `linuxonly` |
 | `Version` | string | Installed *K2s* product version |
 | `ClusterName` | string | Cluster name (default: `k2s-cluster`) |
 | `ControlPlaneNodeHostname` | string | Hostname of the Linux control-plane VM |

@@ -39,7 +39,7 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         Test-DefaultSwitch -ResolveConflict
 
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
     }
 
     It 'throws without removal when recovery is not requested' {
@@ -49,7 +49,7 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         { Test-DefaultSwitch } | Should -Throw '*collides with K2s network configuration servicesCIDR*'
 
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
     }
 
     It 'removes a conflicting switch and succeeds after revalidation' {
@@ -70,8 +70,8 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
             Remove-Variable -Name defaultSwitchRemovedForTest -Scope Global -ErrorAction SilentlyContinue
         }
 
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 1 -Exactly
-        Assert-MockCalled Get-NetIPAddress -ModuleName windows-host-network.module -Times 2 -Exactly
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 1 -Exactly
+        Should -Invoke Get-NetIPAddress -ModuleName windows-host-network.module -Times 2 -Exactly
     }
 
     It 'throws after bounded recovery attempts keep finding a conflict' {
@@ -82,8 +82,8 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
         { Test-DefaultSwitch -ResolveConflict -MaxAttempts 2 -RetryDelaySeconds 0 } |
             Should -Throw '*Automatic recovery failed after 2 attempts*'
 
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 1 -Exactly
-        Assert-MockCalled Get-NetIPAddress -ModuleName windows-host-network.module -Times 2 -Exactly
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 1 -Exactly
+        Should -Invoke Get-NetIPAddress -ModuleName windows-host-network.module -Times 2 -Exactly
     }
 
     It 'waits for a delayed non-conflicting IPv4 address' {
@@ -100,8 +100,8 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
         finally {
             Remove-Variable defaultSwitchProbeCount -Scope Global
         }
-        Assert-MockCalled Start-Sleep -ModuleName windows-host-network.module -Times 2 -Exactly
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Start-Sleep -ModuleName windows-host-network.module -Times 2 -Exactly
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
     }
 
     It 'detects a conflicting switch that appears late without removing it in check-only mode' {
@@ -119,7 +119,7 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
         finally {
             Remove-Variable defaultSwitchProbeCount -Scope Global
         }
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
     }
 
     It 'observes an absent switch on Windows client hosts to detect late creation' {
@@ -127,10 +127,10 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         Test-DefaultSwitch -SwitchObservationSeconds 120
 
-        Assert-MockCalled Get-NetIPAddress -ModuleName windows-host-network.module -Times 25 -Exactly
-        Assert-MockCalled Start-Sleep -ModuleName windows-host-network.module -Times 24 -Exactly -ParameterFilter { $Seconds -eq 5 }
-        Assert-MockCalled Get-VMSwitch -ModuleName windows-host-network.module -Times 2 -Exactly
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Get-NetIPAddress -ModuleName windows-host-network.module -Times 25 -Exactly
+        Should -Invoke Start-Sleep -ModuleName windows-host-network.module -Times 24 -Exactly -ParameterFilter { $Seconds -eq 5 }
+        Should -Invoke Get-VMSwitch -ModuleName windows-host-network.module -Times 2 -Exactly
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
     }
 
     It 'skips observation when the Default Switch is absent on a server host' -TestCases @(
@@ -145,9 +145,9 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         Test-DefaultSwitch -SwitchObservationSeconds 120
 
-        Assert-MockCalled Start-Sleep -ModuleName windows-host-network.module -Times 0
-        Assert-MockCalled Get-NetIPAddress -ModuleName windows-host-network.module -Times 1 -Exactly
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Start-Sleep -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Get-NetIPAddress -ModuleName windows-host-network.module -Times 1 -Exactly
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
     }
 
     It 'fails when the switch exists but its IPv4 address never initializes' {
@@ -158,9 +158,9 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         { Test-DefaultSwitch -SwitchObservationSeconds 7 } | Should -Throw '*subnet cannot be validated*'
 
-        Assert-MockCalled Start-Sleep -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter { $Seconds -eq 5 }
-        Assert-MockCalled Start-Sleep -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter { $Seconds -eq 2 }
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Start-Sleep -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter { $Seconds -eq 5 }
+        Should -Invoke Start-Sleep -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter { $Seconds -eq 2 }
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
     }
 
     It 'still observes an existing uninitialized switch on Windows Server' {
@@ -174,8 +174,8 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         { Test-DefaultSwitch -SwitchObservationSeconds 5 } | Should -Throw '*subnet cannot be validated*'
 
-        Assert-MockCalled Start-Sleep -ModuleName windows-host-network.module -Times 1 -Exactly
-        Assert-MockCalled Get-CimInstance -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Start-Sleep -ModuleName windows-host-network.module -Times 1 -Exactly
+        Should -Invoke Get-CimInstance -ModuleName windows-host-network.module -Times 0
     }
 
     It 'detects a conflict on final validation after an initially absent switch' {
@@ -193,7 +193,7 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
         finally {
             Remove-Variable defaultSwitchAppearedForTest -Scope Global
         }
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
     }
 
     It 'recovers a late conflicting switch and validates its replacement' {
@@ -217,8 +217,8 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
         finally {
             Remove-Variable defaultSwitchProbeCount, defaultSwitchRemovedForTest -Scope Global
         }
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 1 -Exactly
-        Assert-MockCalled Get-NetIPAddress -ModuleName windows-host-network.module -Times 3 -Exactly
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 1 -Exactly
+        Should -Invoke Get-NetIPAddress -ModuleName windows-host-network.module -Times 3 -Exactly
     }
 
     It 'allows an absent switch when Hyper-V management is unavailable' {
@@ -228,8 +228,8 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         { Test-DefaultSwitch } | Should -Not -Throw
 
-        Assert-MockCalled Get-VMSwitch -ModuleName windows-host-network.module -Times 0
-        Assert-MockCalled Get-NetAdapter -ModuleName windows-host-network.module -Times 1 -Exactly
+        Should -Invoke Get-VMSwitch -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Get-NetAdapter -ModuleName windows-host-network.module -Times 1 -Exactly
     }
 
     It 'rejects an uninitialized switch adapter when Hyper-V management is unavailable' {
@@ -241,7 +241,7 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         { Test-DefaultSwitch } | Should -Throw '*subnet cannot be validated*'
 
-        Assert-MockCalled Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Remove-K2sDefaultSwitch -ModuleName windows-host-network.module -Times 0
     }
 
     It 'logs Hyper-V query failure and falls back to detecting a newly visible adapter' {
@@ -260,10 +260,10 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
         finally {
             Remove-Variable defaultSwitchAdapterProbeCount -Scope Global
         }
-        Assert-MockCalled Write-Log -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Write-Log -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter {
             ($Messages -join ' ') -like '*Hyper-V switch query failed*VMMS is starting*'
         }
-        Assert-MockCalled Get-NetAdapter -ModuleName windows-host-network.module -Times 2 -Exactly
+        Should -Invoke Get-NetAdapter -ModuleName windows-host-network.module -Times 2 -Exactly
     }
 
     It 'continues observing a client host after transient Hyper-V query failures' {
@@ -281,8 +281,8 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
         finally {
             Remove-Variable defaultSwitchProbeCount -Scope Global
         }
-        Assert-MockCalled Start-Sleep -ModuleName windows-host-network.module -Times 1 -Exactly
-        Assert-MockCalled Write-Log -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Start-Sleep -ModuleName windows-host-network.module -Times 1 -Exactly
+        Should -Invoke Write-Log -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter {
             ($Messages -join ' ') -like '*Hyper-V switch query failed*'
         }
     }
@@ -303,8 +303,8 @@ Describe 'Test-DefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         { Test-DefaultSwitch -SwitchObservationSeconds 120 } | Should -Not -Throw
 
-        Assert-MockCalled Start-Sleep -ModuleName windows-host-network.module -Times 0
-        Assert-MockCalled Write-Log -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Start-Sleep -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Write-Log -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter {
             ($Messages -join ' ') -like '*Hyper-V switch query failed*VMMS is stopped*'
         }
     }
@@ -319,6 +319,8 @@ Describe 'Startup Default Switch validation' -Tag 'unit', 'ci', 'network' {
         function Invoke-HNSCommand {}
         function Test-NetworkL2BridgeReady {}
         function Confirm-LoopbackAdapterIP {}
+        function Start-K8sNetworkingServices {}
+        function Set-K2sNetworkHidingAfterRecovery {}
 
         $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..\..\..')).Path
         $startupPath = Join-Path $repoRoot 'lib\scripts\windows\host\system\startup\Start-System.ps1'
@@ -349,8 +351,19 @@ Describe 'Startup Default Switch validation' -Tag 'unit', 'ci', 'network' {
     It 'observes the switch before networking and performs a final check-only validation' {
         & $startupBody
 
-        Assert-MockCalled Test-DefaultSwitch -Times 1 -Exactly -ParameterFilter { $ResolveConflict -and $SwitchObservationSeconds -eq 120 }
-        Assert-MockCalled Test-DefaultSwitch -Times 1 -Exactly -ParameterFilter { -not $ResolveConflict -and -not $SwitchObservationSeconds }
+        Should -Invoke Test-DefaultSwitch -Times 1 -Exactly -ParameterFilter { $ResolveConflict -and $SwitchObservationSeconds -eq 120 }
+        Should -Invoke Test-DefaultSwitch -Times 1 -Exactly -ParameterFilter { -not $ResolveConflict -and -not $SwitchObservationSeconds }
+    }
+
+    It 'reconciles the hidden adapters after the post-reboot networking recovery' {
+        Mock Get-Service { [pscustomobject]@{ Status = 'Stopped' } }
+        Mock Start-K8sNetworkingServices
+        Mock Set-K2sNetworkHidingAfterRecovery
+
+        & $startupBody
+
+        Should -Invoke Start-K8sNetworkingServices -Times 1 -Exactly
+        Should -Invoke Set-K2sNetworkHidingAfterRecovery -Times 1 -Exactly
     }
 
     It 'validates only once before the already-running early return' {
@@ -358,8 +371,8 @@ Describe 'Startup Default Switch validation' -Tag 'unit', 'ci', 'network' {
 
         & $startupBody
 
-        Assert-MockCalled Test-DefaultSwitch -Times 1 -Exactly -ParameterFilter { $ResolveConflict -and $SwitchObservationSeconds -eq 120 }
-        Assert-MockCalled Invoke-HNSCommand -Times 0
+        Should -Invoke Test-DefaultSwitch -Times 1 -Exactly -ParameterFilter { $ResolveConflict -and $SwitchObservationSeconds -eq 120 }
+        Should -Invoke Invoke-HNSCommand -Times 0
     }
 
     It 'propagates final validation failure instead of reporting successful startup' {
@@ -371,7 +384,7 @@ Describe 'Startup Default Switch validation' -Tag 'unit', 'ci', 'network' {
 
         { & $startupBody } | Should -Throw '*late Default Switch collision*'
 
-        Assert-MockCalled Write-Log -Times 0 -ParameterFilter { $Message -eq '[Start-System] finished' }
+        Should -Invoke Write-Log -Times 0 -ParameterFilter { $Message -eq '[Start-System] finished' }
     }
 }
 
@@ -392,11 +405,11 @@ Describe 'Remove-K2sDefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         & (Get-Module windows-host-network.module) { Remove-K2sDefaultSwitch }
 
-        Assert-MockCalled Import-K2sHnsModule -ModuleName windows-host-network.module -Times 1 -Exactly
-        Assert-MockCalled Remove-HnsNetwork -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Import-K2sHnsModule -ModuleName windows-host-network.module -Times 1 -Exactly
+        Should -Invoke Remove-HnsNetwork -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter {
             $InputObjects.Id -eq 'default-switch-id'
         }
-        Assert-MockCalled Remove-VMSwitch -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Remove-VMSwitch -ModuleName windows-host-network.module -Times 0
     }
 
     It 'uses Hyper-V removal when no HNS Default Switch exists' {
@@ -406,8 +419,8 @@ Describe 'Remove-K2sDefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         & (Get-Module windows-host-network.module) { Remove-K2sDefaultSwitch }
 
-        Assert-MockCalled Remove-HnsNetwork -ModuleName windows-host-network.module -Times 0
-        Assert-MockCalled Remove-VMSwitch -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter {
+        Should -Invoke Remove-HnsNetwork -ModuleName windows-host-network.module -Times 0
+        Should -Invoke Remove-VMSwitch -ModuleName windows-host-network.module -Times 1 -Exactly -ParameterFilter {
             $Name -eq 'Default Switch' -and $Force
         }
     }
@@ -430,7 +443,7 @@ Describe 'Remove-K2sDefaultSwitch' -Tag 'unit', 'ci', 'network' {
 
         { & (Get-Module windows-host-network.module) { Remove-K2sDefaultSwitch } } | Should -Not -Throw
 
-        Assert-MockCalled Remove-HnsNetwork -ModuleName windows-host-network.module -Times 1 -Exactly
-        Assert-MockCalled Remove-VMSwitch -ModuleName windows-host-network.module -Times 1 -Exactly
+        Should -Invoke Remove-HnsNetwork -ModuleName windows-host-network.module -Times 1 -Exactly
+        Should -Invoke Remove-VMSwitch -ModuleName windows-host-network.module -Times 1 -Exactly
     }
 }

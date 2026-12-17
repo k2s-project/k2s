@@ -253,6 +253,8 @@ Describe 'Restore-ClusterIPWebhook webhook client authentication' -Tag 'unit', '
 				$script:recovery = [System.Collections.Generic.List[string]]::new()
 				Mock Set-K2sInstallationHome { $script:recovery.Add("rehome:$FromPath->$ToPath"); $true }
 				# The k2s.exe of both folders is reported missing, so 'k2s stop' and 'k2s start' are only attempted.
+				$script:realTestPath = Get-Command -Name Test-Path -CommandType Cmdlet
+				Mock Test-Path { & $script:realTestPath @PesterBoundParameters }
 				Mock Test-Path -ParameterFilter { $LiteralPath -like '*k2s.exe' } { $script:recovery.Add("k2s.exe:$LiteralPath"); $false }
 				function script:Invoke-TestRecovery {
 					param($WebhookRestoreResult)
@@ -387,6 +389,8 @@ Describe 'Restore-ClusterIPWebhook webhook client authentication' -Tag 'unit', '
 				Mock Get-K2sManagedServiceName { throw 'must not relocate' }
 				Mock Stop-Service { throw 'must not stop a service' }
 				Mock Stop-Process { throw 'must not stop a process' }
+				$script:realTestPath = Get-Command -Name Test-Path -CommandType Cmdlet
+				Mock Test-Path { & $script:realTestPath @PesterBoundParameters }
 				Mock Test-Path -ParameterFilter { $LiteralPath -like '*kubeadm-flags.env' } { $false }
 				Mock Confirm-DeltaKubernetesVersion { throw 'must not query Kubernetes' }
 				function script:Invoke-TestUpdate {

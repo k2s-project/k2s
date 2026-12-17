@@ -20,7 +20,6 @@
         "authN",
         "authZ",
         "Buildah",
-        "buildonly",
         "Cli",
         "clusterconfig",
         "clusterip",

@@ -124,7 +124,7 @@ there is nothing to enable per plugin:
 How it works:
 
 - Each plugin is an **OCI image** owned by K2s and published to
-  `ghcr.io/k2s-project/headlamp-plugin-<name>:<version>`.
+  `ghcr.io/k2s-project/k2s-headlamp-plugin-<name>:<version>`.
 - When the `dashboard` addon is enabled, `Sync-HeadlampPlugins` detects available
   capabilities and patches the Headlamp deployment with one **init‑container per detected
   plugin** that copies the plugin into Headlamp's plugins volume. Removing a capability

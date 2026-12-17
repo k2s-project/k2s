@@ -221,6 +221,7 @@ BeforeAll {
                 Mock -ModuleName $guard.Module -CommandName $guard.Command -MockWith $body
             }
             else {
+                Mock -ModuleName $guard.Module -CommandName $guard.Command -MockWith { Microsoft.PowerShell.Core\Get-Command @PesterBoundParameters }
                 Mock -ModuleName $guard.Module -CommandName $guard.Command -MockWith $body -ParameterFilter $guard.ParameterFilter
             }
         }

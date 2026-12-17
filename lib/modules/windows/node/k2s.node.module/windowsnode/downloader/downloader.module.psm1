@@ -90,7 +90,17 @@ function Invoke-NerdctlImagePull {
     $pullOutput = Receive-Job -Job $pullJob
     Remove-Job -Job $pullJob -Force
     if ($pullOutput) {
-        $pullOutput | ForEach-Object { Write-Log "$_" }
+        $pullOutput |
+            ForEach-Object { "$_" -split "`r?`n|`r" } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            Select-Object -Last 50 |
+            ForEach-Object {
+                $line = $_.Trim()
+                if ($line.Length -gt 1000) {
+                    $line = $line.Substring(0, 1000) + '...'
+                }
+                Write-Log $line
+            }
     }
 }
 

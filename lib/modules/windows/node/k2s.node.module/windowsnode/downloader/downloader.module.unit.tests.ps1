@@ -139,6 +139,19 @@ Describe 'Invoke-NerdctlImagePull' -Tag 'unit', 'ci', 'package' {
         ($script:loggedLines -join "`n") | Should -Match 'ARGS:-n=k8s\.io pull ghcr\.io/k2s-project/k2s-pause-win:v1\.8\.0 --all-platforms'
         ($script:loggedLines -join "`n") | Should -Not -Match '--hosts-dir'
     }
+
+    It 'splits and truncates oversized nerdctl output lines to stay below CLI scanner limits' {
+        $longLineNerdctl = Join-Path $TestDrive 'long-nerdctl.cmd'
+        Set-Content -Path $longLineNerdctl -Value "@echo off`r`npowershell -NoProfile -Command `"[string]::new('x', 2000)`""
+
+        InModuleScope $moduleName -Parameters @{ Exe = $longLineNerdctl } {
+            param($Exe)
+            Invoke-NerdctlImagePull -NerdctlExe $Exe -ImageName 'ghcr.io/k2s-project/k2s-pause-win:v1.8.0' -HostsDir '' -TimeoutSeconds 30
+        }
+
+        $script:loggedLines.Count | Should -BeGreaterThan 0
+        ($script:loggedLines | Measure-Object -Property Length -Maximum).Maximum | Should -BeLessOrEqual 1003
+    }
 }
 
 Describe 'Invoke-DownloadWindowsImages mirror ordering' -Tag 'unit', 'ci', 'package' {

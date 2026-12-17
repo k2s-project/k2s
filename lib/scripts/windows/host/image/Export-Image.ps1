@@ -292,8 +292,17 @@ if ($foundWindowsImages.Count -eq 1) {
         $env:https_proxy = $proxyUrl
 
         Write-Log "Trying to pull all platform layers for image '$imageFullName'" -Console
-        $pullOutput = &$nerdctlExe -n 'k8s.io' pull $imageFullName --all-platforms 2>&1 | Out-String
+        $hostsDir = "$(Get-SystemDriveLetter):\etc\containerd\certs.d"
+        $nerdctlArgs = @('-n', 'k8s.io')
+        if (Test-Path -Path $hostsDir) {
+            $nerdctlArgs += @('--hosts-dir', $hostsDir)
+        }
+        $nerdctlArgs += @('pull', $imageFullName, '--all-platforms')
+        $pullOutput = &$nerdctlExe @nerdctlArgs 2>&1 | Out-String
         $pullExitCode = $LASTEXITCODE
+        if (-not [string]::IsNullOrWhiteSpace($pullOutput)) {
+            Write-Log $pullOutput.Trim()
+        }
 
         if ($pullExitCode -ne 0) {
             Write-Log "Not able to pull all platform layers for image '$imageFullName' (exit code: $pullExitCode)" -Console

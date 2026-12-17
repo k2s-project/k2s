@@ -82,8 +82,8 @@ Describe 'ConvertTo-ImageTarFileName' -Tag 'unit', 'ci', 'addon' {
     }
 
     It 'prefixes windows images' {
-        ConvertTo-ImageTarFileName -Image 'ghcr.io/k2s-project/login:v1.2.0' -Windows |
-            Should -Be 'windows_ghcr.io_k2s-project_login_v1.2.0.tar'
+        ConvertTo-ImageTarFileName -Image 'ghcr.io/k2s-project/k2s-login:v1.2.0' -Windows |
+            Should -Be 'windows_ghcr.io_k2s-project_k2s-login_v1.2.0.tar'
     }
 
     It 'strips characters that are not filename safe' {
@@ -145,8 +145,8 @@ Describe 'ConvertTo-OmitComparableImageKey / Get-OmitComparableImageKeyFromTarFi
     }
 
     It 'ignores the windows prefix' {
-        Get-OmitComparableImageKeyFromTarFileName -TarFileName 'windows_ghcr.io_k2s-project_login_v1.2.0.tar' |
-            Should -Be (ConvertTo-OmitComparableImageKey -Image 'ghcr.io/k2s-project/login:v9.9.9')
+        Get-OmitComparableImageKeyFromTarFileName -TarFileName 'windows_ghcr.io_k2s-project_k2s-login_v1.2.0.tar' |
+            Should -Be (ConvertTo-OmitComparableImageKey -Image 'ghcr.io/k2s-project/k2s-login:v9.9.9')
     }
 
     It 'returns an empty key for an entry without a version segment' {
@@ -274,7 +274,7 @@ Describe 'New-AddonImagePrunePlan' -Tag 'unit', 'ci', 'addon' {
         )
         $script:keycloakImages = @('quay.io/keycloak/keycloak:26.7.2', 'docker.io/library/postgres:18.6')
         $script:oauth2Images = @('docker.io/library/redis:8.10.1', 'quay.io/oauth2-proxy/oauth2-proxy:v7.15.4')
-        $script:hydraWindowsImages = @('ghcr.io/k2s-project/login:v1.2.0')
+        $script:hydraWindowsImages = @('ghcr.io/k2s-project/k2s-login:v1.2.0')
 
         # addons/common is shared between ingress and security, mirroring the real layout
         New-TestManifest -Path "$script:testRoot\common\manifests\certmanager\cert-manager.yaml" -Images $script:certManagerImages

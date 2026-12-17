@@ -466,6 +466,8 @@ function Initialize-StartupWindowsNetwork {
                 throw "[$logUseCase] flanneld did not start during Windows network recovery"
             }
             Wait-NetworkL2BridgeReady -PodSubnetworkNumber $PodSubnetworkNumber
+            # the KubeSwitch must be hidden or Private before any call to the control plane
+            Set-KubeSwitchToPrivate
             Add-HostBridgeIpReservation -PodSubnetworkNumber $PodSubnetworkNumber
             Test-DefaultSwitch -SwitchObservationSeconds 30
         }
@@ -500,6 +502,12 @@ function Initialize-StartupWindowsNetwork {
 # Ensures flanneld, kubelet, and kubeproxy are running and refreshes Linux-side
 # DaemonSets. Called both after L2 bridge recreation (unclean reboot with cbr0
 # removed) and when cbr0 survived a reboot but services aren't running.
+function Set-K2sNetworkHidingAfterRecovery {
+    # the KubeSwitch is reconciled in Initialize-StartupWindowsNetwork; reconcile the other retained K2s adapters after the networking has been recovered: hidden, or Private if hiding failed
+    Set-PrivateNetworkProfileForLoopbackAdapter
+    Set-K2sL2BridgeEndpointHiddenOrPrivate
+}
+
 function Start-K8sNetworkingServices {
     Initialize-StartupWindowsNetwork
     Write-Log "[$logUseCase] Ensuring flanneld, kubelet and kubeproxy are running"
@@ -616,6 +624,7 @@ try {
             Write-Log "[$logUseCase] flanneld is not running (status: $($flanneldSvc.Status)) - post-reboot recovery needed"
             Confirm-LoopbackAdapterIP
             Start-K8sNetworkingServices
+            Set-K2sNetworkHidingAfterRecovery
         }
         else {
             Write-Log "[$logUseCase] flanneld is running, no recovery needed"
@@ -644,6 +653,7 @@ try {
                 # Adapter is enabled, must be after a reboot where no stop was done before
                 Write-Log "[$logUseCase] Loopback Adapter is not disabled, must be a start of windows after no stop was done"
                 Restore-StartupL2Bridge -AdapterName $adapterName -PodSubnetworkNumber $PodSubnetworkNumber
+                Set-K2sNetworkHidingAfterRecovery
             }
         }
     }

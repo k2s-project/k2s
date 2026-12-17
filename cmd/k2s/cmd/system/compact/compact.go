@@ -13,7 +13,6 @@ import (
 	"github.com/k2s-project/k2s/cmd/k2s/utils/tz"
 	cconfig "github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/core/config"
-	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/provider"
 
 	"github.com/spf13/cobra"
@@ -32,7 +31,7 @@ var CompactCmd = &cobra.Command{
 On a Windows host, the KubeMaster VHDX file (the control-plane node disk) is compacted.
 Worker nodes and the local host are not touched.
 Supported setups: k2s (standard) and Linux-only.
-Not supported: WSL-based and build-only setups (no Hyper-V VHDX present).
+Not supported: WSL-based setups (no Hyper-V VHDX present).
 
 On a Linux host, the QCOW2 disk of the managed Windows worker VM is compacted.
 Not supported: Linux-only setups (the control plane runs natively, no VM disk present).`,
@@ -72,14 +71,6 @@ func compactVhdx(cmd *cobra.Command, args []string) error {
 			return common.CreateSystemNotInstalledCmdFailure()
 		}
 		return err
-	}
-
-	if runtimeConfig.InstallConfig().SetupName() == definitions.SetupNameBuildOnlyEnv {
-		return &common.CmdFailure{
-			Severity: common.SeverityWarning,
-			Code:     "functionality-not-available-for-build-only",
-			Message:  "VHDX compaction is not available in build-only setup (no VM/VHDX present).",
-		}
 	}
 
 	if runtimeConfig.InstallConfig().WslEnabled() {

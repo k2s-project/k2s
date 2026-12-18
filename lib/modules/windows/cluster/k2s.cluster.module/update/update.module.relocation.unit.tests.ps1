@@ -225,6 +225,23 @@ Describe 'PerformClusterUpdate stopped-cluster preflight' -Tag 'unit', 'ci', 'up
 	}
 }
 
+Describe 'Get-DeltaUpdateLinuxRuntime' -Tag 'unit', 'ci', 'update' {
+	It 'treats an installed version without the selectable runtime as CRI-O' {
+		InModuleScope $moduleName {
+			Get-DeltaUpdateLinuxRuntime -RuntimeCommand 'Get-K2sRuntimeOfAnOlderVersion' | Should -Be 'crio'
+		}
+	}
+
+	It 'returns the runtime that the installed version reports' {
+		InModuleScope $moduleName {
+			function Get-ConfigLinuxContainerRuntime {}
+			Mock Get-ConfigLinuxContainerRuntime { 'containerd' }
+
+			Get-DeltaUpdateLinuxRuntime | Should -Be 'containerd'
+		}
+	}
+}
+
 Describe 'Get-DeltaTargetKubernetesVersion' -Tag 'unit', 'ci', 'update' {
 	It 'uses the target Kubernetes version declared by the manifest' {
 		InModuleScope $moduleName {

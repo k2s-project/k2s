@@ -42,6 +42,24 @@ if ($runningFromDelta) {
 }
 
 # Helper functions for version validation (from upgrade module)
+<#
+.SYNOPSIS
+Returns the Linux container runtime of the cluster that a delta package updates.
+.DESCRIPTION
+A delta update runs with the modules of the installed version. A version that predates the selectable
+runtime has no Get-ConfigLinuxContainerRuntime, and its Linux nodes run CRI-O.
+#>
+function Get-DeltaUpdateLinuxRuntime {
+	param(
+		[string] $RuntimeCommand = 'Get-ConfigLinuxContainerRuntime'
+	)
+
+	if (Get-Command -Name $RuntimeCommand -ErrorAction SilentlyContinue) {
+		return & $RuntimeCommand
+	}
+	return 'crio'
+}
+
 function Get-ClusterInstalledFolder {
 	$installFolder = Get-ConfigInstallFolder
 	if ( [string]::IsNullOrEmpty($installFolder) ) {
@@ -1217,7 +1235,7 @@ Current directory: $deltaRoot
 	}
 
 	# the update loads the Linux images with Buildah, which fills the image store of CRI-O only
-	$linuxRuntime = Get-ConfigLinuxContainerRuntime
+	$linuxRuntime = Get-DeltaUpdateLinuxRuntime
 	if ($linuxRuntime -ne 'crio') {
 		Write-Log "[Update][Error] A delta package cannot update a cluster whose Linux nodes run '$linuxRuntime' yet. No update changes have been applied." -Console
 		return $false

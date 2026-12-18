@@ -1453,7 +1453,7 @@ function Get-ClusterIPWebhookImages {
 
     $defaultRegistry = Get-DefaultRegistry
     $crictl = if ($CriSocket) { "sudo crictl --runtime-endpoint $CriSocket" } else { 'sudo crictl' }
-    &$executeRemoteCommand "$crictl pull $defaultRegistry/clusterip-webhook:v1.3.21"
+    &$executeRemoteCommand "$crictl pull $defaultRegistry/k2s-clusterip-webhook:v1.3.21"
 }
 
 function AddRegistryMirrors {

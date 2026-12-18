@@ -32,7 +32,7 @@ headlamp-plugins.lock.json            (single source of truth: name, version,
 Build-HeadlampPluginImages.ps1 -Push  (crane append bundle → busybox base; crane push)
         │      (invoked by the dashboard autoupdate workflow — see §4)
         ▼
-ghcr.io/k2s-project/headlamp-plugin-*   (published OCI image, manifest-verified)
+ghcr.io/k2s-project/k2s-headlamp-plugin-*   (published OCI image, manifest-verified)
         │
         ▼
 addon.manifest.yaml additionalImages  (declares the images to the offline packager)
@@ -63,7 +63,7 @@ an image — runtime only **activates** an already‑published image.
 | Artifact | Responsibility |
 |---|---|
 | **`plugins/<name>-<ver>.tar.gz`** | Vendored, compiled Headlamp plugin bundle (the upstream GitHub Release asset). Contains `main.js` + `package.json`. Committed in‑repo so the image is reproducible from a clean checkout with no network egress. Each has a `.license` sidecar. |
-| **`headlamp-plugins.lock.json`** | **Single source of truth.** For every plugin it pins: `name`, `version`, `pluginDir`, the published `image` ref (`ghcr.io/k2s-project/headlamp-plugin-<name>:<ver>`), the `baseImage`, and `prebuilt.{url,localPath,sha256}`. Consumed by the producer and validated by `headlamp-plugin-images.unit.tests.ps1`. Must stay in lock‑step with `addon.manifest.yaml` (`additionalImages`) and `Get-RegisteredHeadlampPlugins`. |
+| **`headlamp-plugins.lock.json`** | **Single source of truth.** For every plugin it pins: `name`, `version`, `pluginDir`, the published `image` ref (`ghcr.io/k2s-project/k2s-headlamp-plugin-<name>:<ver>`), the `baseImage`, and `prebuilt.{url,localPath,sha256}`. Consumed by the producer and validated by `headlamp-plugin-images.unit.tests.ps1`. Must stay in lock‑step with `addon.manifest.yaml` (`additionalImages`) and `Get-RegisteredHeadlampPlugins`. |
 | **`Build-HeadlampPluginImages.ps1`** | Thin orchestrator (the **producer**). Reads the lock, then per plugin: acquire bundle → build layer tar → `crane append` onto the pinned busybox base → validate image layout → (with `-Push`) `crane push` to GHCR. Flags: `-LockFile`, `-OutputDir`, `-CraneExe`, `-Mode prebuilt|source`, `-PluginName`, `-Push`, `-UpdateLock`, `-Proxy`. |
 | **`Build-HeadlampPluginImages.Methods.ps1`** | Dot‑sourced core methods: `Get-HeadlampPluginLock`, `Resolve-CraneExe`, `Invoke-PluginAcquisition` (vendored‑bundle‑first, sha256‑gated), `Expand-PluginTarball`, `Build-PluginFromSource` (optional `-Mode source` via node/npm), `Test-PluginBundleLayout`, `New-PluginLayerTar`, `Build-PluginOciImage`, `Test-PluginImageLayout`. Self‑contained logging (`[HlPlugin]`) so it runs in CI containers without the k2s modules. |
 | **`headlamp-plugin-images.unit.tests.ps1`** | Parity guard: fails the build if lock ↔ `addon.manifest.yaml` `additionalImages` ↔ `Get-RegisteredHeadlampPlugins` ever drift (image names, versions, bundle paths, sha256). |
@@ -110,7 +110,7 @@ hard‑fails on any build, push, or manifest‑verification error.
    `prebuilt.localPath`, `prebuilt.sha256`). Run `-UpdateLock` once to pin a fresh sha256.
 2. **OCI image build + GHCR publication** — the autoupdate workflow runs the producer with
    `-Push`, building from the new bundle and publishing
-   `ghcr.io/k2s-project/headlamp-plugin-<name>:<newver>`, then verifies the manifest.
+   `ghcr.io/k2s-project/k2s-headlamp-plugin-<name>:<newver>`, then verifies the manifest.
 3. **Declared references** — update the matching refs in `addon.manifest.yaml`
    (`additionalImages`) and `Get-RegisteredHeadlampPlugins` so all three stay in lock‑step
    (the parity test enforces this).

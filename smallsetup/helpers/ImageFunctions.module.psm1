@@ -13,7 +13,7 @@ $addonsModule = "$PSScriptRoot\..\..\addons\addons.module.psm1"
 
 Import-Module $registryFunctionsModule, $setupInfoModule, $addonsModule -DisableNameChecking
 
-$windowsPauseImageRepository = "$(Get-DefaultRegistry)/pause-win"
+$windowsPauseImageRepository = "$(Get-DefaultRegistry)/k2s-pause-win"
 
 class ContainerImage {
     [string]$ImageId

@@ -296,10 +296,31 @@ if ($foundWindowsImages.Count -eq 1) {
         $env:https_proxy = $proxyUrl
 
         Write-Log "Trying to pull all platform layers for image '$imageFullName'" -Console
-        $pullOutput = &$nerdctlExe -n 'k8s.io' pull $imageFullName --all-platforms 2>&1 | Out-String
+        $hostsDir = "$(Get-SystemDriveLetter):\etc\containerd\certs.d"
+        $nerdctlArgs = @('-n', 'k8s.io')
+        if (Test-Path -Path $hostsDir) {
+            $nerdctlArgs += @('--hosts-dir', $hostsDir)
+        }
+        $nerdctlArgs += @('pull', $imageFullName, '--all-platforms')
+        $pullOutput = &$nerdctlExe @nerdctlArgs 2>&1
         $pullExitCode = $LASTEXITCODE
 
         if ($pullExitCode -ne 0) {
+            if ($pullOutput) {
+                $errorLines = @(
+                    $pullOutput |
+                        ForEach-Object { "$_" -split "`r?`n|`r" } |
+                        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+                        Select-Object -Last 20
+                )
+                foreach ($line in $errorLines) {
+                    $trimmedLine = $line.Trim()
+                    if ($trimmedLine.Length -gt 1000) {
+                        $trimmedLine = $trimmedLine.Substring(0, 1000) + '...'
+                    }
+                    Write-Log $trimmedLine
+                }
+            }
             Write-Log "Not able to pull all platform layers for image '$imageFullName' (exit code: $pullExitCode)" -Console
             Write-Log "Exporting image '$imageFullName' only for current platform" -Console
             $exportSuccess = Invoke-Ctr -Arguments '-n', 'k8s.io', 'images', 'export', $finalExportPath, $imageFullName -CtrExePath $resolvedCtrExe

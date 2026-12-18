@@ -2032,8 +2032,8 @@ func isK8sImage(repo, defaultRegistry string) bool {
 	}
 	if defaultRegistry != "" {
 		k8sPrefixes = append(k8sPrefixes,
-			defaultRegistry+"/clusterip-webhook",
-			defaultRegistry+"/pause-win",
+			defaultRegistry+"/k2s-clusterip-webhook",
+			defaultRegistry+"/k2s-pause-win",
 		)
 	}
 	for _, prefix := range k8sPrefixes {

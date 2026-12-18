@@ -4,7 +4,7 @@
 # Build the contextfolder server container, after precompilation was done in Linux VM
 #
 # __BEGIN_BuildImage_Variables__
-# ImageName:      ghcr.io/k2s-project/login
+# ImageName:      ghcr.io/k2s-project/k2s-login
 # ExeName:        login.exe
 # __END_BuildImage_Variables__
 #

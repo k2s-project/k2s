@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
         - name: albums-linux1
-          image: ghcr.io/k2s-project/example.albums-golang-linux:v1.0.0
+          image: ghcr.io/k2s-project/k2s-example.albums-golang-linux:v1.0.0
           ports:
             - containerPort: 80
           env:
@@ -62,7 +62,7 @@ spec:
     spec:
       containers:
         - name: albums-linux2
-          image: ghcr.io/k2s-project/example.albums-golang-linux:v1.0.0
+          image: ghcr.io/k2s-project/k2s-example.albums-golang-linux:v1.0.0
           ports:
             - containerPort: 80
           env:

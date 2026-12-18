@@ -1115,7 +1115,7 @@ Describe 'Image import helpers' -Tag 'unit', 'ci', 'image' {
             @{ Reference = 'docker.io/busybox3212'; Expected = 'docker.io/library/busybox3212:latest' }
             @{ Reference = 'index.docker.io/library/x3212:2'; Expected = 'docker.io/library/x3212:2' }
             @{ Reference = 'localhost:5000/y3212'; Expected = 'localhost:5000/y3212:latest' }
-            @{ Reference = 'ghcr.io/k2s-project/pause-win:v1.8.0'; Expected = 'ghcr.io/k2s-project/pause-win:v1.8.0' }
+            @{ Reference = 'ghcr.io/k2s-project/k2s-pause-win:v1.8.0'; Expected = 'ghcr.io/k2s-project/k2s-pause-win:v1.8.0' }
             @{ Reference = 'localhost/app'; Expected = 'localhost/app:latest' }
             @{ Reference = 'example.local/app@sha256:0123'; Expected = 'example.local/app@sha256:0123' }
         ) {
@@ -1201,7 +1201,7 @@ Describe 'Image import helpers' -Tag 'unit', 'ci', 'image' {
 
         It 'imports a two-image Docker archive with one ctr import and verifies every tag of every entry' {
             $archive = New-TestArchive -Name 'win-multi' -Files $script:winFiles
-            $script:storeNames = $script:winNames + 'ghcr.io/k2s-project/pause-win:v1.8.0'
+            $script:storeNames = $script:winNames + 'ghcr.io/k2s-project/k2s-pause-win:v1.8.0'
 
             $result = Invoke-LocalWindowsImageImport -ImagePath $archive
 

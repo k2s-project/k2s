@@ -88,7 +88,7 @@ if ($ExcludePowershellTests -and $ExcludeGoTests) {
 
 Import-Module "$PSScriptRoot\test.module.psm1" -Force
 
-$pesterVersion = '5.7.1'
+$pesterVersion = '6.3.0'
 
 # Read ginkgo version from go.mod to avoid version mismatch
 $goModPath = Join-Path -Path $PSScriptRoot -ChildPath '..\go.mod'

@@ -95,14 +95,14 @@ Describe 'Invoke-ClusterInstall' -Tag 'unit', 'ci', 'upgrade' {
 	It 'calls Copy-Item with correct source and destination' {
 		InModuleScope -ModuleName $moduleName {
 			Invoke-ClusterInstall
-			Assert-MockCalled Copy-Item -ParameterFilter { $Path -eq "$kubePath\k2s.exe" -and $Destination -eq "$kubePath\k2sx.exe" -and $Force -and $PassThru }
+			Should -Invoke Copy-Item -ParameterFilter { $Path -eq "$kubePath\k2s.exe" -and $Destination -eq "$kubePath\k2sx.exe" -and $Force -and $PassThru }
 		}
 	}
 
 	It 'calls Invoke-Cmd with correct command' {
 		InModuleScope -ModuleName $moduleName {
 			Invoke-ClusterInstall
-			Assert-MockCalled Invoke-Cmd -ParameterFilter { $Executable -Match 'k2sx.exe' }
+			Should -Invoke Invoke-Cmd -ParameterFilter { $Executable -Match 'k2sx.exe' }
 			Should -Invoke -CommandName Invoke-Cmd -Times 1 -Exactly
 		}
 	}
@@ -128,7 +128,7 @@ Describe 'Invoke-ClusterUninstall' -Tag 'unit', 'ci', 'upgrade' {
 	It 'calls Invoke-Cmd with correct command' {
 		InModuleScope -ModuleName $moduleName {
 			Invoke-ClusterUninstall
-			Assert-MockCalled Invoke-Cmd -ParameterFilter { $Executable -Match 'k2s.exe' }
+			Should -Invoke Invoke-Cmd -ParameterFilter { $Executable -Match 'k2s.exe' }
 			Should -Invoke -CommandName Invoke-Cmd -Times 1 -Exactly
 		}
 	}
@@ -952,7 +952,7 @@ Describe 'Enable-ClusterIsRunning' -Tag 'unit', 'ci', 'upgrade' {
 			Mock Get-SetupInfo { return @{ Name = 'k2s' } }
 			Mock Get-RunningState { return @{ IsRunning = $false } }
 			Enable-ClusterIsRunning
-			Assert-MockCalled Invoke-Cmd -ParameterFilter {
+			Should -Invoke Invoke-Cmd -ParameterFilter {
 				$Executable -eq 'C:\temp\k2s\k2s.exe' -and $Arguments -eq 'start'
 			}
 			Should -Invoke -CommandName Invoke-Cmd -Times 1 -Exactly
@@ -974,7 +974,7 @@ Describe 'Enable-ClusterIsRunning' -Tag 'unit', 'ci', 'upgrade' {
 			Mock Get-SetupInfo { return @{ Name = 'k2s' } }
 			Mock Get-RunningState { return @{ IsRunning = $false } }
 			Enable-ClusterIsRunning -ShowLogs
-			Assert-MockCalled Invoke-Cmd -ParameterFilter {
+			Should -Invoke Invoke-Cmd -ParameterFilter {
 				$Executable -eq 'C:\temp\k2s\k2s.exe' -and $Arguments -eq 'start -o'
 			}
 			Should -Invoke -CommandName Invoke-Cmd -Times 1 -Exactly

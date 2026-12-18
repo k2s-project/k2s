@@ -5,7 +5,6 @@ BeforeDiscovery {
     $installScripts = @(
         'lib\scripts\windows\host\install\Install.ps1',
         'lib\scripts\windows\linuxonly\install\Install.ps1',
-        'lib\scripts\windows\buildonly\install\Install.ps1',
         'lib\scripts\control-plane\Install.ps1'
     )
 }

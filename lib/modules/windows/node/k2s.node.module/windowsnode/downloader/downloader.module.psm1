@@ -6,7 +6,9 @@
 $configModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\config\config.module.psm1"
 $pathModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\path\path.module.psm1"
 $logModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\log\log.module.psm1"
-Import-Module $logModule, $pathModule, $configModule
+$registryModule = "$PSScriptRoot\..\..\..\..\cluster\k2s.cluster.module\image\registry\registry.module.psm1"
+$ctrModule = "$PSScriptRoot\..\..\..\..\infra\k2s.infra.module\ctr\ctr.module.psm1"
+Import-Module $logModule, $pathModule, $configModule, $registryModule, $ctrModule
 
 #Import all modules under artifacts for downloading
 Get-ChildItem -Path "$PSScriptRoot\artifacts\" -Filter '*.psm1' -Recurse | Where-Object { $_.FullName -ne "$PSCommandPath" } | Foreach-Object { Import-Module $_.FullName }
@@ -41,6 +43,65 @@ function Get-StringFromText([string]$text, [string]$searchPattern) {
         $foundValue = $result.Groups[1].Value
     }
     return $foundValue
+}
+
+function Get-ContainerdHostsDir {
+    return "$(Get-SystemDriveLetter):\etc\containerd\certs.d"
+}
+
+function Initialize-ContainerdMirrorRegistries {
+    $mirrorRegistries = Get-MirrorRegistries
+    if ($null -eq $mirrorRegistries -or @($mirrorRegistries).Count -eq 0) {
+        return
+    }
+
+    Write-Log '[RegistryMirror] Configuring containerd mirror registries before Windows image download'
+    foreach ($registry in $mirrorRegistries) {
+        Set-ContainerdRegistry -Name $registry.registry -Https -SkipVerify -Mirror $registry.mirror -Server $registry.server
+    }
+}
+
+function Invoke-NerdctlImagePull {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $NerdctlExe,
+        [Parameter(Mandatory = $true)]
+        [string] $ImageName,
+        [Parameter(Mandatory = $false)]
+        [string] $HostsDir = '',
+        [Parameter(Mandatory = $false)]
+        [int] $TimeoutSeconds = 600
+    )
+
+    $pullJob = Start-Job -ScriptBlock {
+        param($Exe, $Image, $CertsDir)
+        $nerdctlArgs = @('-n=k8s.io')
+        if ($CertsDir) {
+            $nerdctlArgs += @('--hosts-dir', $CertsDir)
+        }
+        $nerdctlArgs += @('pull', $Image, '--all-platforms')
+        & $Exe @nerdctlArgs 2>&1
+    } -ArgumentList $NerdctlExe, $ImageName, $HostsDir
+
+    if (-not (Wait-Job -Job $pullJob -Timeout $TimeoutSeconds)) {
+        Write-Log "Pulling '$ImageName' did not finish within $TimeoutSeconds seconds; stopping it."
+        Stop-Job -Job $pullJob
+    }
+    $pullOutput = Receive-Job -Job $pullJob
+    Remove-Job -Job $pullJob -Force
+    if ($pullOutput) {
+        $pullOutput |
+            ForEach-Object { "$_" -split "`r?`n|`r" } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            Select-Object -Last 50 |
+            ForEach-Object {
+                $line = $_.Trim()
+                if ($line.Length -gt 1000) {
+                    $line = $line.Substring(0, 1000) + '...'
+                }
+                Write-Log $line
+            }
+    }
 }
 
 function Invoke-DownloadWindowsImages($downloadsBaseDirectory, $Proxy) {
@@ -98,6 +159,12 @@ function Invoke-DownloadWindowsImages($downloadsBaseDirectory, $Proxy) {
             Write-Log "Containerd is not initialized yet after $maxAmountOfRetries tries."
         }
 
+        # Ensure containerd hosts.toml mirrors are written before nerdctl pulls, and pass
+        # --hosts-dir explicitly because nerdctl on Windows defaults to %ProgramData%\containerd\certs.d.
+        Initialize-ContainerdMirrorRegistries
+        $hostsDir = Get-ContainerdHostsDir
+        $effectiveHostsDir = if (Test-Path -Path $hostsDir) { $hostsDir } else { '' }
+
         # Now really pull image and ignore errors from ctr. --all-platforms is needed here:
         # this artifact bundle can be built on one Windows build and reused (see
         # ReuseDailyPackage) to install nodes on a different one, and Windows container
@@ -105,17 +172,7 @@ function Invoke-DownloadWindowsImages($downloadsBaseDirectory, $Proxy) {
         # timeout because multi-arch Windows image pulls have no built-in timeout in nerdctl
         # and can otherwise hang indefinitely.
         $ErrorActionPreference = 'Continue'
-        $pullTimeoutSeconds = 600
-        $pullJob = Start-Job -ScriptBlock {
-            param($NerdctlExe, $ImageName)
-            & $NerdctlExe -n="k8s.io" pull $ImageName --all-platforms 2>&1
-        } -ArgumentList $nerdctlExe, $sandboxImageName
-        if (-not (Wait-Job -Job $pullJob -Timeout $pullTimeoutSeconds)) {
-            Write-Log "Pulling '$sandboxImageName' did not finish within $pullTimeoutSeconds seconds; stopping it."
-            Stop-Job -Job $pullJob
-        }
-        Receive-Job -Job $pullJob | Out-Null
-        Remove-Job -Job $pullJob -Force
+        Invoke-NerdctlImagePull -NerdctlExe $nerdctlExe -ImageName $sandboxImageName -HostsDir $effectiveHostsDir -TimeoutSeconds 600
         $images = &$ctrExe -n="k8s.io" image ls 2>&1 | Out-String
 
         if ($images.Contains($sandboxImageName)) {

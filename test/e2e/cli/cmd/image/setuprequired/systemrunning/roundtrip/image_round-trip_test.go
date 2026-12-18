@@ -34,7 +34,7 @@ var _ = AfterSuite(func(ctx context.Context) {
 
 // One pass through the commands that work on the image store of the Linux container runtime
 var _ = Describe("image round-trip on the Linux node", Ordered, func() {
-	const sourceImage = "ghcr.io/k2s-project/example.albums-golang-linux:v1.0.0"
+	const sourceImage = "ghcr.io/k2s-project/k2s-example.albums-golang-linux:v1.0.0"
 
 	var (
 		taggedImage        string

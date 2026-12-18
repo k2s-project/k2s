@@ -21,9 +21,9 @@ Results show each check's topic and status as `pass`, `warn`, `fail` or `skip`, 
 | Check | Host | Description |
 |-------|------|-------------|
 | `host-disk-space` | *Windows*, *Linux* | Fails below 10 GiB and warns below 20 GiB of free space on the drives used by *K2s* (see [Disk Pressure](known-issues.md#disk-pressure)) |
-| `apipa-address` | *Windows* | Warns if an active network adapter has an APIPA address (`169.254.x.x`) (see [Microsoft APIPA / Link-Local Address](known-issues.md#microsoft-apipa-link-local-address)); skipped for *Linux*-only and build-only setups |
+| `apipa-address` | *Windows* | Warns if an active network adapter has an APIPA address (`169.254.x.x`) (see [Microsoft APIPA / Link-Local Address](known-issues.md#microsoft-apipa-link-local-address)); skipped for *Linux*-only setups |
 | `hyperv-vmms` | *Windows* | Fails if the *Hyper-V* Virtual Machine Management service is not running; skipped for *WSL* setups |
-| `cluster-certificates` | *Windows*, *Linux* | Fails if the cluster CA, the client certificate in the kubeconfig or the API server certificate has expired and warns if one expires within 30 days (renew them with [`k2s system certificate renew --force`](../user-guide/k2s-cli.md#system-certificate-renew)); skipped for build-only setups |
+| `cluster-certificates` | *Windows*, *Linux* | Fails if the cluster CA, the client certificate in the kubeconfig or the API server certificate has expired and warns if one expires within 30 days (renew them with [`k2s system certificate renew --force`](../user-guide/k2s-cli.md#system-certificate-renew)) |
 | `linux-service-crio`, `linux-service-kubelet`, `linux-service-k2s-httpproxy`, `linux-service-k2s-dnsproxy` | *Linux* | Fail if the named host service is missing or not active; inspect its `systemctl status` and `journalctl` logs |
 | `linux-kvm` | *Linux* | Fails if `/dev/kvm` is missing, is not a character device or cannot be opened for reasons other than permissions |
 | `linux-libvirt` | *Linux* | Fails if the system libvirt connection is unavailable; check `libvirtd` or the modular libvirt services and sockets |

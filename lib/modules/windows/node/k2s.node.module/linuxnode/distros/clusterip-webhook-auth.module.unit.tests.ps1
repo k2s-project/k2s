@@ -669,6 +669,7 @@ Describe 'clusterip-webhook-auth.module' -Tag 'unit', 'ci', 'webhook-auth' {
 
         It 'keeps polling and returns an unknown outcome with run id and PID when no nonce can be generated' {
             InModuleScope $moduleName {
+                Mock Get-WebhookAuthRandomHex { '0a1b2c3d' }
                 Mock Get-WebhookAuthRandomHex { throw 'the random number generator failed' } -ParameterFilter { $Count -eq 16 }
                 $result = Invoke-ClusterIPWebhookAuth -Command ensure-apiserver -InstallationPath $script:installation
                 $result.Status | Should -BeExactly 'Unknown'

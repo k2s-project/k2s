@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       package_name:
-        description: 'Package name under ghcr.io/k2s-project (e.g. pause-win or sig-storage/smbplugin)'
+        description: 'Package name under ghcr.io/k2s-project (e.g. k2s-pause-win or sig-storage/k2s-smbplugin)'
         required: true
         type: string
       tag_or_digest:

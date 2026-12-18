@@ -56,7 +56,6 @@ SPDX-License-Identifier: Apache-2.0
 The *K2s* setup provides a variety of installation options. Based on the [Hosting Variants](../user-guide/hosting-variants.md), select one of the following setup variants:
 
  - [Option 1: Host](#option-1-host-default) (Default, *Windows* host acts as a worker node).
- - [Option 2: Development-Only](#option-2-development-only) (no *K8s* cluster, for building and testing containers only)
 
 To inspect the different install options, run:
 ```console
@@ -193,7 +192,7 @@ To force the download of all binaries and the re-creation of the control-plane i
 ??? info "Offline vs. Online Installation Diagram"
    ```mermaid
    graph TD
-       CallScript["Installation scripts\n (Default, BuildOnlySetup)\n\n with\n [-DeleteFilesForOfflineInstallation]\n [-ForceOnlineInstallation]"] --> if_force_online_installation{"Switch\n ForceOnlineInstallation\n used ?"}
+       CallScript["Installation scripts\n (Default)\n\n with\n [-DeleteFilesForOfflineInstallation]\n [-ForceOnlineInstallation]"] --> if_force_online_installation{"Switch\n ForceOnlineInstallation\n used ?"}
        if_force_online_installation --> |yes| BuildAndProvisionKubemasterBaseImage
        if_force_online_installation --> |no| if_base_image_available{"c\k\bin\Kubemaster-Base.vhdx\n available?"}
        if_base_image_available --> |yes| CopyBaseImage
@@ -207,7 +206,7 @@ To force the download of all binaries and the re-creation of the control-plane i
        DeleteBaseImage --> End
    ```
 
-[^1]: Creating of and installing from an offline package is currently supported for [Host Variant](../user-guide/hosting-variants.md#host-default) and [Development-Only](../user-guide/hosting-variants.md#development-only) only. 
+[^1]: Creating of and installing from an offline package is currently supported for the [Host Variant](../user-guide/hosting-variants.md#host-default) only.
 
 ### \[Option 1\] Host (Default)
 Simply run:
@@ -235,12 +234,6 @@ delete or recreate shared WSL networks to resolve a conflict. Use a host with
 non-overlapping WSL networking, or clean up the partial installation with
 `k2s uninstall` and install using Hyper-V (omit `--wsl`). A newly provisioned
 host must still pass validation; Windows can allocate another conflicting subnet.
-
-### \[Option 2\] Development-Only
-To build and test containers without a *K8s* cluster, run:
-```console
-<repo>\k2s.exe install buildonly
-```
 
 ### \[Experimental\] Linux Host
 
@@ -380,7 +373,7 @@ or in the install config file:
 linuxRuntime: containerd
 ```
 
-The runtime applies to all Linux nodes of the cluster and cannot be changed after installation. The option is available for all installation variants, including `k2s install buildonly` and the [Linux Host](#experimental-linux-host). On a *Windows* host, installing with either runtime works offline: the control-plane base image contains both. A base image that an earlier *K2s* version built has no *containerd*; build a new one with `--force-online-installation`.
+The runtime applies to all Linux nodes of the cluster and cannot be changed after installation. The option is available for all installation variants, including the [Linux Host](#experimental-linux-host). On a *Windows* host, installing with either runtime works offline: the control-plane base image contains both. A base image that an earlier *K2s* version built has no *containerd*; build a new one with `--force-online-installation`.
 
 With *containerd*, `k2s image build` builds Linux images with *nerdctl* and *BuildKit* instead of *Buildah*. An image that is built or tagged with a name without a registry gets the registry `docker.io` (for example `docker.io/library/myimage:1`), as on the *Windows* nodes; with *CRI-O* it gets `localhost` (`localhost/myimage:1`). Use image names with a registry in your workloads to be independent of this.
 

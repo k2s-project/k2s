@@ -25,7 +25,13 @@
         "storageLocalDriveLetter": "",
         "storageLocalDriveFolder": "",
         "defaultRegistry": "ghcr.io/k2s-project",
-        "mirrorRegistries": [],
+        "mirrorRegistries": [
+            {
+                "registry": "docker.io",
+                "server": "registry-1.docker.io",
+                "mirror": "shsk2s.azurecr.io"
+            }
+        ],
         "vfprules-k2s": {
             "routes": [
                 {

@@ -46,16 +46,16 @@ const testKubectlNodesDualJSON = `{
 
 func TestIsK8sImageDefaultRegistry(t *testing.T) {
 	reg := "ghcr.io/k2s-project"
-	if !isK8sImage(reg+"/clusterip-webhook", reg) {
-		t.Fatalf("expected %s/clusterip-webhook to be classified as k8s image", reg)
+	if !isK8sImage(reg+"/k2s-clusterip-webhook", reg) {
+		t.Fatalf("expected %s/k2s-clusterip-webhook to be classified as k8s image", reg)
 	}
-	if !isK8sImage(reg+"/pause-win", reg) {
-		t.Fatalf("expected %s/pause-win to be classified as k8s image", reg)
+	if !isK8sImage(reg+"/k2s-pause-win", reg) {
+		t.Fatalf("expected %s/k2s-pause-win to be classified as k8s image", reg)
 	}
 	if isK8sImage(reg+"/pause", reg) {
-		t.Fatalf("expected %s/pause (non-win) not to match tightened pause-win prefix", reg)
+		t.Fatalf("expected %s/pause (non-win) not to match tightened k2s-pause-win prefix", reg)
 	}
-	if isK8sImage("other.registry.local/clusterip-webhook", reg) {
+	if isK8sImage("other.registry.local/k2s-clusterip-webhook", reg) {
 		t.Fatalf("expected non-configured registry not to match")
 	}
 }
@@ -259,7 +259,7 @@ func TestLinuxImageProvider_List(t *testing.T) {
 	winCrictlJSON := `{
 		"images": [
 			{"id": "sha256:111111111111aaaa", "repoTags": ["mywinapp:v1"], "size": "50000000"},
-			{"id": "sha256:222222222222bbbb", "repoTags": ["ghcr.io/k2s-project/pause-win:3.9"], "size": "10000000"}
+			{"id": "sha256:222222222222bbbb", "repoTags": ["ghcr.io/k2s-project/k2s-pause-win:3.9"], "size": "10000000"}
 		]
 	}`
 
@@ -557,7 +557,7 @@ func TestLinuxImageProvider_Export(t *testing.T) {
 }
 
 func TestLinuxImageProvider_TagPushRemoveCleanWindows(t *testing.T) {
-	winCrictlJSON := `{"images":[{"id":"sha256:abcdef1234567890","repoTags":["k2s.registry.local/winapp:v1"],"size":"100"},{"id":"sha256:0000111122223333","repoTags":["ghcr.io/k2s-project/pause-win:3.9"],"size":"50"}]}`
+	winCrictlJSON := `{"images":[{"id":"sha256:abcdef1234567890","repoTags":["k2s.registry.local/winapp:v1"],"size":"100"},{"id":"sha256:0000111122223333","repoTags":["ghcr.io/k2s-project/k2s-pause-win:3.9"],"size":"50"}]}`
 	winPsJSON := `{"containers":[{"id":"ctr-123","image":{"image":"k2s.registry.local/winapp:v1"},"imageRef":"sha256:abcdef1234567890"}]}`
 
 	var psScripts []string
@@ -1473,7 +1473,7 @@ func TestLinuxImageProvider_PR3473Fixes(t *testing.T) {
 			"images": [
 				{
 					"id": "sha256:0000111122223333",
-					"repoTags": ["ghcr.io/k2s-project/pause-win:3.9", "myrepo/custom-pause-alias:v1"],
+					"repoTags": ["ghcr.io/k2s-project/k2s-pause-win:3.9", "myrepo/custom-pause-alias:v1"],
 					"size": "50"
 				},
 				{

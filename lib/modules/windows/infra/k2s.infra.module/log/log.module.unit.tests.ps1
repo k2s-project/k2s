@@ -181,7 +181,7 @@ Describe "Write-Log Function Tests" {
             Write-Log -Messages $progressMessage -Progress -Console
             Write-Log -Messages $progressMessage -Progress -Console
             # Assert
-            Assert-MockCalled Write-Host -Times 2 -Exactly -ParameterFilter {
+            Should -Invoke Write-Host -Times 2 -Exactly -ParameterFilter {
                 $NoNewline -eq $true -and
                 $Object -eq $progressMessage
             }

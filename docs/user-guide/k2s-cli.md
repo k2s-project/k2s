@@ -98,16 +98,6 @@ k2s install --master-memory 4GB --master-memory-min 2GB --master-memory-max 8GB
 
     `k2s status -o wide` shows the runtime of each node in the `CONTAINER-RUNTIME` column.
 
-### install buildonly
-
-Installs a minimal *buildonly* setup (Linux VM without Windows worker node, intended for container image building only).
-
-```console
-k2s install buildonly [flags]
-```
-
-Accepts the flags `--master-cpus`, `--master-memory`, `--master-memory-min`, `--master-memory-max`, `--master-disk`, `--proxy`, `--no-proxy`, `--config`, `--wsl`, `--linux-runtime`, `--force-online-installation`, `--delete-files-for-offline-installation` and `--append-log` (same meaning as for `install`).
-
 ---
 
 ## uninstall
@@ -745,7 +735,7 @@ k2s system certificate autorotation [flags]
 
 ### system compact
 
-Compact the VM disk to reclaim unused space. On Windows hosts this compacts the control-plane VHDX; on Linux hosts it compacts the managed Windows worker's QCOW2 disk. The cluster is restored to its previous running/stopped state unless `--no-restart` is given. Compaction is not supported for Linux-only, WSL-based, or build-only setups. See [Compacting VHDX Storage](../op-manual/compacting-vhdx-storage.md).
+Compact the VM disk to reclaim unused space. On Windows hosts this compacts the control-plane VHDX; on Linux hosts it compacts the managed Windows worker's QCOW2 disk. The cluster is restored to its previous running/stopped state unless `--no-restart` is given. Compaction is not supported for Linux-only or WSL-based setups. See [Compacting VHDX Storage](../op-manual/compacting-vhdx-storage.md).
 
 ```console
 k2s system compact [flags]

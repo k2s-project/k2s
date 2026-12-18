@@ -406,7 +406,7 @@ try {
 			'--set', 'identity.externalCA=true',
 			'--set', 'identity.issuer.scheme=kubernetes.io/tls',
 			'--set', 'proxy.await=false',
-			'--set', "proxy.image.name=$defaultRegistry/linkerd/proxy"
+			'--set', "proxy.image.name=$defaultRegistry/linkerd/k2s-proxy"
 		)
 		Invoke-LinkerdCliRender `
 			-LinkerdExe $clinkerdExe `

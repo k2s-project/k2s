@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       target_image:
-        description: 'Target image:tag under ghcr.io/k2s-project (e.g. pause-win:v1.8.1 or sig-storage/smbplugin:v1.20.1-windows-hp)'
+        description: 'Target image:tag under ghcr.io/k2s-project (e.g. k2s-pause-win:v1.8.1 or sig-storage/k2s-smbplugin:v1.20.1-windows-hp)'
         required: true
         type: string
       runner_labels:

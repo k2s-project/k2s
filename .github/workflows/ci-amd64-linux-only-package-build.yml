@@ -1,0 +1,179 @@
+# SPDX-FileCopyrightText: © 2026 The K2s Authors
+# SPDX-License-Identifier: Apache-2.0
+
+# Builds the K2s offline package for a Linux host (Debian 13, amd64) natively:
+# 'k2s system package --for-offline-installation'. The package is the input of an offline
+# 'k2s install --linux-only'. This is a release-process input, not a PR check -
+# workflow_dispatch and workflow_call only, like ci-arm64-node-package-build.yml.
+#
+# The build host must be Debian 13 because APT resolves the bundled packages from the
+# host's configured repositories.
+#
+# The package holds the repository tree with the Linux executables (build.sh) and
+# bin/LinuxNodeArtifacts.zip (Debian packages, CLI tools and container images). See
+# lib/scripts/linux/debian/host/system/package/New-K2sPackage.sh.
+name: CI - amd64 Linux-only Package Build
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_gpu:
+        description: "Include the NVIDIA container images (gpu-node addon)"
+        type: boolean
+        default: false
+      profile:
+        description: "Packaging profile"
+        type: choice
+        options:
+          - Dev
+          - Lite
+        default: Dev
+      addons_list:
+        description: "Addons to package, comma-separated (e.g. 'ingress nginx,monitoring'); 'none' for no addon; empty for all"
+        type: string
+        default: ""
+  # Allows other workflows to reuse this build and its repetition-specific artifact.
+  workflow_call:
+    inputs:
+      include_gpu:
+        description: "Include the NVIDIA container images (gpu-node addon)"
+        type: boolean
+        default: false
+      profile:
+        description: "Packaging profile: Dev or Lite"
+        type: string
+        default: Dev
+      addons_list:
+        description: "Addons to package, comma-separated; 'none' for no addon; empty for all"
+        type: string
+        default: ""
+      run:
+        description: "Nightly repetition number used to distinguish artifacts."
+        type: number
+        required: false
+        default: 1
+
+jobs:
+  build-amd64-linux-only-package:
+    name: Build debian13 amd64 Linux-only package
+    # GitHub does not offer a Debian host image, so the job runs inside a Debian 13 (trixie)
+    # container: APT must resolve against Debian 13.
+    runs-on: ubuntu-24.04
+    container:
+      image: debian:trixie
+      # The package build pulls the container images with ctr. containerd unpacks them, which
+      # needs mount permissions, and its overlay snapshotter cannot use the container's own
+      # overlay file system, hence the volume.
+      options: --privileged
+      volumes:
+        - /var/lib/containerd
+    timeout-minutes: 90
+    defaults:
+      run:
+        # The default shell of a container job is sh.
+        shell: bash
+    steps:
+      # Runs before checkout: the Debian image has no git/unzip/sudo, and the k2s
+      # download scripts call `sudo` directly. The tools of the package build itself (zip,
+      # containerd, gpg) are left out on purpose: the package command installs what is missing.
+      - name: Install build prerequisites
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git sudo unzip
+          # The k2s APT lock lives under /run/lock, which the Debian image may not create.
+          mkdir -p /run/lock
+
+      - uses: actions/checkout@v4
+        with:
+          # build.sh stamps the git commit and tag into the executables.
+          fetch-depth: 0
+          fetch-tags: true
+      # The checkout is owned by the runner user, but every step runs as root in the container.
+      # Without this, git refuses to read the repo and build.sh cannot stamp the version info.
+      - name: Trust the checked-out workspace for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Set up package workspace
+        run: echo "PACKAGE_ROOT=$RUNNER_TEMP/k2s-linux-only-package-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # The package is the repository tree, so the executables an installation needs
+      # (k2s, bin/httpproxy, bin/dnsproxy, bin/cloudinitisobuilder, bin/yaml2json) are built into it.
+      - name: Build K2s executables (linux/amd64)
+        run: bash build.sh
+
+      - name: Build the Linux-only offline package
+        env:
+          INCLUDE_GPU: ${{ inputs.include_gpu }}
+          PROFILE: ${{ inputs.profile || 'Dev' }}
+          ADDONS_LIST: ${{ inputs.addons_list }}
+        run: |
+          version="$(tr -d '\r\n[:space:]' < VERSION)"
+          rm -rf "$PACKAGE_ROOT"
+          mkdir -p "$PACKAGE_ROOT/out"
+          package_args=(--for-offline-installation --profile "$PROFILE")
+          if [ "$INCLUDE_GPU" = "true" ]; then
+            package_args+=(--include-gpu)
+          fi
+          if [ -n "$ADDONS_LIST" ]; then
+            package_args+=(--addons-list "$ADDONS_LIST")
+          fi
+          sudo "$GITHUB_WORKSPACE/k2s" system package "${package_args[@]}" \
+            --target-dir "$PACKAGE_ROOT/out" \
+            --name "k2s-${version}-linux-only-debian13-amd64.zip"
+
+      - name: Verify package contents
+        env:
+          INCLUDE_GPU: ${{ inputs.include_gpu }}
+        run: |
+          zip_path="$(find "$PACKAGE_ROOT/out" -maxdepth 1 -name 'k2s-*-linux-only-debian13-amd64.zip' -print -quit)"
+          test -n "$zip_path" || { echo "::error::no package was built"; exit 1; }
+          echo "Package: $(basename "$zip_path") ($(du -h "$zip_path" | cut -f1))"
+          mkdir -p "$PACKAGE_ROOT/extract/artifacts"
+          unzip -q "$zip_path" -d "$PACKAGE_ROOT/extract/package"
+          cd "$PACKAGE_ROOT/extract"
+          for file in k2s bin/httpproxy bin/dnsproxy bin/cloudinitisobuilder bin/yaml2json \
+            package-manifest.json SHA256SUMS bin/LinuxNodeArtifacts.zip; do
+            test -f "package/$file" || { echo "::error::the package lacks $file"; exit 1; }
+          done
+          cat package/package-manifest.json
+          unzip -q package/bin/LinuxNodeArtifacts.zip -d artifacts
+          for part in kubernetes buildah prereqs; do
+            test -n "$(find "artifacts/packages/debian13/$part" -name '*.deb' -print -quit 2>/dev/null)" \
+              || { echo "::error::the package has no .deb files in packages/debian13/$part"; exit 1; }
+          done
+          for tool in 'yq_linux_amd64' 'helm-*-linux-amd64.tar.gz' 'krew-linux_amd64.tar.gz'; do
+            test -n "$(find artifacts/tools -name "$tool" -print -quit 2>/dev/null)" \
+              || { echo "::error::the package lacks the CLI tool $tool"; exit 1; }
+          done
+          images="$(find artifacts/images -name '*.tar' 2>/dev/null | wc -l)"
+          echo "container image archives: $images"
+          [ "$images" -gt 0 ] || { echo "::error::the package has no image archives"; exit 1; }
+          if [ "$INCLUDE_GPU" = "true" ]; then
+            test -n "$(find artifacts/images -name '*nvidia*' -print -quit)" \
+              || { echo "::error::the package has no NVIDIA image archive"; exit 1; }
+          fi
+
+      - name: Show the package log and the containerd state
+        if: ${{ failure() }}
+        run: |
+          tail -n 100 /tmp/k2s-package.log || true
+          command -v containerd ctr || echo 'containerd is not installed'
+          ctr version || echo 'containerd is not running'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debian13-amd64-linux-only-package-${{ inputs.run || 1 }}
+          path: ${{ env.PACKAGE_ROOT }}/out/*.zip
+          # The package is a zip already.
+          compression-level: 0
+          retention-days: 14

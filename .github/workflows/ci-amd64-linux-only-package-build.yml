@@ -84,13 +84,13 @@ jobs:
         shell: bash
     steps:
       # Runs before checkout: the Debian image has no git/unzip/sudo, and the k2s
-      # download scripts call `sudo` directly. The tools of the package build itself (zip,
-      # containerd, gpg) are left out on purpose: the package command installs what is missing.
+      # download scripts call `sudo` directly. zip and gpg are left out on purpose: the package
+      # command installs what is missing. containerd is the exception, see 'Start containerd'.
       - name: Install build prerequisites
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates curl git sudo unzip
+            ca-certificates containerd curl git sudo unzip
           # The k2s APT lock lives under /run/lock, which the Debian image may not create.
           mkdir -p /run/lock
 
@@ -117,6 +117,20 @@ jobs:
       # (k2s, bin/httpproxy, bin/dnsproxy, bin/cloudinitisobuilder, bin/yaml2json) are built into it.
       - name: Build K2s executables (linux/amd64)
         run: bash build.sh
+
+      # On a Debian host, installing the containerd package starts the service through systemd,
+      # which is what the package command relies on. The Debian image has no systemd, so the
+      # daemon is started by hand; without it the image export fails with a connection timeout
+      # on /run/containerd/containerd.sock. Its output goes to a file: a process that keeps the
+      # step's output open would keep the step from ending.
+      - name: Start containerd
+        run: |
+          nohup containerd > /var/log/containerd.log 2>&1 < /dev/null &
+          for _ in $(seq 1 30); do
+            if ctr version > /dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          ctr version || { tail -n 50 /var/log/containerd.log; exit 1; }
 
       - name: Build the Linux-only offline package
         env:
@@ -170,12 +184,11 @@ jobs:
               || { echo "::error::the package has no NVIDIA image archive"; exit 1; }
           fi
 
-      - name: Show the package log and the containerd state
+      - name: Show the package and containerd logs
         if: ${{ failure() }}
         run: |
           tail -n 100 /tmp/k2s-package.log || true
-          command -v containerd ctr || echo 'containerd is not installed'
-          ctr version || echo 'containerd is not running'
+          tail -n 100 /var/log/containerd.log || true
 
       - uses: actions/upload-artifact@v4
         with:

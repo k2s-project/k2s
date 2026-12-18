@@ -59,7 +59,7 @@ func (p *linuxClusterProvider) Install(cfg ClusterInstallConfig) error {
 		WorkerCPUCount:       cfg.WorkerCPUCount,
 		WorkerMemory:         cfg.WorkerMemory,
 		WorkerDiskSize:       cfg.WorkerDiskSize,
-		WindowsQCOW2Path:     cfg.WindowsQCOW2Path,
+		WorkerImagePath:      cfg.WorkerImagePath,
 	}, cfg.StdWriter, cfg.ShowLogs)
 }
 

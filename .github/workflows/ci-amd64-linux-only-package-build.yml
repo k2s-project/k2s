@@ -18,6 +18,13 @@ permissions:
   contents: read
 
 on:
+  # TEMPORARY, remove before merging to main: lets the workflow run from this branch while the
+  # file is not on main yet. It only starts when this workflow file itself is pushed.
+  push:
+    branches:
+      - 2223-reverted-setup-offline-packaging-linux
+    paths:
+      - .github/workflows/ci-amd64-linux-only-package-build.yml
   workflow_dispatch:
     inputs:
       include_gpu:

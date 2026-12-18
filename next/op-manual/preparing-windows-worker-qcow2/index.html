@@ -22,7 +22,7 @@ SPDX-License-Identifier: Apache-2.0
       
       
       <link rel="icon" href="../../assets/logo.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -54,7 +54,7 @@ SPDX-License-Identifier: Apache-2.0
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -2911,7 +2911,7 @@ utility on the Hyper-V host, shut down the source <abbr title="Virtual Machine">
 <a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="n">qemu-img</span><span class="p">.</span><span class="n">exe</span> <span class="n">convert</span> <span class="n">-p</span> <span class="o">-f</span> <span class="n">vhdx</span> <span class="n">-O</span> <span class="n">qcow2</span> <span class="n">-o</span> <span class="n">compat</span><span class="p">=</span><span class="n">1</span><span class="p">.</span><span class="n">1</span> <span class="nv">$vhdx</span> <span class="s1">'E:\Images\WindowsWorker-Base.qcow2'</span>
 <a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="n">qemu-img</span><span class="p">.</span><span class="n">exe</span> <span class="n">check</span> <span class="s1">'E:\Images\WindowsWorker-Base.qcow2'</span>
 </code></pre></div>
-<p>Use the resulting image with <code>--windows-qcow2-path</code>. Before publishing it,
+<p>Use the resulting image with <code>--worker-image</code>. Before publishing it,
 verify the image source <abbr title="Virtual Machine">VM</abbr> has the required components:</p>
 <div class="highlight"><span class="filename">PowerShell</span><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nb">Get-Service</span> <span class="n">sshd</span>
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="nb">Get-LocalUser</span> <span class="n">remote</span>
@@ -2923,7 +2923,7 @@ verify the image source <abbr title="Virtual Machine">VM</abbr> has the required
 <code>admin</code>. An alternative password can be supplied only through the process
 environment; do not add it to an install configuration file or command-line
 flag:</p>
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="go">sudo env K2S_WINDOWS_WORKER_PASSWORD=admin ./k2s install --windows-qcow2-path /path/to/WindowsWorker-Base.qcow2</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="go">sudo env K2S_WINDOWS_WORKER_PASSWORD=admin ./k2s install --worker-image /path/to/WindowsWorker-Base.qcow2</span>
 </code></pre></div>
 <p>K2s uses this password once to install its generated public key for <code>remote</code>;
 all subsequent worker actions use the generated key. Remove this password

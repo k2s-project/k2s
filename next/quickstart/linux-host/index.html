@@ -26,7 +26,7 @@ SPDX-License-Identifier: Apache-2.0
       
       
       <link rel="icon" href="../../assets/logo.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -58,7 +58,7 @@ SPDX-License-Identifier: Apache-2.0
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -3117,7 +3117,7 @@ SPDX-License-Identifier: Apache-2.0
 <li>Enough resources for the worker (by default 4 CPUs, 8GB <abbr title="Random-Access Memory">RAM</abbr> and a 64GB disk) plus a remaining host reserve of 2GB memory and 20GB disk. The worker memory must not exceed 75% of the host memory.</li>
 </ul>
 <p>The installer installs <em>QEMU/KVM</em> and <em>libvirt</em> itself. Install without <code>--linux-only</code> and pass the image:
-<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="go">sudo ./k2s install --windows-qcow2-path /path/to/WindowsWorker-Base.qcow2</span>
+<div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="go">sudo ./k2s install --worker-image /path/to/WindowsWorker-Base.qcow2</span>
 </code></pre></div></p>
 <p>Use <code>--worker-cpus</code>, <code>--worker-memory</code> and <code>--worker-disk</code> to change the worker's resources. <code>kubectl get nodes</code> then lists the <em>Windows</em> worker next to the host. Schedule <em>Windows</em> workloads on it with the node selector <code>kubernetes.io/os: windows</code>.</p>
 <h2 id="next-steps">Next Steps</h2>

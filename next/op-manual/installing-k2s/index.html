@@ -26,7 +26,7 @@ SPDX-License-Identifier: Apache-2.0
       
       
       <link rel="icon" href="../../assets/logo.png">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.3">
     
     
       
@@ -58,7 +58,7 @@ SPDX-License-Identifier: Apache-2.0
     
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
-    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce((e,_)=>(e<<5)-e+_.charCodeAt(0),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
     
       
 
@@ -3424,7 +3424,7 @@ Windows worker.</p>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="go">sudo ./k2s install --linux-only --proxy http://proxy.example:8080 --no-proxy localhost,127.0.0.1</span>
 <a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>
 <a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="gp"># </span>Install<span class="w"> </span>the<span class="w"> </span>native<span class="w"> </span>control<span class="w"> </span>plane<span class="w"> </span>and<span class="w"> </span>a<span class="w"> </span>managed<span class="w"> </span>Windows<span class="w"> </span>worker<span class="w"> </span>from<span class="w"> </span>a<span class="w"> </span>prepared<span class="w"> </span>QCOW2<span class="w"> </span>image.
-<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="go">sudo ./k2s install --worker-cpus 4 --worker-memory 8GB --worker-disk 64GB --windows-qcow2-path /path/to/WindowsWorker-Base.qcow2</span>
+<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="go">sudo ./k2s install --worker-cpus 4 --worker-memory 8GB --worker-disk 64GB --worker-image /path/to/WindowsWorker-Base.qcow2</span>
 </code></pre></div>
 <p>The installer requires <code>ssh</code> and <code>ssh-keygen</code> (Debian package <code>openssh-client</code>) and fails
 the prerequisite check before changing the host if it is missing. It creates the
@@ -3456,7 +3456,7 @@ must not exceed 75% of total host memory. Its default
 allocation is 4 CPUs, 8GB <abbr title="Random-Access Memory">RAM</abbr>, and a 64GB disk. K2s owns the domain, disk,
 network, and lifecycle; <code>k2s uninstall</code> removes these K2s-managed resources.</p>
 <p>For the first installation, supply a prepared Windows worker image with
-<code>--windows-qcow2-path</code>. K2s validates the QCOW2 format, imports it into the
+<code>--worker-image</code>. K2s validates the QCOW2 format, imports it into the
 managed base-image cache at <code>/var/lib/libvirt/images/k2s/WindowsWorker-Base.qcow2</code>,
 and creates a disposable QCOW2 overlay from that cache for the worker. For
 repeatable offline use, preserve the cached image under
@@ -3476,9 +3476,9 @@ diagnosing a failed boot. On an <abbr title="Secure Shell">SSH</abbr> timeout, K
 <li><code>--force-online-installation</code>, offline artifact cleanup, and <code>--k8s-bins</code></li>
 </ul>
 <p>Native Linux exposes <code>--worker-cpus</code>, <code>--worker-memory</code>, <code>--worker-disk</code>, and
-<code>--windows-qcow2-path</code>; Windows hosts do not expose these options. In an install
+<code>--worker-image</code>; Windows hosts do not expose these options. In an install
 configuration, the corresponding resource fields belong to the <code>worker</code> node
-entry and <code>windowsQCOW2Path</code> supplies the prepared image location.</p>
+entry and <code>workerImagePath</code> supplies the prepared image location.</p>
 <p>The administrator invoking <code>sudo</code> receives the generated kubeconfig at
 <code>~/.kube/config</code> after a successful installation.</p>
 <p>Additional Debian 13 Linux workers (amd64 or arm64) can be added to the installed cluster with

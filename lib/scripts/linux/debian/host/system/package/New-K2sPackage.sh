@@ -411,7 +411,7 @@ flannel_images="$(grep -Eo 'docker\.io/flannel/[A-Za-z0-9_./-]+:[A-Za-z0-9_.-]+'
 images+=$'\n'"$flannel_images"
 # The ClusterIP webhook is deployed during install, so its image must be bundled for offline installs
 webhook_manifest="$K2S_INSTALL_DIR/lib/manifests/clusterip-webhook/deployment.yaml"
-webhook_images="$(grep -Eo 'ghcr\.io/k2s-project/clusterip-webhook:[A-Za-z0-9_.-]+' "$webhook_manifest" | sort -u)"
+webhook_images="$(grep -Eo 'ghcr\.io/k2s-project/k2s-clusterip-webhook:[A-Za-z0-9_.-]+' "$webhook_manifest" | sort -u || true)"
 [[ -n "$webhook_images" ]] || { k2s_log ERROR "[Package] no clusterip-webhook image found in $webhook_manifest"; exit 1; }
 images+=$'\n'"$webhook_images"
 if [[ "$include_gpu" == true && -f "$K2S_INSTALL_DIR/addons/gpu-node/addon.manifest.yaml" ]]; then

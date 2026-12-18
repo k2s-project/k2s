@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
         - name: windows-login
-          image: ghcr.io/k2s-project/login:v1.2.0 #windows_image
+          image: ghcr.io/k2s-project/k2s-login:v1.2.0 #windows_image
           workingDir: "%CONTAINER_SANDBOX_MOUNT_POINT%"
           command:
             - "%CONTAINER_SANDBOX_MOUNT_POINT%\\login.exe"

@@ -28,7 +28,7 @@ Read the relevant document before changing architecture, layout, providers, or t
 
 K2s is a dual-platform Kubernetes distribution supporting both Windows and Linux hosts, with strong offline support.
 
-- **Windows host (default)**: bundles a Linux control-plane VM (Hyper-V or WSL 2, CRI-O) plus a Windows worker on the host (containerd). Setup variants: `k2s` (mixed OS), `--linux-only`, `--wsl`, and `buildonly`.
+- **Windows host (default)**: bundles a Linux control-plane VM (Hyper-V or WSL 2, CRI-O) plus a Windows worker on the host (containerd). Setup variants: `k2s` (mixed OS), `--linux-only`, and `--wsl`.
 - **Linux host (experimental, Debian 13)**: runs the control plane natively (CRI-O) and optionally provisions a Windows worker VM via libvirt/KVM. The Linux provider registry prints an `[EXPERIMENTAL]` warning on every invocation — keep it until the feature is promoted.
 
 The repository delivers:
@@ -66,7 +66,7 @@ All Go code is a single module (`github.com/k2s-project/k2s`, see `go.mod`) root
 
 Treat the following locations as an enforced repository contract:
 
-- Windows scripts: `lib/scripts/windows/{host,linuxonly,buildonly,worker}/`
+- Windows scripts: `lib/scripts/windows/{host,linuxonly,worker}/`
 - Windows modules: `lib/modules/windows/{common,infra,cluster,node}/`
 - Native Debian 13 scripts: `lib/scripts/linux/debian/{host,linuxonly,worker}/` (`worker/bare-metal/Add.sh` joins Debian 13 amd64/arm64 worker nodes for `k2s node add`)
 - Native Linux modules: `lib/modules/linux/{common,infra,cluster,node,networking,services}/`

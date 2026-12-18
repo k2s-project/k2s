@@ -148,7 +148,7 @@ type SystemCheckConfig struct {
 	ClusterName string
 	// KubeconfigPath is the path to the kubeconfig file of the current user.
 	KubeconfigPath string
-	// SetupName is the name of the installed setup (e.g. 'k2s' or 'BuildOnlyEnv').
+	// SetupName is the name of the installed setup (e.g. 'k2s').
 	SetupName string
 	// LinuxOnly indicates that the cluster has no Windows node on the host.
 	LinuxOnly bool

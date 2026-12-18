@@ -107,46 +107,27 @@ func (p *windowsClusterProvider) Install(cfg ClusterInstallConfig) error {
 }
 
 func (p *windowsClusterProvider) Uninstall(cfg ClusterUninstallConfig) error {
-	var cmd string
-
 	setup := p.resolveSetupDir(cfg.SetupName, cfg.LinuxOnly)
 
-	switch cfg.SetupName {
-	case definitions.SetupNameBuildOnlyEnv:
-		path := filepath.Join(p.installDir, "lib", "scripts", "windows", "buildonly", "uninstall", "uninstall.ps1")
-		cmd = utils.FormatScriptFilePath(path)
-		if cfg.ShowLogs {
-			cmd += " -ShowLogs"
-		}
-		if cfg.DeleteFilesForOfflineInstallation {
-			cmd += " -DeleteFilesForOfflineInstallation"
-		}
-	default:
-		path := filepath.Join(p.installDir, "lib", "scripts", setup, "uninstall", "uninstall.ps1")
-		cmd = utils.FormatScriptFilePath(path)
-		if cfg.SkipPurge {
-			cmd += " -SkipPurge"
-		}
-		if cfg.ShowLogs {
-			cmd += " -ShowLogs"
-		}
-		if cfg.AdditionalHooksDir != "" {
-			cmd += " -AdditionalHooksDir " + utils.EscapeWithSingleQuotes(cfg.AdditionalHooksDir)
-		}
-		if cfg.DeleteFilesForOfflineInstallation {
-			cmd += " -DeleteFilesForOfflineInstallation"
-		}
+	path := filepath.Join(p.installDir, "lib", "scripts", setup, "uninstall", "uninstall.ps1")
+	cmd := utils.FormatScriptFilePath(path)
+	if cfg.SkipPurge {
+		cmd += " -SkipPurge"
+	}
+	if cfg.ShowLogs {
+		cmd += " -ShowLogs"
+	}
+	if cfg.AdditionalHooksDir != "" {
+		cmd += " -AdditionalHooksDir " + utils.EscapeWithSingleQuotes(cfg.AdditionalHooksDir)
+	}
+	if cfg.DeleteFilesForOfflineInstallation {
+		cmd += " -DeleteFilesForOfflineInstallation"
 	}
 
 	return powershell.ExecutePs(cmd, p.stdWriter)
 }
 
 func (p *windowsClusterProvider) Start(cfg ClusterStartConfig) error {
-	switch cfg.SetupName {
-	case definitions.SetupNameBuildOnlyEnv:
-		return errors.New("there is no cluster to start in build-only setup mode ;-). Aborting")
-	}
-
 	setup := p.resolveSetupDir(cfg.SetupName, cfg.LinuxOnly)
 	path := filepath.Join(p.installDir, "lib", "scripts", setup, "start", "start.ps1")
 	cmd := utils.FormatScriptFilePath(path)
@@ -165,11 +146,6 @@ func (p *windowsClusterProvider) Start(cfg ClusterStartConfig) error {
 }
 
 func (p *windowsClusterProvider) Stop(cfg ClusterStopConfig) error {
-	switch cfg.SetupName {
-	case definitions.SetupNameBuildOnlyEnv:
-		return errors.New("there is no cluster to stop in build-only setup mode ;-). Aborting")
-	}
-
 	setup := p.resolveSetupDir(cfg.SetupName, cfg.LinuxOnly)
 	path := filepath.Join(p.installDir, "lib", "scripts", setup, "stop", "stop.ps1")
 	cmd := utils.FormatScriptFilePath(path)

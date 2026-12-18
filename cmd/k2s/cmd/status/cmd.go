@@ -10,7 +10,7 @@ import (
 
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/common"
 
-	cconfig "github.com/k2s-project/k2s/internal/contracts/config"
+	cConfig "github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/core/config"
 	"github.com/k2s-project/k2s/internal/json"
 	"github.com/k2s-project/k2s/internal/terminal"
@@ -67,15 +67,15 @@ func printStatus(cmd *cobra.Command, args []string) error {
 	context := cmd.Context().Value(common.ContextKeyCmdContext).(*common.CmdContext)
 	runtimeConfig, err := config.ReadRuntimeConfig(context.Config().Host().K2sSetupConfigDir())
 	if err != nil {
-		if errors.Is(err, cconfig.ErrSystemInCorruptedState) {
+		if errors.Is(err, cConfig.ErrSystemInCorruptedState) {
 			if outputOption == jsonOption {
-				return printSystemErrJson(terminalPrinter.Println, cconfig.ErrSystemInCorruptedState, common.CreateSystemInCorruptedStateCmdFailure)
+				return printSystemErrJson(terminalPrinter.Println, cConfig.ErrSystemInCorruptedState, common.CreateSystemInCorruptedStateCmdFailure)
 			}
 			return common.CreateSystemInCorruptedStateCmdFailure()
 		}
-		if errors.Is(err, cconfig.ErrSystemNotInstalled) {
+		if errors.Is(err, cConfig.ErrSystemNotInstalled) {
 			if outputOption == jsonOption {
-				return printSystemErrJson(terminalPrinter.Println, cconfig.ErrSystemNotInstalled, common.CreateSystemNotInstalledCmdFailure)
+				return printSystemErrJson(terminalPrinter.Println, cConfig.ErrSystemNotInstalled, common.CreateSystemNotInstalledCmdFailure)
 			}
 			return common.CreateSystemNotInstalledCmdFailure()
 		}
@@ -94,7 +94,7 @@ func printStatus(cmd *cobra.Command, args []string) error {
 	return printer.Print()
 }
 
-func determinePrinter(outputOption string, config *cconfig.K2sRuntimeConfig, terminalPrinter TerminalPrinter, context *common.CmdContext) StatusPrinter {
+func determinePrinter(outputOption string, config *cConfig.K2sRuntimeConfig, terminalPrinter TerminalPrinter, context *common.CmdContext) StatusPrinter {
 	loadFunc := func() (*LoadedStatus, error) {
 		return LoadStatus(context)
 	}

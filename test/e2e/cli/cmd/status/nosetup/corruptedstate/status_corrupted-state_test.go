@@ -13,7 +13,6 @@ import (
 
 	contracts "github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/core/config"
-	kos "github.com/k2s-project/k2s/internal/os"
 
 	"testing"
 
@@ -28,7 +27,7 @@ var suite *framework.K2sTestSuite
 
 func TestStatus(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "status CLI Command Acceptance Tests", Label("cli", "status", "acceptance", "no-setup", "corrupted-state"))
+	RunSpecs(t, "status CLI Command Acceptance Tests", Label("cli", "status", "acceptance", "no-setup", "corrupted-state", "linux-host"))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {
@@ -53,13 +52,7 @@ var _ = Describe("status", Ordered, func() {
 		inputData, err := json.Marshal(inputConfig)
 		Expect(err).ToNot(HaveOccurred())
 
-		currentDir, err := kos.ExecutableDir()
-		Expect(err).ToNot(HaveOccurred())
-		installDir := filepath.Join(currentDir, "..\\..\\..\\..\\..\\..\\..\\..")
-
-		GinkgoWriter.Println("Current test dir: <", currentDir, ">, install dir: <", installDir, ">")
-
-		config, err := config.ReadK2sConfig(installDir)
+		config, err := config.ReadK2sConfig(suite.RootDir())
 		Expect(err).ToNot(HaveOccurred())
 
 		GinkgoWriter.Println("Creating <", config.Host().K2sSetupConfigDir(), ">..")

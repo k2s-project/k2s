@@ -11,6 +11,7 @@ export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/command.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/validation.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
 
 tar_path=""
 dir_path=""
@@ -40,6 +41,8 @@ if [[ -z "$tar_path" && -z "$dir_path" ]]; then
   k2s_log ERROR "Either tar file path (-t) or directory path (-d) must be specified"
   exit 1
 fi
+
+k2s_runtime_load || exit 1
 
 # Prints the top-level Docker manifest.json member names of an archive (tar member names that are manifest.json
 # after removing './' prefixes), one per line; fails when the archive cannot be listed
@@ -126,7 +129,33 @@ import_docker_archive_entries() {
 import_single_tar() {
   local file="$1"
   k2s_log INFO "Importing container image from $file"
-  if command -v buildah >/dev/null 2>&1; then
+  if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    # containerd imports all images of a Docker or OCI archive in one operation. An unusable Docker
+    # manifest is rejected first, because the import could skip images of the archive and still succeed.
+    docker_archive_entry_count "$file" >/dev/null || return 1
+    # Record existing image names so a failing '--local' unpack can remove only records this import added.
+    local names_before=""
+    names_before="$(ctr -n "$K2S_CONTAINERD_NAMESPACE" images ls -q 2>/dev/null || true)"
+    # the options keep a power loss during the import from leaving a layer without files, see k2s_runtime_image_import_command
+    if ! k2s_run ctr -n "$K2S_CONTAINERD_NAMESPACE" images import --local --sync-fs "$file"; then
+      local names_after="" added=() name=""
+      names_after="$(ctr -n "$K2S_CONTAINERD_NAMESPACE" images ls -q 2>/dev/null || true)"
+      while IFS= read -r name; do
+        [[ -n "$name" ]] || continue
+        if ! printf '%s\n' "$names_before" | grep -Fxq "$name"; then
+          added+=("$name")
+        fi
+      done <<< "$names_after"
+      if ((${#added[@]} > 0)); then
+        k2s_log WARN "Removing ${#added[@]} image record(s) left by failed containerd import"
+        ctr -n "$K2S_CONTAINERD_NAMESPACE" images rm "${added[@]}" >/dev/null 2>&1 || true
+      fi
+      return 1
+    fi
+    # containerd does not write the files that it unpacked to the disk by itself
+    k2s_runtime_sync_image_store
+    k2s_log INFO "Successfully imported image archive: $file"
+  elif command -v buildah >/dev/null 2>&1; then
     if [[ "$file" == *:* ]]; then
       # ':' separates the path from the image in Buildah transport references; containers/image rejects such paths
       k2s_log ERROR "The archive path $file contains ':', which Buildah does not support in archive paths; rename or move the archive and import again"

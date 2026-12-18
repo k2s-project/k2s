@@ -16,14 +16,14 @@ This page covers configuring the proxy **after** installation. To set a proxy **
 1. The `httpproxy` service on the Windows host is configured to forward requests through your upstream proxy.
 2. Inside the Linux VM (KubeMaster), the proxy settings are applied to:
     - **APT** (package manager) — `/etc/apt/apt.conf.d/proxy.conf`
-    - **CRI-O** (container runtime) — systemd environment override
+    - **Container runtime** — systemd environment override of *CRI-O*, or of *containerd* and *BuildKit* on a cluster installed with `--linux-runtime containerd`
     - **Buildah/Podman** (container engine) — `/etc/containers/containers.conf`
 3. Proxy overrides (no-proxy entries) define hosts that should be reached **directly**, bypassing the proxy. *K2s* automatically includes internal cluster addresses in the no-proxy list.
 
 ```mermaid
 flowchart LR
     A[Windows Host] -->|httpproxy service| B[Upstream Proxy]
-    C[Linux VM] -->|apt / crio / buildah| B
+    C[Linux VM] -->|apt / container runtime / image build| B
     B --> D[External Network]
     A -.->|no-proxy| E[Direct Access]
     C -.->|no-proxy| E
@@ -88,7 +88,7 @@ k2s system proxy reset
 This clears the proxy on both the Windows host and the Linux VM:
 
 - The `httpproxy` service is restarted without an upstream proxy.
-- APT, CRI-O, and container engine proxy settings are removed from the Linux VM.
+- APT, container runtime, and container engine proxy settings are removed from the Linux VM.
 
 After resetting, the cluster accesses external networks directly (or via NAT, depending on the hosting variant).
 

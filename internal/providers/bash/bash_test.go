@@ -116,6 +116,18 @@ exit "$1"
 				Expect(writer.stdOut).To(ContainElement("show=true"))
 			})
 
+			It("passes environment variables to the script", func() {
+				writer := &recordingWriter{}
+				envScriptPath := filepath.Join(GinkgoT().TempDir(), "env.sh")
+				content := "printf '%s\\n' \"runtime=${K2S_TEST_RUNTIME:-unset} show=${K2S_SHOW_LOGS:-unset}\"\n"
+				Expect(os.WriteFile(envScriptPath, []byte(content), 0600)).To(Succeed())
+
+				err := NewScript(envScriptPath).WithEnv("K2S_TEST_RUNTIME", "containerd").WithShowLogs(true).WithStdWriter(writer).Exec()
+
+				Expect(err).ToNot(HaveOccurred())
+				Expect(writer.stdOut).To(Equal([]string{"runtime=containerd show=true"}))
+			})
+
 			It("discards the output without a writer", func() {
 				err := NewScript(scriptPath).WithArgs("0", "literal argument; $HOME").WithStdWriter(nil).Exec()
 

@@ -110,10 +110,10 @@ k2s_proxy_install() {
   systemctl restart k2s-httpproxy || return 1
 }
 
-# Rewrites the CRI-O and containers proxy drop-ins written during installation with the
+# Rewrites the container runtime and containers proxy drop-ins written during installation with the
 # current K2S_NO_PROXY. Both point to the local k2s-httpproxy, so only NO_PROXY changes.
 k2s_proxy_runtime_dropins_write() {
-  local gateway local_proxy crio_no_proxy
+  local gateway local_proxy crio_no_proxy runtime_dropin
   local crio_dropin="$K2S_ETC_DIR/systemd/system/crio.service.d/http-proxy.conf"
   local containers_dropin="$K2S_ETC_DIR/containers/containers.conf.d/20-k2s-proxy.conf"
   gateway=$(k2s_cfg '.smallsetup.kubeSwitch') || return 1
@@ -128,6 +128,17 @@ k2s_proxy_runtime_dropins_write() {
       "Environment='NO_PROXY=$crio_no_proxy'" \
       "Environment='no_proxy=$crio_no_proxy'" > "$crio_dropin" || return 1
   fi
+  # containerd and BuildKit get the same drop-in as CRI-O on a cluster installed with containerd
+  for runtime_dropin in "$K2S_ETC_DIR/systemd/system/containerd.service.d/http-proxy.conf" "$K2S_ETC_DIR/systemd/system/buildkit.service.d/http-proxy.conf"; do
+    [[ -f $runtime_dropin ]] || continue
+    printf '%s\n' '[Service]' \
+      "Environment='HTTP_PROXY=$local_proxy'" \
+      "Environment='HTTPS_PROXY=$local_proxy'" \
+      "Environment='http_proxy=$local_proxy'" \
+      "Environment='https_proxy=$local_proxy'" \
+      "Environment='NO_PROXY=$crio_no_proxy'" \
+      "Environment='no_proxy=$crio_no_proxy'" > "$runtime_dropin" || return 1
+  done
   if [[ -f $containers_dropin ]]; then
     printf '%s\n' "$K2S_APT_PROXY_HEADER" '[engine]' 'env = [' \
       "  \"HTTP_PROXY=$local_proxy\"," \
@@ -146,7 +157,19 @@ k2s_proxy_apply_files() {
     "$K2S_CONFIG_DIR/$K2S_HTTPPROXY_FORWARD_FILE" \
     "$K2S_ETC_DIR/systemd/system/k2s-httpproxy.service" \
     "$K2S_ETC_DIR/systemd/system/crio.service.d/http-proxy.conf" \
+    "$K2S_ETC_DIR/systemd/system/containerd.service.d/http-proxy.conf" \
+    "$K2S_ETC_DIR/systemd/system/buildkit.service.d/http-proxy.conf" \
     "$K2S_ETC_DIR/containers/containers.conf.d/20-k2s-proxy.conf"
+}
+
+# Restarts the container runtime services that run, so that they use the rewritten drop-ins.
+k2s_proxy_runtime_restart() {
+  local service
+  systemctl try-restart crio || return 1
+  for service in containerd buildkit; do
+    [[ -f "$K2S_ETC_DIR/systemd/system/$service.service.d/http-proxy.conf" ]] || continue
+    systemctl try-restart "$service" || return 1
+  done
 }
 
 # Persists K2S_PROXY/K2S_NO_PROXY and applies them to the host services without a reinstall.
@@ -180,7 +203,7 @@ k2s_proxy_apply() {
   rm -rf "$backup"
   systemctl daemon-reload || true
   systemctl try-restart k2s-httpproxy || true
-  systemctl try-restart crio || true
+  k2s_proxy_runtime_restart || true
   return 1
 }
 
@@ -192,7 +215,7 @@ k2s_proxy_apply_steps() {
   k2s_proxy_runtime_dropins_write || return 1
   systemctl daemon-reload || return 1
   systemctl try-restart k2s-httpproxy || return 1
-  systemctl try-restart crio || return 1
+  k2s_proxy_runtime_restart
 }
 
 # Same file and format as on a Windows host (Get-ProxyConfig); it may contain credentials.
@@ -220,6 +243,9 @@ k2s_proxy_cleanup() {
   systemctl disable --now k2s-httpproxy 2>/dev/null || true
   rm -f "$K2S_ETC_DIR/systemd/system/k2s-httpproxy.service" "$K2S_CONFIG_DIR/$K2S_HTTPPROXY_FORWARD_FILE"
   rm -f "$K2S_ETC_DIR/systemd/system/crio.service.d/http-proxy.conf" "$K2S_ETC_DIR/containers/containers.conf.d/20-k2s-proxy.conf"
+  if k2s_runtime_containerd_is_managed; then
+    rm -f "$K2S_ETC_DIR/systemd/system/containerd.service.d/http-proxy.conf" "$K2S_ETC_DIR/systemd/system/buildkit.service.d/http-proxy.conf"
+  fi
 
   if [[ -f "$K2S_APT_PROXY_CONFIG" ]] && grep -Fq "$K2S_APT_PROXY_HEADER" "$K2S_APT_PROXY_CONFIG"; then
     local backup="$K2S_CONFIG_DIR/$K2S_APT_PROXY_BACKUP"

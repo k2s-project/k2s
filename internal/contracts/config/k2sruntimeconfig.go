@@ -1,10 +1,12 @@
-// SPDX-FileCopyrightText:  © 2025 The K2s Authors
+// SPDX-FileCopyrightText:  © 2026 The K2s Authors
 // SPDX-License-Identifier: Apache-2.0
 
 package config
 
 import (
 	"errors"
+
+	"github.com/k2s-project/k2s/internal/definitions"
 )
 
 type Registry string
@@ -28,11 +30,12 @@ type K2sClusterConfig struct {
 }
 
 type K2sInstallConfig struct {
-	setupName  string
-	linuxOnly  bool
-	version    string
-	corrupted  bool
-	wslEnabled bool
+	setupName             string
+	linuxOnly             bool
+	version               string
+	corrupted             bool
+	wslEnabled            bool
+	linuxContainerRuntime string
 }
 
 type K2sControlPlaneConfig struct {
@@ -123,6 +126,21 @@ func (c *K2sInstallConfig) Corrupted() bool {
 
 func (c *K2sInstallConfig) WslEnabled() bool {
 	return c.wslEnabled
+}
+
+// WithLinuxContainerRuntime sets the container runtime of the Linux nodes as stored in the setup config.
+func (c *K2sInstallConfig) WithLinuxContainerRuntime(runtime string) *K2sInstallConfig {
+	c.linuxContainerRuntime = runtime
+	return c
+}
+
+// LinuxContainerRuntime returns the container runtime of the Linux nodes. Setups that predate the runtime
+// selection have no such entry; they run the legacy runtime.
+func (c *K2sInstallConfig) LinuxContainerRuntime() string {
+	if c.linuxContainerRuntime == "" {
+		return definitions.LegacyLinuxRuntime
+	}
+	return c.linuxContainerRuntime
 }
 
 func (c *K2sControlPlaneConfig) Hostname() string {

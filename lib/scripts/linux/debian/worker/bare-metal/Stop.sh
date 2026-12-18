@@ -15,6 +15,7 @@ export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/infra/ssh.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/crio.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh"
 
@@ -40,6 +41,7 @@ done
 
 [[ -n $node_name && -n $config_dir ]] || usage
 [[ ${EUID} -eq 0 ]] || { k2s_log ERROR 'Stopping a node must be run as root (sudo).'; exit 1; }
+k2s_runtime_load "$config_dir" || exit 1
 
 node_name="${node_name,,}"
 k2s_node_configure_from_config "$config_dir/cluster.json" "$node_name"

@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
+
+	"github.com/k2s-project/k2s/internal/definitions"
 )
 
 var (
@@ -74,4 +77,26 @@ func ValidateProxy(proxy string) error {
 
 	// the value is not part of the message, since it might contain credentials
 	return errors.New("invalid proxy: expected format [scheme://][user[:password]@]host[:port], with special characters in user and password percent-encoded")
+}
+
+// normalizeLinuxRuntime applies the default Linux container runtime if none is configured and unifies the
+// spelling, so that the value can be compared verbatim afterwards.
+func normalizeLinuxRuntime(config *InstallConfig) {
+	runtime := strings.ToLower(strings.TrimSpace(config.LinuxRuntime))
+	if runtime == "" {
+		runtime = definitions.DefaultLinuxRuntime
+	}
+	config.LinuxRuntime = runtime
+}
+
+// validateLinuxRuntime ensures that the Linux container runtime is a supported one, since it is passed on
+// unquoted to the setup scripts.
+func validateLinuxRuntime(config *InstallConfig) error {
+	switch config.LinuxRuntime {
+	case definitions.LinuxRuntimeContainerd, definitions.LinuxRuntimeCrio:
+		return nil
+	}
+
+	return fmt.Errorf("invalid Linux container runtime '%s': supported values are '%s' and '%s'",
+		config.LinuxRuntime, definitions.LinuxRuntimeContainerd, definitions.LinuxRuntimeCrio)
 }

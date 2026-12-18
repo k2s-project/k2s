@@ -12,6 +12,7 @@ source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/validation.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/crio.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/buildah.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/containerd.sh"
 
 registry=""
 
@@ -44,6 +45,14 @@ done
 if [[ -z "$registry" ]]; then
   k2s_log ERROR "Registry name (--registry) must be specified"
   exit 1
+fi
+
+k2s_runtime_load || exit 1
+if [[ "$(k2s_runtime_name)" == containerd ]]; then
+  # CRI-O is not running on a containerd node and must not be started by a reload
+  k2s_containerd_remove_registry "$registry"
+  k2s_containerd_logout "$registry"
+  exit 0
 fi
 
 k2s_crio_remove_registry "$registry"

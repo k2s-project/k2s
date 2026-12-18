@@ -55,6 +55,15 @@ type loadOperationCase struct {
 	detail  string
 }
 
+type linuxRuntimeCase struct {
+	name      string
+	operation string
+	setup     string
+	started   string
+	status    int
+	want      string
+}
+
 type executeCase struct {
 	name         string
 	status       int
@@ -176,6 +185,62 @@ func TestExecuteLetsScriptLogToFile(t *testing.T) {
 			assertNotContains(t, "CLI log", slogs.String(), []string{"detail"})
 			assertScriptLog(t, readSingleLogFile(t, configDir))
 			assertExitStatus(t, err, test.status)
+		})
+	}
+}
+
+func TestLoadOperationResolvesLinuxRuntime(t *testing.T) {
+	requireTools(t, "jq")
+	module, err := filepath.Abs(linuxModulePath(filepath.Join("cluster", "lifecycle.sh")))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []linuxRuntimeCase{
+		{"install request", `"linuxRuntime":"containerd"`, "", "", 0, "containerd"},
+		{"install request wins over an existing setup", `"linuxRuntime":"crio"`, `{"LinuxContainerRuntime":"containerd"}`, "", 0, "crio"},
+		{"installed setup", "", `{"LinuxContainerRuntime":"containerd"}`, "", 0, "containerd"},
+		{"setup predating the runtime selection", "", `{"SetupType":"k2s"}`, "", 0, "crio"},
+		{"installation that did not finish", "", "", "containerd\n", 0, "containerd"},
+		{"no setup", "", "", "", 0, "crio"},
+		{"unsupported runtime", `"linuxRuntime":"docker"`, "", "", 2, "Unsupported Linux container runtime: docker"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if test.setup != "" {
+				if err := os.WriteFile(filepath.Join(dir, "setup.json"), []byte(test.setup), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.started != "" {
+				if err := os.WriteFile(filepath.Join(dir, "linux-runtime"), []byte(test.started), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			operation := `{"installDir":"/opt/k2s","configDir":` + strconv.Quote(dir)
+			if test.operation != "" {
+				operation += "," + test.operation
+			}
+			path := filepath.Join(dir, "operation.json")
+			if err := os.WriteFile(path, []byte(operation+"}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := exec.Command("bash", "-s", "--", module, "--operation-file", path)
+			cmd.Stdin = strings.NewReader("set -euo pipefail\nsource \"$1\"\nshift\nk2s_load_operation \"$@\"\nprintf '%s' \"$K2S_LINUX_RUNTIME\"\n")
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout = &stdout
+			cmd.Stderr = &stderr
+
+			err := cmd.Run()
+
+			assertExitStatus(t, err, test.status)
+			if test.status == 0 && stdout.String() != test.want {
+				t.Errorf("runtime = %q, stderr = %q; want %q", stdout.String(), stderr.String(), test.want)
+			}
+			if test.status != 0 && !strings.Contains(stderr.String(), test.want) {
+				t.Errorf("stderr = %q; want diagnostic %q", stderr.String(), test.want)
+			}
 		})
 	}
 }

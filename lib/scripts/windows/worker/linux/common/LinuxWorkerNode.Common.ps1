@@ -188,7 +188,7 @@ function Start-LinuxWorkerNodeServices {
 
     $sshProbeToken = 'k2s-ssh-ok'
     $sshProbeCmd = "echo $sshProbeToken"
-    $startServicesCmd = 'sudo systemctl start crio 2>/dev/null || true; sudo systemctl start containerd 2>/dev/null || true; sudo systemctl start kubelet'
+    $startServicesCmd = Get-LinuxNodeServicesStartCommand
     $maxSshRetries = 12
     $retryDelaySeconds = 5
     $sshProbeTimeoutSeconds = 5
@@ -405,7 +405,7 @@ function Stop-LinuxWorkerNodeServices {
 
     $workerNodeName = $NodeName.ToLower()
 
-    $stopServicesCmd = 'sudo systemctl stop kubelet; sudo systemctl stop crio || true; sudo systemctl stop containerd || true'
+    $stopServicesCmd = Get-LinuxNodeServicesStopCommand
     $stopServicesResult = Invoke-CmdOnVmViaSSHKey -CmdToExecute $stopServicesCmd -UserName $UserName -IpAddress $IpAddress -IgnoreErrors:$true
     
     if ($stopServicesResult.Success) {

@@ -240,9 +240,10 @@ func (d *linuxDumper) collectLinuxWorker(ctx context.Context, node clusterNode) 
 		}
 		return dumpCommand{title: title, remote: remote(shellCmd)}
 	})
+	runtimeService := linuxRuntimeService(d.configDir)
 	sections["services"] = []dumpCommand{
-		{title: node.Name + "~$ systemctl status crio kubelet k2s-routes", remote: remote("LC_ALL=C SYSTEMD_COLORS=0 systemctl status crio kubelet k2s-routes --no-pager --full || true")},
-		{title: node.Name + "~$ journalctl -u crio -u kubelet -u k2s-routes -n " + dumpJournalLines, remote: remote("sudo -n journalctl -u crio -u kubelet -u k2s-routes --no-pager -o short-iso -n " + dumpJournalLines)},
+		{title: node.Name + "~$ systemctl status " + runtimeService + " kubelet k2s-routes", remote: remote("LC_ALL=C SYSTEMD_COLORS=0 systemctl status " + runtimeService + " kubelet k2s-routes --no-pager --full || true")},
+		{title: node.Name + "~$ journalctl -u " + runtimeService + " -u kubelet -u k2s-routes -n " + dumpJournalLines, remote: remote("sudo -n journalctl -u " + runtimeService + " -u kubelet -u k2s-routes --no-pager -o short-iso -n " + dumpJournalLines)},
 	}
 	d.writeNodeSections(ctx, node.Name, sections)
 
@@ -815,7 +816,8 @@ func listDumpClusterInfoFiles(dir string) ([]dumpClusterInfoFile, error) {
 
 // --- host diagnostics -------------------------------------------------------------------
 
-var dumpHostServices = []string{"crio", "kubelet", "k2s-httpproxy", "k2s-dnsproxy", "k2s-proxy-network", "libvirtd", "virtqemud", "virtnetworkd"}
+// Services that are not installed are skipped, so both container runtimes are listed.
+var dumpHostServices = []string{"crio", "containerd", "buildkit", "kubelet", "k2s-httpproxy", "k2s-dnsproxy", "k2s-proxy-network", "libvirtd", "virtqemud", "virtnetworkd"}
 
 func (d *linuxDumper) collectHost(ctx context.Context, topo *dumpTopology) {
 	host := func(name string) string { return filepath.Join("host", name) }

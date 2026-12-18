@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText:  © 2025 The K2s Authors
+// SPDX-FileCopyrightText:  © 2026 The K2s Authors
 // SPDX-License-Identifier: Apache-2.0
 
 //go:build linux
@@ -51,6 +51,7 @@ func (p *linuxNodeProvider) Add(cfg NodeAddConfig) error {
 		return errors.New("--username is required to add a node")
 	}
 	slog.Info("[Node] Adding node", "ip", cfg.IpAddress, "user", cfg.UserName, "package", cfg.NodePackagePath)
+	// runNodeScript passes --config-dir so Add.sh reads the cluster's container runtime from setup.json.
 	args := []string{
 		"--ip-address", cfg.IpAddress,
 		"--user", cfg.UserName,

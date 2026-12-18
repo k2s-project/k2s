@@ -92,11 +92,12 @@ function Invoke-TagOnNode {
     )
 
     if ($NodeInfo.OS -eq 'linux') {
+        $tagCmd = Get-LinuxContainerRuntimeImageTagCommand -SourceImage $SourceImage -TargetImage $TargetImage
         if ($NodeInfo.Kind -eq 'ControlPlane') {
-            return (Invoke-CmdOnControlPlaneViaSSHKey "sudo buildah tag $SourceImage $TargetImage 2>&1" -Retries 5).Success
+            return (Invoke-CmdOnControlPlaneViaSSHKey $tagCmd -Retries 5).Success
         }
         if ($NodeInfo.Kind -eq 'LinuxWorker') {
-            return (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo buildah tag $SourceImage $TargetImage 2>&1" -IpAddress $NodeInfo.IpAddress -UserName $NodeInfo.Username -NoLog -IgnoreErrors).Success
+            return (Invoke-CmdOnVmViaSSHKey -CmdToExecute $tagCmd -IpAddress $NodeInfo.IpAddress -UserName $NodeInfo.Username -NoLog -IgnoreErrors).Success
         }
     }
 

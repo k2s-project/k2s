@@ -12,6 +12,7 @@ source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/validation.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/crio.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/node/buildah.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/containerd.sh"
 
 registry=""
 username=""
@@ -60,6 +61,17 @@ fi
 insecure=false
 if [[ "$skip_verify" == true || "$plain_http" == true ]]; then
   insecure=true
+fi
+
+k2s_runtime_load || exit 1
+if [[ "$(k2s_runtime_name)" == containerd ]]; then
+  # CRI-O is not running on a containerd node and must not be started by a reload
+  k2s_containerd_add_registry "$registry" "$plain_http" "$skip_verify"
+  if [[ -n "$username" && -n "$password" ]]; then
+    k2s_containerd_login "$registry" "$username" "$password" "$insecure"
+    k2s_containerd_set_registry_auth "$registry" "$username" "$password"
+  fi
+  exit 0
 fi
 
 k2s_crio_add_registry "$registry" "$insecure"

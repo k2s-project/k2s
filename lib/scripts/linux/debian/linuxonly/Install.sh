@@ -9,6 +9,10 @@ export K2S_INSTALL_DIR="${K2S_INSTALL_DIR:-$(cd "$script_dir/../../../../../" &&
 export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
+
+# jq, unzip, ssh, ... are needed before the lifecycle starts; install them from the offline package when missing
+bash "$script_dir/BootstrapPrerequisites.sh"
+
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/paths.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/validation.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/command.sh"

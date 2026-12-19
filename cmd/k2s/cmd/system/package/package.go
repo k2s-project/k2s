@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -35,11 +36,14 @@ var (
 	# Creates K2s package with only specific addons
 	k2s system package --target-dir "C:\tmp" --name "k2sZipFilePackage.zip" --addons-list "ingress nginx,monitoring,logging"
 
-	# Creates K2s package with code signing (certificate and password are both required)
+	# Creates K2s package with code signing on Windows
 	k2s system package --target-dir "C:\tmp" --name "k2sZipFilePackage.zip" --certificate "path\to\cert.pfx" --password "mycertpassword"
 
-	# Creates K2s package for offline installation with code signing
+	# Creates K2s package for offline installation with code signing on Windows
 	k2s system package --target-dir "C:\tmp" --name "k2sZipFilePackage.zip" --for-offline-installation --certificate "path\to\cert.pfx" --password "mycertpassword"
+
+	# Creates a signed offline package on Linux
+	sudo k2s system package --target-dir /tmp/out --name k2s-signed.zip --for-offline-installation --certificate /path/to/cert.pfx --password "mycertpassword"
 
 	# Creates a delta package (provide full package zip paths)
 	k2s system package --delta-package --target-dir "C:\tmp" --name "k2s-delta-1.4.0-to-1.4.1.zip" --package-version-from "C:\tmp\k2s-1.4.0.zip" --package-version-to "C:\tmp\k2s-1.4.1.zip"
@@ -213,6 +217,19 @@ func systemPackage(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	if runtime.GOOS == "linux" {
+		packageConfig, err := buildSystemPackageConfig(cmd.Flags())
+		if err != nil {
+			return err
+		}
+		context := cmd.Context().Value(common.ContextKeyCmdContext).(*common.CmdContext)
+		if err := context.Providers().System.Package(packageConfig); err != nil {
+			return err
+		}
+		cmdSession.Finish()
+		return nil
+	}
+
 	systemPackageCommand, params, err := buildSystemPackageCmd(cmd.Flags())
 	if err != nil {
 		return err
@@ -268,6 +285,14 @@ func validateZipPackageFileName(name string) error {
 }
 
 func buildNodePackageConfig(flags *pflag.FlagSet) (provider.SystemPackageConfig, error) {
+	certificate, _ := flags.GetString(CertificateFlagName)
+	password, _ := flags.GetString(PasswordFlagName)
+	if certificate != "" && password == "" {
+		return provider.SystemPackageConfig{}, errors.New("password is required when using a certificate")
+	}
+	if certificate == "" && password != "" {
+		return provider.SystemPackageConfig{}, errors.New("certificate is required when providing a password")
+	}
 	targetDir := flags.Lookup(TargetDirectoryFlagName).Value.String()
 	if targetDir == "" {
 		return provider.SystemPackageConfig{}, fmt.Errorf("required flag(s) \"%s\" not set", TargetDirectoryFlagName)
@@ -287,17 +312,60 @@ func buildNodePackageConfig(flags *pflag.FlagSet) (provider.SystemPackageConfig,
 	proxy, _ := flags.GetString(ProxyFlagName)
 
 	return provider.SystemPackageConfig{
-		OutputDir:         targetDir,
-		PackageName:       zipName,
-		ForDeltaPackage:   delta,
-		BasePackagePath:   from,
-		TargetPackagePath: to,
-		NodePackage:       true,
-		OS:                osName,
-		Architecture:      architecture,
-		Proxy:             proxy,
-		IncludeGPU:        includeGPU,
-		ShowOutput:        showOutput,
+		OutputDir:           targetDir,
+		PackageName:         zipName,
+		ForDeltaPackage:     delta,
+		BasePackagePath:     from,
+		TargetPackagePath:   to,
+		NodePackage:         true,
+		CertificatePath:     certificate,
+		CertificatePassword: password,
+		OS:                  osName,
+		Architecture:        architecture,
+		Proxy:               proxy,
+		IncludeGPU:          includeGPU,
+		ShowOutput:          showOutput,
+	}, nil
+}
+
+func buildSystemPackageConfig(flags *pflag.FlagSet) (provider.SystemPackageConfig, error) {
+	targetDir, _ := flags.GetString(TargetDirectoryFlagName)
+	if targetDir == "" {
+		return provider.SystemPackageConfig{}, fmt.Errorf("required flag(s) \"%s\" not set", TargetDirectoryFlagName)
+	}
+	zipName, _ := flags.GetString(ZipPackageFileNameFlagName)
+	if zipName == "" {
+		return provider.SystemPackageConfig{}, fmt.Errorf("required flag(s) \"%s\" not set", ZipPackageFileNameFlagName)
+	}
+
+	delta, _ := flags.GetBool(DeltaPackageFlagName)
+	from, _ := flags.GetString(PackageVersionFromFlagName)
+	to, _ := flags.GetString(PackageVersionToFlagName)
+	showOutput, _ := flags.GetBool(common.OutputFlagName)
+	includeGPU, _ := flags.GetBool(nodepackage.IncludeGpuFlagName)
+	proxy, _ := flags.GetString(ProxyFlagName)
+	profile, _ := flags.GetString(ProfileFlagName)
+	addonsList, _ := flags.GetString(AddonsListFlagName)
+	certPath, _ := flags.GetString(CertificateFlagName)
+	password, _ := flags.GetString(PasswordFlagName)
+	k8sBins, _ := flags.GetString(K8sBinsFlagName)
+	forOffline, _ := flags.GetBool(ForOfflineInstallationFlagName)
+
+	return provider.SystemPackageConfig{
+		OutputDir:              targetDir,
+		PackageName:            zipName,
+		ForDeltaPackage:        delta,
+		BasePackagePath:        from,
+		TargetPackagePath:      to,
+		Proxy:                  proxy,
+		IncludeGPU:             includeGPU,
+		Profile:                profile,
+		AddonsList:             addonsList,
+		CertificatePath:        certPath,
+		CertificatePassword:    password,
+		K8sBinsPath:            k8sBins,
+		ForOfflineInstallation: forOffline,
+		ShowOutput:             showOutput,
 	}, nil
 }
 

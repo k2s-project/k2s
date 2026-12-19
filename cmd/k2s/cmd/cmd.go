@@ -57,7 +57,7 @@ func CreateRootCmd(logger *logging.Slogger) (*cobra.Command, error) {
 			// Initialize file logging before configuration and provider setup.
 			logger.SetHandlers(fileHandler).SetGlobally()
 			slog.Info("<*********************************>")
-			slog.Info("CLI invocation", "cmd", formatCLIInvocation(os.Args))
+			slog.Info("CLI invocation", "cmd", formatLoggedInvocation(cmd, os.Args))
 			slog.Debug("log level set", "level", verbosity)
 
 			// Set up full handler chain including CLI handler if requested
@@ -138,6 +138,13 @@ func formatCLIInvocation(args []string) string {
 		return strings.Join(args, " ")
 	}
 	return formatLinuxCLIInvocation(args)
+}
+
+func formatLoggedInvocation(cmd *cobra.Command, args []string) string {
+	if cmd.CommandPath() == "k2s system package" && cmd.Flags().Changed("password") {
+		return cmd.CommandPath() + " [arguments redacted]"
+	}
+	return formatCLIInvocation(args)
 }
 
 func formatLinuxCLIInvocation(args []string) string {

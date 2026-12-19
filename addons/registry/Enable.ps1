@@ -101,9 +101,9 @@ $controlPlaneHostname = Get-ConfigControlPlaneNodeHostname
 if ($StorageNode -eq $controlPlaneHostname) {
     (Invoke-CmdOnControlPlaneViaSSHKey -Timeout 2 -Retries 3 -CmdToExecute 'sudo mkdir -p /registry /registry/auth /registry/repository').Output | Write-Log
 } else {
-    $clusterDescriptor = Get-JsonContent -FilePath (Get-ClusterDescriptorFilePath)
-    $workerNode = @($clusterDescriptor.nodes) | Where-Object { $_.Name -eq $StorageNode } | Select-Object -First 1
+    $workerNode = Get-NodeConfig -NodeName $StorageNode
     if (-not $workerNode) { throw "Storage node '$StorageNode' not found in cluster descriptor" }
+    if ([string]::IsNullOrWhiteSpace($workerNode.Username)) { throw "Storage node '$StorageNode' does not have an SSH username configured (k2s.io/ssh-user)" }
     (Invoke-CmdOnVmViaSSHKey -IpAddress $workerNode.IpAddress -UserName $workerNode.Username -Timeout 2 -Retries 3 -CmdToExecute 'sudo mkdir -p /registry /registry/auth /registry/repository').Output | Write-Log
 }
 

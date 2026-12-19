@@ -27,7 +27,31 @@ K2S_NODE_USER=''
 K2S_NODE_IP=''
 K2S_NODE_KEY=''
 
+k2s_node_valid_ssh_user() {
+  [[ ${1:-} =~ ^[a-zA-Z0-9._][a-zA-Z0-9._-]*$ ]]
+}
+
+k2s_node_sanitize_proxy() {
+  local raw="${1:-}"
+  [[ -n $raw ]] || return 0
+  if [[ $raw == *"://"* ]]; then
+    local scheme="${raw%%://*}" rest="${raw#*://}"
+    if [[ $rest == *"@"* ]]; then
+      printf '%s://%s\n' "$scheme" "${rest##*@}"
+      return 0
+    fi
+  elif [[ $raw == *"@"* ]]; then
+    printf '%s\n' "${raw##*@}"
+    return 0
+  fi
+  printf '%s\n' "$raw"
+}
+
 k2s_node_configure() {
+  if ! k2s_node_valid_ssh_user "$1"; then
+    k2s_log ERROR "Invalid SSH username: $1"
+    return 1
+  fi
   K2S_NODE_USER="$1"
   K2S_NODE_IP="$2"
   K2S_NODE_KEY="$3"
@@ -47,7 +71,7 @@ k2s_node_ssh_options() {
 k2s_node_ssh() {
   local -a opts
   mapfile -t opts < <(k2s_node_ssh_options)
-  ssh "${opts[@]}" "$K2S_NODE_USER@$K2S_NODE_IP" "$@"
+  ssh "${opts[@]}" -- "$K2S_NODE_USER@$K2S_NODE_IP" "$@"
 }
 
 # Trust on first use: the worker's host key is recorded once and must match on every later call.
@@ -121,8 +145,36 @@ k2s_node_check_not_in_cluster() {
   fi
 }
 
+# Runs a command while holding '<file>.lock', the cross-process lock shared with the Go
+# (internal/os.WithFileLock) and PowerShell (Invoke-WithFileLock) writers of the same file.
+# A lock file older than 60 seconds is treated as left behind by a crashed writer.
+k2s_node_with_config_lock() {
+  local file="$1" lock="$1.lock" deadline result=0 mtime
+  shift
+  deadline=$((SECONDS + 30))
+  until (set -o noclobber; : > "$lock") 2>/dev/null; do
+    mtime=$(stat -c %Y "$lock" 2>/dev/null || echo "")
+    if [[ -n $mtime ]] && (($(date +%s) - mtime > 60)); then
+      rm -f "$lock"
+      continue
+    fi
+    if ((SECONDS >= deadline)); then
+      k2s_log ERROR "Timed out waiting for lock file $lock."
+      return 1
+    fi
+    sleep 0.1
+  done
+  "$@" || result=$?
+  rm -f "$lock"
+  return "$result"
+}
+
 # Same entry as Add-NodeConfig on a Windows host (schema: internal/core/clusterconfig).
 k2s_node_config_add() {
+  k2s_node_with_config_lock "$1" k2s_node_config_add_locked "$@"
+}
+
+k2s_node_config_add_locked() {
   local cluster_config="$1" node_name="$2" temp_file
   temp_file=$(mktemp "$cluster_config.XXXXXX") || return 1
   if ! { if [[ -f $cluster_config ]]; then cat "$cluster_config"; else printf '{}'; fi; } \
@@ -137,19 +189,197 @@ k2s_node_config_add() {
   k2s_log INFO "Node $node_name added to $cluster_config."
 }
 
-# Prints "<ip> <user>" of the node's entry; nothing if there is none.
 k2s_node_config_get() {
-  local cluster_config="$1" node_name="$2"
+  local cluster_config="$1" node_name="$2" api_json="" api_entry="" cfg_ip="" cfg_user=""
+  if command -v kubectl >/dev/null 2>&1; then
+    if api_json=$(KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl get node "$node_name" -o json 2>/dev/null); then
+      api_entry=$(jq -r '
+        if (.metadata.labels["k2s.io/managed"] // "") == "true" then
+          ([(.status.addresses // [])[] | select(.type == "InternalIP") | .address] | first // "") as $ip
+          | (.metadata.annotations["k2s.io/ssh-user"] // "") as $user
+          | if $ip != "" then "\($ip) \($user)" else empty end
+        else empty end
+      ' <<< "$api_json" 2>/dev/null || true)
+      if [[ -n $api_entry ]]; then
+        read -r cfg_ip cfg_user <<< "$api_entry"
+        if [[ -n ${cfg_user:-} ]] && ! k2s_node_valid_ssh_user "$cfg_user"; then
+          k2s_log WARN "[ClusterConfig] Ignoring invalid k2s.io/ssh-user annotation on node $node_name."
+          cfg_user=""
+        fi
+        printf '%s %s\n' "$cfg_ip" "${cfg_user:-}"
+        return 0
+      fi
+    fi
+  fi
+
   [[ -f $cluster_config ]] || return 0
   jq -r --arg name "$node_name" \
     '[(.nodes // [])[] | select((.Name // "" | ascii_downcase) == $name)] | last // empty | "\(.IpAddress // "") \(.Username // "")"' \
     "$cluster_config" || { k2s_log ERROR "Could not read $cluster_config."; return 1; }
 }
 
+k2s_node_ownership() {
+  local cluster_config="$1" node_name="$2" cached_entry="" cached_uid="" api_json="" managed="" is_cp="" node_os=""
+  if [[ -f $cluster_config ]]; then
+    cached_entry="$(jq -c --arg name "$node_name" '[(.nodes // [])[] | select((.Name // "" | ascii_downcase) == $name)] | last // empty' "$cluster_config" 2>/dev/null || true)"
+    if [[ -n $cached_entry ]]; then
+      cached_uid="$(jq -r '.Uid // ""' <<< "$cached_entry" 2>/dev/null || true)"
+    fi
+  fi
+
+  if command -v kubectl >/dev/null 2>&1; then
+    if api_json=$(KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl get node "$node_name" -o json 2>/dev/null); then
+      managed="$(jq -r '.metadata.labels["k2s.io/managed"] // ""' <<< "$api_json" 2>/dev/null || true)"
+      if [[ $managed == "true" ]]; then
+        echo "Managed"
+        return 0
+      fi
+      is_cp="$(jq -r 'if .metadata.labels | has("node-role.kubernetes.io/control-plane") then "true" else "" end' <<< "$api_json" 2>/dev/null || true)"
+      node_os="$(jq -r '(.metadata.labels["kubernetes.io/os"] // "") | ascii_downcase' <<< "$api_json" 2>/dev/null || true)"
+      if [[ $is_cp == "true" || $node_os == "windows" ]]; then
+        echo "Unmanaged"
+        return 0
+      fi
+      if [[ -n $cached_entry && -z $cached_uid ]]; then
+        echo "Legacy"
+      else
+        echo "Unmanaged"
+      fi
+      return 0
+    fi
+  fi
+
+  if [[ -n $cached_entry ]]; then
+    echo "LegacyAbsent"
+  else
+    echo "NotFound"
+  fi
+}
+
+k2s_node_set_metadata() {
+  local node_name="$1" node_type="${2:-HOST}" ssh_user="${3:-}" proxy="${4:-}"
+  KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl label node "$node_name" \
+    "k2s.io/managed=true" "k2s.io/node-type=$node_type" --overwrite >/dev/null 2>&1 || return 1
+  local annotate_args=()
+  if [[ -n $ssh_user ]] && k2s_node_valid_ssh_user "$ssh_user"; then
+    annotate_args+=("k2s.io/ssh-user=$ssh_user")
+  fi
+  local sanitized_proxy=""
+  sanitized_proxy="$(k2s_node_sanitize_proxy "$proxy")"
+  [[ -n $sanitized_proxy ]] && annotate_args+=("k2s.io/proxy=$sanitized_proxy")
+  if [[ ${#annotate_args[@]} -gt 0 ]]; then
+    KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl annotate node "$node_name" \
+      "${annotate_args[@]}" --overwrite >/dev/null 2>&1 || return 1
+  fi
+}
+
+k2s_node_publish_cluster_info() {
+  local cfg_file="$K2S_INSTALL_DIR/cfg/config.json"
+  [[ -f $cfg_file ]] || return 0
+  command -v kubectl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
+
+  local cp_cidr pod_cidr svc_cidr mirrors_json flannel_backend host_ip
+  cp_cidr="$(jq -r '.smallsetup.masterNetworkCIDR // empty' "$cfg_file")"
+  pod_cidr="$(jq -r '.smallsetup.podNetworkCIDR // empty' "$cfg_file")"
+  svc_cidr="$(jq -r '.smallsetup.servicesCIDR // empty' "$cfg_file")"
+  mirrors_json="$(jq -c '.smallsetup.mirrorRegistries // []' "$cfg_file")"
+  flannel_backend="$(k2s_node_flannel_backend 2>/dev/null || echo 'vxlan')"
+  host_ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "src") { print $(i + 1); exit } }' || true)"
+
+  local args=(create configmap k2s-cluster-info -n kube-public --dry-run=client -o yaml)
+  [[ -n $host_ip ]] && args+=(--from-literal="hostIP=$host_ip")
+  [[ -n $cp_cidr ]] && args+=(--from-literal="controlPlaneCIDR=$cp_cidr")
+  [[ -n $pod_cidr ]] && args+=(--from-literal="clusterPodCIDR=$pod_cidr")
+  [[ -n $svc_cidr ]] && args+=(--from-literal="servicesCIDR=$svc_cidr")
+  [[ -n $flannel_backend ]] && args+=(--from-literal="flannelBackend=$flannel_backend")
+  [[ -n $mirrors_json ]] && args+=(--from-literal="mirrorRegistries=$mirrors_json")
+
+  KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl "${args[@]}" 2>/dev/null \
+    | KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl apply -f - >/dev/null 2>&1 || return 0
+
+  KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl apply -f - >/dev/null 2>&1 <<'EOF' || true
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: k2s:bootstrap-cluster-info
+  namespace: kube-public
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  resourceNames: ["k2s-cluster-info"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: k2s:bootstrap-cluster-info
+  namespace: kube-public
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: k2s:bootstrap-cluster-info
+subjects:
+- kind: User
+  name: system:anonymous
+  apiGroup: rbac.authorization.k8s.io
+- kind: Group
+  name: system:unauthenticated
+  apiGroup: rbac.authorization.k8s.io
+- kind: Group
+  name: system:bootstrappers:kubeadm:default-node-token
+  apiGroup: rbac.authorization.k8s.io
+EOF
+  k2s_log INFO "[ClusterConfig] Published kube-public/k2s-cluster-info ConfigMap for self-joining nodes."
+}
+
+k2s_node_migrate_legacy_config() {
+  local cluster_config="$1"
+  [[ -f $cluster_config ]] || return 0
+  command -v kubectl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1 || return 0
+
+  local entry name node_type user proxy recorded_uid node_json live_uid is_cp node_os existing_managed existing_user
+  while IFS= read -r entry; do
+    [[ -n $entry ]] || continue
+    name="$(jq -r '(.Name // "") | ascii_downcase' <<<"$entry")"
+    [[ -n $name ]] || continue
+    recorded_uid="$(jq -r '.Uid // ""' <<<"$entry")"
+    node_json="$(KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl get node "$name" -o json 2>/dev/null || true)"
+    [[ -n $node_json ]] || continue
+    live_uid="$(jq -r '.metadata.uid // ""' <<<"$node_json")"
+    is_cp="$(jq -r 'if .metadata.labels | has("node-role.kubernetes.io/control-plane") then "true" else "" end' <<<"$node_json")"
+    node_os="$(jq -r '(.metadata.labels["kubernetes.io/os"] // "") | ascii_downcase' <<<"$node_json")"
+    if [[ $is_cp == "true" || $node_os == "windows" || ( -n $recorded_uid && $recorded_uid != "$live_uid" ) ]]; then
+      continue
+    fi
+    node_type="$(jq -r '.NodeType // "HOST"' <<<"$entry")"
+    user="$(jq -r '.Username // ""' <<<"$entry")"
+    proxy="$(jq -r '.Proxy // ""' <<<"$entry")"
+    existing_managed="$(jq -r '.metadata.labels["k2s.io/managed"] // ""' <<<"$node_json")"
+    existing_user="$(jq -r '.metadata.annotations["k2s.io/ssh-user"] // ""' <<<"$node_json")"
+    if [[ $existing_managed == 'true' && ( -z $user || -n $existing_user ) ]]; then
+      continue
+    fi
+    if k2s_node_set_metadata "$name" "$node_type" "$user" "$proxy"; then
+      k2s_log INFO "[ClusterConfig] Migrated legacy cluster.json metadata for node '$name' to Kubernetes Node labels/annotations."
+    fi
+  done < <(jq -c '(.nodes // [])[]' "$cluster_config" 2>/dev/null || true)
+}
+
+# Removes the node's entry and tombstones its UIDs (the optional live UID captured before the node
+# was deleted, and the cached one) in removedUids, so a racing cache refresh cannot reinsert it.
 k2s_node_config_remove() {
-  local cluster_config="$1" node_name="$2" temp_file
+  [[ -f $1 ]] || return 0
+  k2s_node_with_config_lock "$1" k2s_node_config_remove_locked "$@"
+}
+
+k2s_node_config_remove_locked() {
+  local cluster_config="$1" node_name="$2" live_uid="${3:-}" temp_file
   temp_file=$(mktemp "$cluster_config.XXXXXX") || return 1
-  if ! jq --arg name "$node_name" '.nodes = [(.nodes // [])[] | select((.Name // "" | ascii_downcase) != $name)]' \
+  if ! jq --arg name "$node_name" --arg uid "$live_uid" '
+    ([(.nodes // [])[] | select((.Name // "" | ascii_downcase) == $name) | .Uid // empty] + [$uid]) as $uids
+    | .removedUids = (((.removedUids // []) + [$uids[] | select(. != "")]) | reduce .[] as $u ([]; if index([$u]) then . else . + [$u] end) | .[-50:])
+    | if (.removedUids | length) == 0 then del(.removedUids) else . end
+    | .nodes = [(.nodes // [])[] | select((.Name // "" | ascii_downcase) != $name)]' \
     "$cluster_config" > "$temp_file"; then
     rm -f "$temp_file"
     k2s_log ERROR "Could not remove node $node_name from $cluster_config."

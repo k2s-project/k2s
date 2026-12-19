@@ -43,7 +43,7 @@ The repository delivers:
 All Go code is a single module (`github.com/k2s-project/k2s`, see `go.mod`) rooted at the repository root — there is no separate `k2s/` source folder.
 
 - `cmd/k2s/` CLI: `main.go`, commands in `cmd/k2s/cmd/<command>/` (addons, image, install, node, start, status, stop, system, uninstall, version), shared command code in `cmd/k2s/cmd/common/`, logging in `cmd/k2s/utils/logging/`.
-- `cmd/<tool>/` supporting executables (`httpproxy`, `vfprules`, `bridge`, `l4proxy`, `cplauncher`, `devgon`, `cloudinitisobuilder`, `yaml2json`, `zap`) and container-image components (`pause`, `login`, `clusterip-webhook`, `linkerdinit`, `linkerdproxyidentity`).
+- `cmd/<tool>/` supporting executables (`httpproxy`, `vfprules`, `nodereconciler`, `bridge`, `l4proxy`, `cplauncher`, `devgon`, `cloudinitisobuilder`, `yaml2json`, `zap`) and container-image components (`pause`, `login`, `clusterip-webhook`, `linkerdinit`, `linkerdproxyidentity`).
 - `internal/` shared Go packages (see `internal/README.md`):
   - `provider/` platform-agnostic interfaces + build-tagged `*_windows.go` / `*_linux.go` implementations.
   - `core/`, `contracts/` domain logic and shared models; `providers/` adapters (`powershell`, `bash`, `kubectl`, `k8s`, `ssh`, `kubeconfig`, `http`, `acl`, `osusers`).

@@ -28,6 +28,12 @@ $ErrorActionPreference = 'Stop'
 $installationPath = Get-KubePath
 Set-Location $installationPath
 
+$k8sFormattedNodeName = $NodeName.ToLower()
+$ownership = Test-IsManagedOrLegacyNode -NodeName $k8sFormattedNodeName
+if ($ownership -eq 'Unmanaged') {
+    throw "Refusing to remove node '$k8sFormattedNodeName': it is not a K2s-managed additional worker node."
+}
+
 $node = Get-NodeConfig -NodeName $NodeName
 
 if ($null -ne $node) {
@@ -40,25 +46,21 @@ if ($null -ne $node) {
     }
 }
 
-if ($UserName -eq '' -or $IpAddress -eq '') {
-   Write-Log "[WARN] Cannot remove the node without Username and IpAddress."
-   return
+if ($ownership -eq 'NotFound' -and [string]::IsNullOrWhiteSpace($UserName) -and [string]::IsNullOrWhiteSpace($IpAddress)) {
+    throw "Node '$k8sFormattedNodeName' was not found in the Kubernetes API or cluster.json. Pass --ip-addr and --username to clean up an orphaned node."
 }
 
-# check if the computer is already part of the cluster
-$k8sFormattedNodeName = $NodeName.ToLower()
-$clusterState = (Invoke-Kubectl -Params @('get', 'nodes', '-o', 'wide')).Output
-if ($clusterState -notmatch $k8sFormattedNodeName) {
-    Write-Log "The node '$k8sFormattedNodeName' is not part of the cluster."
+$isNodeReachable = $false
+if (-not [string]::IsNullOrWhiteSpace($UserName) -and -not [string]::IsNullOrWhiteSpace($IpAddress)) {
+    $connectionCheck = (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'which ls' -UserName $UserName -IpAddress $IpAddress)
+    $isNodeReachable = $connectionCheck.Success
+    if (!$isNodeReachable) {
+        Write-Log "[WARN] Cannot connect to the computer with IP address '$IpAddress'. The node/VM may already be deleted. Proceeding with cluster-side cleanup only." -Console
+    }
+} else {
+    Write-Log "[WARN] SSH Username or IpAddress not available for '$NodeName' (e.g., self-joined node). Proceeding with cluster-side and host-route cleanup only." -Console
 }
 
-$connectionCheck = (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'which ls' -UserName $UserName -IpAddress $IpAddress)
-$isNodeReachable = $connectionCheck.Success
-if (!$isNodeReachable) {
-    Write-Log "[WARN] Cannot connect to the computer with IP address '$IpAddress'. The node/VM may already be deleted. Proceeding with cluster-side cleanup only." -Console
-}
-
-$k8sFormattedNodeName = $NodeName.ToLower()
 if ($isNodeReachable) {
     $actualHostname = (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'echo $(hostname)' -UserName $UserName -IpAddress $IpAddress).Output
     if ($k8sFormattedNodeName -ne $actualHostname.ToLower()) {
@@ -66,7 +68,17 @@ if ($isNodeReachable) {
     }
 
     Write-Log 'Stop the worker node'
-    & "$PSScriptRoot\Stop.ps1" -AdditionalHooksDir $AdditionalHooksDir -ShowLogs:$ShowLogs -SkipHeaderDisplay:$SkipHeaderDisplay -NodeName $NodeName
+    try {
+        & "$PSScriptRoot\Stop.ps1" -AdditionalHooksDir $AdditionalHooksDir -ShowLogs:$ShowLogs -SkipHeaderDisplay:$SkipHeaderDisplay -NodeName $NodeName
+    } catch {
+        Write-Log "[WARN] Stop step during remove for '$NodeName' reported: $($_.Exception.Message). Continuing with node cleanup." -Console
+    }
+} else {
+    try {
+        Stop-LinuxWorkerNode -NodeName $k8sFormattedNodeName -AdditionalHooksDir $AdditionalHooksDir -SkipHeaderDisplay:$SkipHeaderDisplay
+    } catch {
+        Write-Log "[WARN] Host route/VFP cleanup during remove for '$NodeName' reported: $($_.Exception.Message)"
+    }
 }
 
 $workerNodeParams = @{

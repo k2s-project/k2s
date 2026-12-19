@@ -148,6 +148,7 @@ fi
 k2s_node_join
 k2s_node_wait_registered "$node_name"
 k2s_node_label_worker "$node_name"
+k2s_node_set_metadata "$node_name" "HOST" "$user_name" "$proxy"
 if [[ $gpu_ready == true ]]; then
   k2s_node_gpu_label "$node_name" "$gpu_platform" \
     || k2s_log WARN "[GPU] Node $node_name was not labeled as GPU node; the NVIDIA device plugin is not scheduled on it."

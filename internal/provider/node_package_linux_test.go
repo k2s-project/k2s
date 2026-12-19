@@ -6,6 +6,7 @@
 package provider
 
 import (
+	"archive/zip"
 	"context"
 	"os"
 	"os/exec"
@@ -354,5 +355,49 @@ func TestRestoreFilesRestoresSymlinks(t *testing.T) {
 	}
 	if info.Mode().Perm() != 0o640 {
 		t.Fatalf("restored symlink target mode = %o, want %o", info.Mode().Perm(), 0o640)
+	}
+}
+
+func TestBuildZipSourcesIncludesSingleFileAndPreservesExecBit(t *testing.T) {
+	dir := t.TempDir()
+	scriptsDir := filepath.Join(dir, "scripts")
+	if err := os.MkdirAll(scriptsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hardenPath := filepath.Join(scriptsDir, "harden-node.sh")
+	if err := os.WriteFile(hardenPath, []byte("#!/usr/bin/env bash\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	joinScriptPath := filepath.Join(dir, "join-k2s-node.sh")
+	if err := os.WriteFile(joinScriptPath, []byte("#!/usr/bin/env bash\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	zipPath := filepath.Join(dir, "node.zip")
+	if err := buildZipSources(context.Background(), zipPath,
+		zipSource{prefix: "scripts", root: scriptsDir},
+		zipSource{prefix: "join-k2s-node.sh", root: joinScriptPath},
+	); err != nil {
+		t.Fatalf("buildZipSources() failed: %v", err)
+	}
+
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+
+	modes := map[string]os.FileMode{}
+	for _, f := range zr.File {
+		modes[f.Name] = f.Mode().Perm()
+	}
+	for _, want := range []string{"join-k2s-node.sh", "scripts/harden-node.sh"} {
+		mode, ok := modes[want]
+		if !ok {
+			t.Fatalf("expected %q in zip, got entries: %v", want, modes)
+		}
+		if mode&0o111 == 0 {
+			t.Fatalf("expected %q to keep executable bit, got mode %o", want, mode)
+		}
 	}
 }

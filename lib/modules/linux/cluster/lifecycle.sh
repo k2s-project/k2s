@@ -276,6 +276,10 @@ k2s_install_cluster() {
   k2s_save_resolver || return 1
   k2s_dns_start || { k2s_restore_resolver; return 1; }
   k2s_windows_worker_install || return $?
+  if [[ -f "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh" ]]; then
+    source "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh"
+    k2s_node_publish_cluster_info || k2s_log WARN '[ClusterConfig] Could not publish kube-public/k2s-cluster-info ConfigMap.'
+  fi
   jq -n --arg v "$K2S_VERSION" --arg n "$K2S_CLUSTER_NAME" --arg h "$K2S_CONTROL_PLANE_HOSTNAME" --argjson linux_only "$K2S_LINUX_ONLY" '{SetupType:"k2s",LinuxOnly:$linux_only,Version:$v,ClusterName:$n,ControlPlaneNodeHostname:$h,WSL:false}' > "$K2S_CONFIG_DIR/setup.json"; chmod 644 "$K2S_CONFIG_DIR/setup.json"
 }
 
@@ -297,6 +301,11 @@ k2s_start_cluster() {
   done
   k2s_dns_start
   [[ "$K2S_LINUX_ONLY" == true || "$start_worker" != true ]] || k2s_windows_worker_start
+  if [[ -f "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh" ]]; then
+    source "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh"
+    k2s_node_publish_cluster_info || k2s_log WARN '[ClusterConfig] Could not publish kube-public/k2s-cluster-info ConfigMap.'
+    k2s_node_migrate_legacy_config "$K2S_CONFIG_DIR/cluster.json" || true
+  fi
 }
 
 k2s_stop_cluster() {

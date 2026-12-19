@@ -105,7 +105,21 @@ for cloud_init_result in 1 124; do
     if grep -Fq 'controlled package operations remain available' "$TEST_DIR/cloud-init-output"; then exit 1; fi
     pass "cloud-init failure $cloud_init_result stops preparation"
 done
+cloud_init_result=1
+K2S_INVOKED_FROM_CLOUD_INIT=true prepare_node > "$TEST_DIR/cloud-init-output"
+grep -Fq 'Running from cloud-init; not waiting for cloud-init to finish' "$TEST_DIR/cloud-init-output"
+if grep -Fq 'cloud-init diagnostic fixture' "$TEST_DIR/cloud-init-output"; then exit 1; fi
+pass 'preparation from cloud-init does not wait for cloud-init itself'
 unset -f timeout cloud-init
+systemctl() {
+    case "$*" in
+        'show cloud-final.service --property=ActiveState --value') printf 'activating\n' ;;
+        *) printf 'inactive\n' ;;
+    esac
+}
+K2S_INVOKED_FROM_CLOUD_INIT=true wait_for_package_work 0
+if wait_for_package_work 0 >/dev/null 2>&1; then exit 1; fi
+pass 'package wait ignores the running cloud-final unit only when invoked from cloud-init'
 
 ROOT="$TEST_DIR/node root"
 DOC="$ROOT/usr/share/doc"

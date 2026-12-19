@@ -43,6 +43,8 @@ if ($HideHeaders -eq $false) {
     Write-Log 'Stopping Linux-only K2s'
 }
 
+Stop-NodeReconcilerService
+
 Invoke-Hook -HookName 'BeforeStopK8sNetwork' -AdditionalHooksDir $AdditionalHooksDir
 
 Invoke-Hook -HookName 'AfterStopK8sNetwork' -AdditionalHooksDir $AdditionalHooksDir

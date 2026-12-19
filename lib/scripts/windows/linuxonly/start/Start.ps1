@@ -44,6 +44,8 @@ $controlPlaneParams = @{
 Write-Log 'Waiting for control-plane pods to be ready'
 Wait-ForControlPlanePodsReady
 
+Invoke-PostClusterSelfJoinSetup -MigrateLegacyConfig
+
 Invoke-Hook -HookName 'BeforeStartK8sNetwork' -AdditionalHooksDir $AdditionalHooksDir
 
 Invoke-AddonsHooks -HookType 'AfterStart'

@@ -388,6 +388,13 @@ func buildZipSources(ctx context.Context, destZipPath string, sources ...zipSour
 }
 
 func zipDir(ctx context.Context, zw *zip.Writer, srcRoot, destPrefix string) error {
+	srcInfo, err := os.Stat(srcRoot)
+	if err != nil {
+		return err
+	}
+	if !srcInfo.IsDir() {
+		return zipSingleFile(zw, srcRoot, srcInfo, filepath.ToSlash(destPrefix))
+	}
 	return filepath.Walk(srcRoot, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -403,18 +410,28 @@ func zipDir(ctx context.Context, zw *zip.Writer, srcRoot, destPrefix string) err
 			return err
 		}
 		destPath := filepath.ToSlash(filepath.Join(destPrefix, rel))
-		w, err := zw.Create(destPath)
-		if err != nil {
-			return err
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		_, err = io.Copy(w, f)
-		return err
+		return zipSingleFile(zw, path, info, destPath)
 	})
+}
+
+func zipSingleFile(zw *zip.Writer, path string, info os.FileInfo, destPath string) error {
+	header, err := zip.FileInfoHeader(info)
+	if err != nil {
+		return err
+	}
+	header.Name = destPath
+	header.Method = zip.Deflate
+	w, err := zw.CreateHeader(header)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(w, f)
+	return err
 }
 
 func snapshotFiles(paths []string) ([]fileSnapshot, error) {
@@ -760,10 +777,16 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 	// written: a partial zip left at zipTarget after a failed/interrupted run would
 	// otherwise be mistaken for a finished package by the "already exists" check above
 	// on the next invocation.
-	if err := buildZipSources(buildCtx, zipTarget,
-		zipSource{prefix: "packages", root: filepath.Join(stagingDir, "packages")},
-		zipSource{prefix: "images", root: imagesDir},
-	); err != nil {
+	sources := []zipSource{
+		{prefix: "packages", root: filepath.Join(stagingDir, "packages")},
+		{prefix: "images", root: imagesDir},
+		{prefix: "scripts", root: scriptsDir},
+	}
+	joinScriptPath := filepath.Join(installDir, "lib", "scripts", "windows", "host", "system", "package", "scripts", "join-k2s-node.sh")
+	if _, err := os.Stat(joinScriptPath); err == nil {
+		sources = append(sources, zipSource{prefix: "join-k2s-node.sh", root: joinScriptPath})
+	}
+	if err := buildZipSources(buildCtx, zipTarget, sources...); err != nil {
 		return err
 	}
 

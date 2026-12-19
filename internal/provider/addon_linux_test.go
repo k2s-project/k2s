@@ -161,7 +161,8 @@ const (
 
 // importFixture is an installation with the real Import-Addon.sh and stubs for everything outside of
 // the host: Import-Image.sh records the archives handed to it (an archive with the content 'broken'
-// makes it fail), kubectl reports the nodes of K2S_TEST_READY_NODES ('*' for all) as Ready, and ssh/scp
+// makes it fail), kubectl reports the nodes of K2S_TEST_READY_NODES ('*' for all) as Ready (and returns
+// K2S_TEST_NODE_JSON, if set, for 'kubectl get node <name> -o json'), and ssh/scp
 // record what is done on an additional node; commands matching K2S_TEST_SSH_FAIL and every copy with
 // K2S_TEST_SCP_FAIL set fail.
 type importFixture struct {
@@ -193,6 +194,7 @@ func newImportFixture(t *testing.T) *importFixture {
 
 	stubs := t.TempDir()
 	writeExecutable(t, filepath.Join(stubs, "kubectl"), `#!/bin/sh
+if [ -n "$K2S_TEST_NODE_JSON" ] && [ "$4 $5" = "-o json" ]; then printf '%s' "$K2S_TEST_NODE_JSON"; exit 0; fi
 printf '%s\n' "$3" >> "$K2S_TEST_RECORD_DIR/readiness-checks"
 case ",$K2S_TEST_READY_NODES," in
   *",*,"* | *",$3,"*) printf True ;;
@@ -221,6 +223,7 @@ if [ -n "$K2S_TEST_SSH_FAIL" ] && printf '%s' "$command" | grep -Eq "$K2S_TEST_S
 	t.Setenv("K2S_TEST_READY_NODES", "*")
 	t.Setenv("K2S_TEST_SSH_FAIL", "")
 	t.Setenv("K2S_TEST_SCP_FAIL", "")
+	t.Setenv("K2S_TEST_NODE_JSON", "")
 	return fixture
 }
 
@@ -838,6 +841,34 @@ func TestImport_RejectsNodesThatCannotReceiveImagesBeforeAnyChange(t *testing.T)
 			}
 			if len(fixture.recorded(t, "commands")) != 0 || len(fixture.recorded(t, "copied")) != 0 || len(fixture.importedImages(t)) != 0 {
 				t.Fatal("images were imported although the nodes were rejected")
+			}
+		})
+	}
+}
+
+func TestImport_RejectsCachedDescriptorForLiveUnmanagedNode(t *testing.T) {
+	for name, test := range map[string]struct{ descriptor, nodeJSON string }{
+		"replacement of a cached managed node": {
+			descriptor: `{"Name":"Worker-1","Uid":"old-uid","IpAddress":"172.19.1.50","Username":"worker","OS":"linux"}`,
+			nodeJSON:   `{"metadata":{"name":"worker-1","uid":"new-uid","labels":{"kubernetes.io/os":"linux"}}}`,
+		},
+		"control-plane node": {
+			descriptor: linuxWorkerDescriptor,
+			nodeJSON:   `{"metadata":{"name":"worker-1","uid":"cp-uid","labels":{"kubernetes.io/os":"linux","node-role.kubernetes.io/control-plane":""}}}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newImportFixture(t)
+			writeClusterDescriptor(t, fixture, test.descriptor)
+			t.Setenv("K2S_TEST_NODE_JSON", test.nodeJSON)
+
+			err := fixture.provider.Import(AddonImportConfig{ArtifactFile: writeArtifact(t, certManagerAddon(t, "ingress", "nginx", "")), Nodes: "worker-1"})
+
+			if err == nil || !strings.Contains(err.Error(), "was not found in the cluster") {
+				t.Fatalf("expected the cached descriptor to be rejected, got: %v", err)
+			}
+			if copied := fixture.recorded(t, "copied"); len(copied) != 0 {
+				t.Fatalf("copied = %q, want nothing sent to the cached SSH target", copied)
 			}
 		})
 	}

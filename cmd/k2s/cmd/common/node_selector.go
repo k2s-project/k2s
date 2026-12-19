@@ -4,17 +4,48 @@
 package common
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/k2s-project/k2s/cmd/k2s/utils"
-	"github.com/k2s-project/k2s/internal/core/clusterconfig"
 	contracts "github.com/k2s-project/k2s/internal/contracts/config"
+	"github.com/k2s-project/k2s/internal/core/clusterconfig"
+	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/host"
 )
+
+// resolveLocalKubeconfigPath prefers the root-owned kubeadm admin kubeconfig of a native Linux
+// control plane, because the user-level kubeconfig may be stale or point to a different cluster
+// and would silently select a cluster.json fallback. Windows hosts have no admin.conf.
+func resolveLocalKubeconfigPath(configuredPath string) string {
+	candidates := []string{
+		linuxAdminKubeconfigPath,
+		strings.TrimSpace(configuredPath),
+	}
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return configuredPath
+}
+
+func ReadClusterConfig(cmdCtx *CmdContext) (*clusterconfig.Cluster, error) {
+	configured := filepath.Join(cmdCtx.Config().Host().KubeConfig().CurrentDir(), definitions.KubeconfigName)
+	kubeconfigPath := resolveLocalKubeconfigPath(configured)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return clusterconfig.ReadFromKubeconfigOrCache(ctx, kubeconfigPath, cmdCtx.Config().Host().K2sSetupConfigDir())
+}
 
 // ParseNodeSelector reads the nodes/node flags (identified by nodeFlagName and nodesFlagName) and
 // returns the trimmed node name(s) (empty when not set). When both flags are specified, the
@@ -58,10 +89,15 @@ func IsNodeSelectorEmpty(selector string) bool {
 	return true
 }
 
-// ValidateNodeSelector validates a node selector against the runtime configuration
-// and any external Linux worker nodes recorded in cluster.json.
 func ValidateNodeSelector(nodeSelector string, runtimeConfig *contracts.K2sRuntimeConfig) error {
-	clusterCfg, _ := clusterconfig.Read(host.K2sConfigDir())
+	configured := ""
+	if homeDir, err := os.UserHomeDir(); err == nil {
+		configured = filepath.Join(homeDir, ".kube", definitions.KubeconfigName)
+	}
+	kubeconfigPath := resolveLocalKubeconfigPath(configured)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	clusterCfg, _ := clusterconfig.ReadFromKubeconfigOrCache(ctx, kubeconfigPath, host.K2sConfigDir())
 	return validateNodeSelectorWithClusterConfig(nodeSelector, runtimeConfig, clusterCfg)
 }
 

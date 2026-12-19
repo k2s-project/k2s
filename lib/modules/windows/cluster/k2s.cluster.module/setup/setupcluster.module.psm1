@@ -1025,7 +1025,11 @@ function Remove-LinuxNode {
 
     # Use --force --grace-period=0 --timeout=60s to avoid hanging on NotReady nodes
     (Invoke-Kubectl -Params @('drain', "$NodeName", '--ignore-daemonsets', '--delete-emptydir-data', '--force', '--grace-period=0', '--timeout=60s')).Output | ForEach-Object { "$_" } | Write-Log
-    (Invoke-Kubectl -Params @('delete', 'node', "$NodeName", '--ignore-not-found')).Output | ForEach-Object { "$_" } | Write-Log
+    $deleteResult = Invoke-Kubectl -Params @('delete', 'node', "$NodeName", '--ignore-not-found')
+    $deleteResult.Output | ForEach-Object { "$_" } | Write-Log
+    if (-not $deleteResult.Success) {
+        throw "Failed to delete node '$NodeName' from Kubernetes API: $($deleteResult.Output -join ' ')"
+    }
     
     # delete control plane route only if it exists and is not a connected/kernel route
     $controlPlaneCIDR = Get-ConfiguredControlPlaneCIDR

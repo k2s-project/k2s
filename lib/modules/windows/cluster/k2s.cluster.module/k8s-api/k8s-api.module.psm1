@@ -240,6 +240,19 @@ function Get-PodStatus {
                 $status = $containerStatus.state.PSobject.Properties.Value.reason
             }
         }
+
+        if ($readyCount -lt $JsonNode.spec.containers.Count) {
+            Write-Log 'Not all containers are ready'
+
+            $isRunning = $false
+        }
+
+        $podReadyCondition = $JsonNode.status.conditions | Where-Object { $_.type -eq 'Ready' } | Select-Object -First 1
+        if ($null -eq $podReadyCondition -or $podReadyCondition.status -ne 'True') {
+            Write-Log 'Pod Ready condition is not True'
+
+            $isRunning = $false
+        }
     }
     else {
         $isRunning = $false
@@ -451,11 +464,11 @@ function Write-Pods {
     $isAPodNotRunning = $Pods.Where({ $_.IsRunning -ne $true }, 'First').Count -gt 0
 
     if ($isAPodNotRunning -eq $true) {
-        Write-Warning 'Some essential pods are not running'
+        Write-Warning 'Some essential pods are not ready'
     }
     else {
         [console]::ForegroundColor = 'green';
-        Write-Output 'All essential pods are running'
+        Write-Output 'All essential pods are ready'
         [console]::ForegroundColor = $defaultColor;
     }
 }

@@ -20,6 +20,8 @@ import (
 	"strings"
 	"time"
 
+	contracts "github.com/k2s-project/k2s/internal/contracts/config"
+	"github.com/k2s-project/k2s/internal/core/config"
 	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/logging"
 	"github.com/k2s-project/k2s/test/framework/k2s/addons"
@@ -158,6 +160,7 @@ func Setup(ctx context.Context, args ...any) *K2sTestSuite {
 	}
 
 	if noSetupInstalled {
+		expectNoSetupInstalled(setupInfo)
 		GinkgoWriter.Println("Test Suite configured for runs without K2s being installed")
 		return testSuite
 	}
@@ -297,6 +300,16 @@ func (s *K2sTestSuite) HttpClient(tlsConfig ...*tls.Config) *http.ResilientHttpC
 func (s *K2sTestSuite) StatusChecker() *k2s.StatusChecker {
 	Expect(s.statusChecker).ToNot(BeNil())
 	return s.statusChecker
+}
+
+// expectNoSetupInstalled fails the suite if a K2s installation exists, protecting it from no-setup tests that modify or delete setup state.
+func expectNoSetupInstalled(setupInfo *k2s.SetupInfo) {
+	configDir := setupInfo.Config.Host().K2sSetupConfigDir()
+
+	_, err := config.ReadRuntimeConfig(configDir)
+	if !errors.Is(err, contracts.ErrSystemNotInstalled) {
+		Fail(fmt.Sprintf("K2s installation detected in '%s' (%v); suites requiring no setup must not run against an existing installation", configDir, err))
+	}
 }
 
 func (s *K2sTestSuite) expectSystemState(ctx context.Context, systemState expectedSystemStateType, ensureAddonsAreDisabled bool) {

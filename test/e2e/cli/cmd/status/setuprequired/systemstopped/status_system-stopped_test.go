@@ -5,6 +5,7 @@ package systemstopped
 import (
 	"context"
 	"encoding/json"
+	"runtime"
 
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/status"
 
@@ -17,11 +18,13 @@ import (
 	"github.com/k2s-project/k2s/test/framework/regex"
 )
 
+const linuxApiServerIssue = "Kubernetes API server is not reachable"
+
 var suite *framework.K2sTestSuite
 
 func TestStatus(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "status CLI Command Acceptance Tests", Label("cli", "status", "acceptance", "setup-required", "invasive", "setup=k2s", "system-stopped"))
+	RunSpecs(t, "status CLI Command Acceptance Tests", Label("cli", "status", "acceptance", "setup-required", "invasive", "setup=k2s", "system-stopped", "linux-host"))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {
@@ -53,6 +56,11 @@ var _ = Describe("status", Ordered, func() {
 		})
 
 		It("states that system is not running with details about what is not running", func(ctx context.Context) {
+			if runtime.GOOS == "linux" {
+				Expect(output).To(SatisfyAll(ContainSubstring("The system is stopped."), ContainSubstring(linuxApiServerIssue)))
+				return
+			}
+
 			// TODO: cater to multiple nodes
 			Expect(output).To(SatisfyAll(ContainSubstring("The system is stopped."),
 				ContainSubstring("control-plane 'kubemaster' not running, state is 'Off' (VM)"),
@@ -82,6 +90,11 @@ var _ = Describe("status", Ordered, func() {
 		})
 
 		It("states that system is not running with details about what is not running", func(ctx context.Context) {
+			if runtime.GOOS == "linux" {
+				Expect(output).To(SatisfyAll(ContainSubstring("The system is stopped."), ContainSubstring(linuxApiServerIssue)))
+				return
+			}
+
 			// TODO: cater to multiple nodes
 			Expect(output).To(SatisfyAll(ContainSubstring("The system is stopped."),
 				ContainSubstring("control-plane 'kubemaster' not running, state is 'Off' (VM)"),
@@ -108,6 +121,12 @@ var _ = Describe("status", Ordered, func() {
 
 		It("contains running state", func() {
 			Expect(status.RunningState.IsRunning).To(BeFalse())
+
+			if runtime.GOOS == "linux" {
+				Expect(status.RunningState.Issues).To(ContainElement(ContainSubstring(linuxApiServerIssue)))
+				return
+			}
+
 			Expect(status.RunningState.Issues).To(ContainElements(
 				ContainSubstring("not running, state is 'Off' (VM)"),
 				ContainSubstring("'flanneld' not running (service)"),

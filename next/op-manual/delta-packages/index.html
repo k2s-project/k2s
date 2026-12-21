@@ -3881,6 +3881,7 @@ SPDX-License-Identifier: Apache-2.0
 <a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="go">    -c path\to\cert.pfx `</span>
 <a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="go">    -w mycertpassword</span>
 </code></pre></div>
+<p>On Linux, system and node deltas can use <code>--certificate</code> and <code>--password</code> to sign included Windows and Linux files. The ZIP and checksum manifest are not signed; see <a href="../code-signing/#sign-a-linux-system-delta">Linux package signing</a> for verification and trust requirements. Linux host system upgrade remains unsupported.</p>
 <h2 id="delta-package-contents">Delta Package Contents</h2>
 <p>After creation, the delta package contains:</p>
 <div class="highlight"><span class="filename">Text Only</span><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>k2s-delta-v1.4.0-to-v1.5.0.zip
@@ -4014,6 +4015,7 @@ SPDX-License-Identifier: Apache-2.0
 </table>
 <h3 id="node-delta-package">Node Delta Package</h3>
 <p>A node delta package contains only the Debian packages and container images that changed between two node package versions — significantly reducing transfer size for incremental upgrades.</p>
+<p>On a Linux host, an image counts as changed when the OCI manifest digest in its archive differs, not when the archive bytes differ, because exporting the same image twice yields different archive files. An archive without a readable manifest digest is compared by its SHA-256 file hash.</p>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="go">k2s system package --node-package --delta-package `</span>
 <a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="go">  --package-version-from C:\packages\debian13-node-v1.7.0.zip `</span>
 <a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="go">  --package-version-to C:\packages\debian13-node-v1.8.0.zip `</span>
@@ -4021,6 +4023,7 @@ SPDX-License-Identifier: Apache-2.0
 <a id="__codelineno-8-5" name="__codelineno-8-5" href="#__codelineno-8-5"></a><span class="go">  -n debian13-node-delta-v1.7.0-to-v1.8.0.zip</span>
 </code></pre></div>
 <p>The <code>--os</code> flag is optional in delta mode — the <abbr title="Operating System">OS</abbr> folder is auto-detected from the ZIP structure. Specify it explicitly only when both input ZIPs contain multiple <abbr title="Operating System">OS</abbr> directories.</p>
+<p>On a Linux host, use Linux paths and omit PowerShell line-continuation characters. Linux-created node deltas do not include the optional <code>Apply-Delta.ps1</code> wrapper; apply them with <code>k2s system upgrade --node</code> from a supported Windows host.</p>
 <h4 id="node-delta-package-parameters">Node Delta Package Parameters</h4>
 <table>
 <thead>

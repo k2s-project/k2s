@@ -1201,6 +1201,28 @@ You're not viewing the latest release version.
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#full-package-on-a-linux-host" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Full Package on a Linux Host
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#full-package-on-a-linux-host_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Full Package on a Linux Host
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2983,6 +3005,28 @@ You're not viewing the latest release version.
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#full-package-on-a-linux-host" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Full Package on a Linux Host
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#full-package-on-a-linux-host_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Full Package on a Linux Host
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -3142,6 +3186,24 @@ SPDX-License-Identifier: Apache-2.0
 </div>
 <p>The <code>--addons-list</code> flag works with both <em>Dev</em> (default) and <em>Lite</em> profiles.</p>
 <p>The <em>Lite</em> profile reduces package size by excluding optional build artifacts and large intermediate artifacts. Documentation and test code for delivered components remain included: when all addons are packaged, addon tests are included as well; when <code>--addons-list</code> limits the delivery, only tests for the selected addons are kept.</p>
+<h3 id="full-package-on-a-linux-host">Full Package on a Linux Host</h3>
+<p>On a Linux host <em>(experimental)</em>, <code>k2s system package</code> builds the full package natively and supports <code>--profile</code> and <code>--addons-list</code> with the same semantics as on Windows:</p>
+<ul>
+<li><code>--addons-list</code> keeps only the listed addons (multi-implementation addons as <code>ingress nginx</code>); <code>none</code> removes all addons. Shared addon modules and <code>addons/common</code> are always kept, unknown names are skipped with a warning, and the selection is recorded under <code>addons</code> in <code>package-manifest.json</code>.</li>
+<li><code>--profile Lite</code> omits the <code>build/</code> metadata folder and the <code>Kubemaster-Base.rootfs.tar.gz</code> tarball. <em>Dev</em> (default) keeps both. Large <code>*genericcloud*.qcow2</code> guest images are excluded in both profiles.</li>
+<li><code>--for-offline-installation</code> additionally bundles the Debian packages (<code>packages/debian13/kubernetes</code>, <code>buildah</code> and <code>prereqs</code> with the basic host tools <code>jq</code>, <code>unzip</code>, <code>openssh-client</code> and similar), the <abbr title="Command-Line Interface">CLI</abbr> tools <code>yq</code>, <code>helm</code> and <code>krew</code> (<code>tools/</code>) and the container images as OCI archives (<code>images/</code>) in one archive, <code>bin/LinuxNodeArtifacts.zip</code> (the Linux counterpart of <code>WindowsNodeArtifacts.zip</code>), so the target host can install without internet access. The packaging host needs <code>zip</code>, <code>gpg</code>, <code>curl</code> and <code>containerd</code> (the images are exported with <code>ctr</code>); when the command runs with <code>sudo</code>, it installs the missing ones. The Debian packages are bundled with their complete dependency set, independent of what is installed on the packaging host. It requires internet access (or <code>--proxy</code>) while the package is created. Without the flag, only the repository files are packaged, like on Windows, and the target downloads these artifacts during installation. The setting is recorded as <code>forOfflineInstallation</code> in <code>package-manifest.json</code>.</li>
+<li><code>--k8s-bins &lt;dir&gt;</code> (requires <code>--for-offline-installation</code>) expects locally built Linux <code>kubeadm</code>, <code>kubelet</code> and <code>kubectl</code> (ELF binaries). Applied only while the package is created: the binaries inside the packaged Kubernetes <code>.deb</code> files are replaced, so installation is unchanged. The local builds should report the packaged Kubernetes version. On the target host, <code>k2s install</code> first installs missing basic host tools (<code>jq</code>, <code>unzip</code>, <code>ssh</code>, <code>flock</code>, ...) from the <code>prereqs</code> packages inside <code>bin/LinuxNodeArtifacts.zip</code> (reading the zip needs <code>unzip</code>, <code>bsdtar</code> or <code>python3</code> on the host), then extracts <code>bin/LinuxNodeArtifacts.zip</code> to a temporary staging directory (requires <code>unzip</code> on the target host), installs the Debian packages and <abbr title="Command-Line Interface">CLI</abbr> tools from it (Kubernetes <code>.deb</code> files when they match the requested version, and downloads them only when they are missing), imports the images into <abbr title="Container Runtime Interface">CRI</abbr>-O before <code>kubeadm init</code>, and deletes the staging directory afterwards. The Debian packages are installed with the bundle as the only package source: packages that are already installed on the host are kept, missing ones are added, and an installed package is upgraded from the bundle, with a warning in the log, only when a package being installed requires a newer version. This way an offline install works without internet access. The flag is recorded as <code>localK8sBins</code> in <code>package-manifest.json</code> and is supported for full packages only.</li>
+<li><code>--certificate &lt;file.pfx&gt; --password &lt;password&gt;</code> signs supported Windows files with Authenticode and Linux files with detached CMS signatures, including eligible files inside <code>WindowsNodeArtifacts.zip</code> and <code>LinuxNodeArtifacts.zip</code>. The ZIP archives and checksum list are not signed. See <a href="../code-signing/#linux-full-package-signing">Linux package signing</a> for prerequisites, coverage, password exposure risks and manual verification.</li>
+</ul>
+<h3 id="full-package-on-a-linux-host_1">Full Package on a Linux Host</h3>
+<p>On a Linux host <em>(experimental)</em>, <code>k2s system package</code> builds the full package natively and supports <code>--profile</code> and <code>--addons-list</code> with the same semantics as on Windows:</p>
+<ul>
+<li><code>--addons-list</code> keeps only the listed addons (multi-implementation addons as <code>ingress nginx</code>); <code>none</code> removes all addons. Shared addon modules and <code>addons/common</code> are always kept, unknown names are skipped with a warning, and the selection is recorded under <code>addons</code> in <code>package-manifest.json</code>.</li>
+<li><code>--profile Lite</code> omits the <code>build/</code> metadata folder and the <code>Kubemaster-Base.rootfs.tar.gz</code> tarball. <em>Dev</em> (default) keeps both. Large <code>*genericcloud*.qcow2</code> guest images are excluded in both profiles.</li>
+<li><code>--for-offline-installation</code> additionally bundles the Debian packages (<code>packages/debian13/kubernetes</code>, <code>buildah</code> and <code>prereqs</code> with the basic host tools <code>jq</code>, <code>unzip</code>, <code>openssh-client</code> and similar), the <abbr title="Command-Line Interface">CLI</abbr> tools <code>yq</code>, <code>helm</code> and <code>krew</code> (<code>tools/</code>) and the container images as OCI archives (<code>images/</code>) in one archive, <code>bin/LinuxNodeArtifacts.zip</code> (the Linux counterpart of <code>WindowsNodeArtifacts.zip</code>), so the target host can install without internet access. The packaging host needs <code>zip</code>, <code>gpg</code>, <code>curl</code> and <code>containerd</code> (the images are exported with <code>ctr</code>); when the command runs with <code>sudo</code>, it installs the missing ones. The Debian packages are bundled with their complete dependency set, independent of what is installed on the packaging host. It requires internet access (or <code>--proxy</code>) while the package is created. Without the flag, only the repository files are packaged, like on Windows, and the target downloads these artifacts during installation. The setting is recorded as <code>forOfflineInstallation</code> in <code>package-manifest.json</code>.</li>
+<li><code>--k8s-bins &lt;dir&gt;</code> (requires <code>--for-offline-installation</code>) expects locally built Linux <code>kubeadm</code>, <code>kubelet</code> and <code>kubectl</code> (ELF binaries). Applied only while the package is created: the binaries inside the packaged Kubernetes <code>.deb</code> files are replaced, so installation is unchanged. The local builds should report the packaged Kubernetes version. On the target host, <code>k2s install</code> first installs missing basic host tools (<code>jq</code>, <code>unzip</code>, <code>ssh</code>, <code>flock</code>, ...) from the <code>prereqs</code> packages inside <code>bin/LinuxNodeArtifacts.zip</code> (reading the zip needs <code>unzip</code>, <code>bsdtar</code> or <code>python3</code> on the host), then extracts <code>bin/LinuxNodeArtifacts.zip</code> to a temporary staging directory (requires <code>unzip</code> on the target host), installs the Debian packages and <abbr title="Command-Line Interface">CLI</abbr> tools from it (Kubernetes <code>.deb</code> files when they match the requested version, and downloads them only when they are missing), imports the images into <abbr title="Container Runtime Interface">CRI</abbr>-O before <code>kubeadm init</code>, and deletes the staging directory afterwards. The Debian packages are installed with the bundle as the only package source: packages that are already installed on the host are kept, missing ones are added, and an installed package is upgraded from the bundle, with a warning in the log, only when a package being installed requires a newer version. This way an offline install works without internet access. The flag is recorded as <code>localK8sBins</code> in <code>package-manifest.json</code> and is supported for full packages only.</li>
+<li><code>--certificate &lt;file.pfx&gt; --password &lt;password&gt;</code> signs supported Windows files with Authenticode and Linux files with detached CMS signatures, including eligible files inside <code>WindowsNodeArtifacts.zip</code> and <code>LinuxNodeArtifacts.zip</code>. The ZIP archives and checksum list are not signed. See <a href="../code-signing/#linux-full-package-signing">Linux package signing</a> for prerequisites, coverage, password exposure risks and manual verification.</li>
+</ul>
 <p>When no <em>K2s</em> variant is installed on the current system yet, package creation downloads the artifacts it needs, which requires an internet connection. If all dependencies are already available locally due to a previous installation of <em>K2s</em>, the offline package creation does not require an internet connection.</p>
 <details class="info">
 <summary>Offline Package Creation Diagram</summary>
@@ -3194,6 +3256,7 @@ SPDX-License-Identifier: Apache-2.0
 </ul>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="go">sudo k2s system package --node-package --os debian13 --target-dir /tmp/out --name debian13-node.zip</span>
 </code></pre></div>
+<p>Add <code>--certificate</code> and <code>--password</code> to sign eligible node package files on a Linux host. See <a href="../code-signing/#linux-full-package-signing">Linux package signing</a> for verification and limitations.</p>
 <h3 id="arm64-node-package">arm64 Node Package</h3>
 <p>To build an arm64 node package, run <code>k2s system package --node-package --arch arm64</code> <strong>directly on a Linux arm64 host</strong> with <code>sudo</code> (see <a href="#node-package-on-a-linux-host">Node Package on a Linux Host</a>) — not on the Windows K2s host that builds the amd64 packages above:</p>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="go">sudo k2s system package --node-package --os debian13 --arch arm64 --target-dir /tmp/out --name debian13-node-arm64.zip</span>

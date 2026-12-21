@@ -3762,7 +3762,7 @@ SPDX-License-Identifier: Apache-2.0
 <tbody>
 <tr>
 <td>System</td>
-<td><code>upgrade</code>, full offline <code>package</code>, node delta package</td>
+<td><code>upgrade</code>, <code>restore</code>, <code>compact</code></td>
 </tr>
 <tr>
 <td>Addons</td>
@@ -4159,6 +4159,11 @@ SPDX-License-Identifier: Apache-2.0
 <td><strong>Native Debian worker nodes</strong></td>
 <td><code>lib/scripts/linux/debian/worker/bare-metal/</code></td>
 <td><code>Add.sh</code> joins a Debian 13 (amd64/arm64) worker node (online or from an offline node package); <code>Remove.sh</code>, <code>Start.sh</code> and <code>Stop.sh</code> remove, start and stop it. Invoked by <code>k2s node add</code> / <code>k2s node remove</code> / <code>k2s start</code> / <code>k2s stop</code> on Linux hosts.</td>
+</tr>
+<tr>
+<td><strong>Native Debian offline package</strong></td>
+<td><code>lib/scripts/linux/debian/host/system/package/</code></td>
+<td><code>New-K2sPackage.sh</code> builds the full offline zip; <code>New-K2sDeltaPackage.sh</code> and <code>New-K2sNodeDeltaPackage.sh</code> build system and node deltas. The Linux provider builds full node packages in Go. These are invoked by <code>k2s system package</code> on Linux hosts.</td>
 </tr>
 <tr>
 <td><strong>Native Linux modules</strong></td>

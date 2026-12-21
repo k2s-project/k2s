@@ -69,7 +69,7 @@ A Debian 13 Linux machine runs the CLI natively, hosts the Kubernetes control pl
 On Linux, the CLI is a native Go binary with **no PowerShell dependency**:
 
 - **Cluster lifecycle** (install, start, stop, uninstall, system reset) is dispatched by the Go provider through `internal/linux/lifecycle` to root-only Bash entry scripts in `lib/scripts/linux/debian/linuxonly/`. These scripts source the Bash modules in `lib/modules/linux/`, which run `kubeadm`, configure CRI-O, and provision the Windows worker VM via `virsh`/libvirt with OVMF UEFI firmware and VirtIO drivers.
-- **Cluster status** (`k2s status`) stays Go-native (kubectl-based) to preserve its typed output contract.
+- **Cluster status** (`k2s status`) stays Go-native to preserve its typed output contract. The running state checks the host units (crio, kubelet, k2s-httpproxy, k2s-dnsproxy), the API server and, on mixed-OS setups, the worker VM state (`virsh domstate`) and worker services over SSH.
 - **Worker node join** (`k2s node add`) runs `lib/scripts/linux/debian/worker/bare-metal/Add.sh`, offline from a node package (`--node-package`) or online (the node downloads its packages); `k2s node remove`, `k2s start` and `k2s stop` run `Remove.sh`, `Start.sh` and `Stop.sh` next to it for added nodes.
 - **Image operations** dispatch to Bash scripts in `lib/scripts/linux/debian/host/image/` (CRI-O tooling and Buildah).
 - **Addons, health checks, system backup/restore, and certificate operations** are implemented in Go.

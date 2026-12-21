@@ -14,7 +14,7 @@ set -euo pipefail
 
 # containerd and nerdctl have to match the versions of the Windows node (containerd.module.psm1).
 CONTAINERD_VERSION='2.4.3'
-NERDCTL_VERSION='2.4.3'
+NERDCTL_VERSION='2.4.4'
 RUNC_VERSION='1.5.3'
 BUILDKIT_VERSION='0.35.1'
 CHECKSUM_FILE='SHA256SUMS'
@@ -48,8 +48,8 @@ pinned_checksum() {
         containerd-2.4.3-linux-arm64.tar.gz) printf '31c76b73c798aab4917ffd8664df0b97e9f378ad217b1edde81cc3bff1bcf19b\n' ;;
         runc.amd64) printf '50dcc0b257d724fe07f3852c2dda52340223f038227c7572644eec870741223e\n' ;;
         runc.arm64) printf '07b52aee923cc432c38fe4fb6809a08fc6471994efed650af3635350588a20be\n' ;;
-        nerdctl-2.4.3-linux-amd64.tar.gz) printf 'd1a82bae6efc4f69bc00e891d958ff7b477b51d4b3c07ea257c00f35acfa1ddd\n' ;;
-        nerdctl-2.4.3-linux-arm64.tar.gz) printf '61380fec4fc6aeba88ce32137e15b6856cfaacdce1ffa3f55dc8efde3fe21336\n' ;;
+        nerdctl-2.4.4-linux-amd64.tar.gz) printf '750e8c8558143d5a234339eb5b803d5ce4f61a5a7d2c0497fb8a1b65f157c5b8\n' ;;
+        nerdctl-2.4.4-linux-arm64.tar.gz) printf 'b3c01d664a07052c3feec6a770c36f5e3fc86ba5dcf74963d5de11f04430c349\n' ;;
         buildkit-v0.35.1.linux-amd64.tar.gz) printf 'b248c2b91698aafef11818fe8b681dc5e341581f7d5676709ff45ca1f29b0408\n' ;;
         buildkit-v0.35.1.linux-arm64.tar.gz) printf '46c7d1799250bd8b31266ed718715ab9d3464bad0455d5bfbe48e2eeb92ca965\n' ;;
         *) fail "No checksum is pinned for '$1'" ;;

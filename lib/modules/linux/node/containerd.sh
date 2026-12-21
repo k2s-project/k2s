@@ -236,6 +236,22 @@ EOF
   systemctl try-restart buildkit 2>/dev/null || true
 }
 
+# Imports the image archives (<images dir>/*.tar, taken from the extracted LinuxNodeArtifacts.zip) into the
+# image store of the kubelet, so that kubeadm and the cluster components do not pull them online.
+# Without images (online installation) nothing is done.
+k2s_containerd_import_offline_images() {
+  local images_dir="${1:-}" archive count=0
+  [[ -n "$images_dir" ]] && compgen -G "$images_dir/*.tar" >/dev/null || { k2s_log INFO '[Images] No offline images available; images will be pulled online.'; return 0; }
+  for archive in "$images_dir"/*.tar; do
+    k2s_log INFO "[Images] Importing $(basename "$archive")."
+    # --sync-fs: see k2s_runtime_image_import_command
+    ctr -n "$K2S_CONTAINERD_NAMESPACE" images import --local --sync-fs "$archive" >/dev/null || { k2s_log ERROR "[Images] Could not import $(basename "$archive")."; return 1; }
+    count=$((count + 1))
+  done
+  k2s_runtime_sync_image_store
+  k2s_log INFO "[Images] Imported $count offline images."
+}
+
 # Removes the containerd and BuildKit mirror entries configured by k2s_containerd_configure_mirror_registries.
 k2s_containerd_remove_mirror_registries() {
   k2s_runtime_containerd_is_managed || return 0

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -161,13 +160,13 @@ func (r *Reconciler) ReconcileNode(k8sNode *corev1.Node) error {
 			}
 			prev.node = mapped
 			r.nodes[mapped.Name] = prev
-			r.syncCacheLocked()
+			r.syncNodeCacheLocked(mapped)
 			return nil
 		}
 		if prev.node != mapped {
 			prev.node = mapped
 			r.nodes[mapped.Name] = prev
-			r.syncCacheLocked()
+			r.syncNodeCacheLocked(mapped)
 		}
 		return nil
 	}
@@ -213,7 +212,7 @@ func (r *Reconciler) ReconcileNode(k8sNode *corev1.Node) error {
 		routeApplied: true,
 		vfpApplied:   vfpApplied,
 	}
-	r.syncCacheLocked()
+	r.syncNodeCacheLocked(mapped)
 	return nil
 }
 
@@ -449,16 +448,12 @@ func (r *Reconciler) removeVfpRouteFromFile(name string) error {
 	return writeVfpRoutesFileAtomic(r.cfg.VfpRulesPath, vfp)
 }
 
-func (r *Reconciler) syncCacheLocked() {
+func (r *Reconciler) syncNodeCacheLocked(node clusterconfig.Node) {
 	if r.cfg.ConfigDir == "" {
 		return
 	}
-	nodes := make([]clusterconfig.Node, 0, len(r.nodes))
-	for _, st := range r.nodes {
-		nodes = append(nodes, st.node)
-	}
-	if err := clusterconfig.MergeIntoCache(r.cfg.ConfigDir, nodes); err != nil {
-		slog.Warn("[NodeReconciler] Failed to refresh cluster.json cache", "err", err)
+	if err := clusterconfig.MergeIntoCache(r.cfg.ConfigDir, []clusterconfig.Node{node}); err != nil {
+		slog.Warn("[NodeReconciler] Failed to refresh cluster.json cache", "node", node.Name, "err", err)
 	}
 }
 
@@ -506,24 +501,5 @@ func writeVfpRoutesFileAtomic(path string, vfp *VfpRoutesFile) error {
 	if err != nil {
 		return fmt.Errorf("marshal vfprules: %w", err)
 	}
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, "vfprules.json.*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return kos.WriteFileAtomic(path, data)
 }

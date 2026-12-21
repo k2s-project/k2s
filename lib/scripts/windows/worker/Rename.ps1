@@ -297,7 +297,7 @@ function Get-NodeRenameLocalIPs {
 
 function Resolve-NodeRenameTarget {
     Param([string] $OldName, [string] $NewName, $Old, $Replacement)
-    $managed = @(Get-AllNodeConfigs | Where-Object { $_.Name -in @($OldName, $NewName) })
+    $managed = @(Get-AllNodeConfigs -SkipCacheSync | Where-Object { $_.Name -in @($OldName, $NewName) })
     if ($managed.Count -eq 0) {
         $descriptorPath = Get-ClusterDescriptorFilePath
         if ($descriptorPath -and (Test-Path -LiteralPath $descriptorPath -PathType Leaf)) {
@@ -765,6 +765,9 @@ fi
             Invoke-NodeRenameKubectl @('annotate', 'node', $OldName, 'flannel.alpha.coreos.com/kube-subnet-manager-') | Out-Null
             Invoke-NodeRenameObject -Object @{ apiVersion = 'v1'; kind = 'DeleteOptions'; preconditions = @{ uid = $old.metadata.uid } } -Arguments @('delete', "--raw=/api/v1/nodes/$OldName")
             Invoke-NodeRenameKubectl @('wait', '--for=delete', "node/$OldName", "--timeout=$(Get-NodeRenameRemainingSeconds)s") | Out-Null
+            if ($target.Kind -eq 'linux') {
+                Remove-CachedNodeConfigEntry -Name $OldName
+            }
         }
         $phase = 'restoring scheduling'
         $saved = $ready.metadata.annotations.'k2s.io/rename-original-unschedulable'

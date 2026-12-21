@@ -84,35 +84,13 @@ func WriteCache(configDir string, cluster *Cluster) error {
 	if configDir == "" || cluster == nil {
 		return nil
 	}
-	if err := os.MkdirAll(configDir, 0755); err != nil {
-		return fmt.Errorf("create config dir '%s': %w", configDir, err)
-	}
 
 	data, err := json.MarshalIndent(cluster)
 	if err != nil {
 		return fmt.Errorf("marshal cluster cache: %w", err)
 	}
 
-	configPath := ConfigPath(configDir)
-	tmpFile, err := os.CreateTemp(configDir, "cluster.json.*.tmp")
-	if err != nil {
-		return fmt.Errorf("create temp cluster cache: %w", err)
-	}
-	tmpPath := tmpFile.Name()
-	if _, err := tmpFile.Write(data); err != nil {
-		tmpFile.Close()
-		os.Remove(tmpPath)
-		return fmt.Errorf("write temp cluster cache: %w", err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("close temp cluster cache: %w", err)
-	}
-	if err := os.Rename(tmpPath, configPath); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("replace cluster cache '%s': %w", configPath, err)
-	}
-	return nil
+	return kos.WriteFileAtomic(ConfigPath(configDir), data)
 }
 
 // MergeIntoCache upserts API-sourced nodes into cluster.json without erasing cached entries
@@ -142,15 +120,23 @@ func MergeIntoCache(configDir string, apiNodes []Node) error {
 		for _, uid := range removedUids {
 			removed[uid] = true
 		}
+		changed := false
 		for _, n := range apiNodes {
 			if n.Uid != "" && removed[n.Uid] {
 				continue
 			}
 			n.VmName = ""
-			if cached, ok := byName[n.Name]; ok && IsSameNode(cached, n) {
+			cached, ok := byName[n.Name]
+			if ok && IsSameNode(cached, n) {
 				n.VmName = cached.VmName
 			}
+			if !ok || cached != n {
+				changed = true
+			}
 			byName[n.Name] = n
+		}
+		if !changed {
+			return nil
 		}
 		merged := make([]Node, 0, len(byName))
 		for _, n := range byName {

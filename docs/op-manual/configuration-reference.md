@@ -111,10 +111,9 @@ The Kubernetes API is the source of truth for additional K2s-managed worker node
 | `k2s.io/managed` | Label | `true` | Marks an additional K2s-managed node (excludes control plane and local Windows worker) |
 | `k2s.io/node-type` | Label | `HOST`, `VM-EXISTING` | How the node is provisioned |
 | `k2s.io/ssh-user` | Annotation | | Optional SSH username for host-initiated operations |
-| `k2s.io/vm-name` | Annotation | | Optional Hyper-V VM name (`VM-EXISTING` only) |
-| `k2s.io/proxy` | Annotation | | Optional per-node HTTP proxy |
+| `k2s.io/proxy` | Annotation | | Optional per-node HTTP proxy (credentials stripped) |
 
-Standard fields (`Name`, `IpAddress`, `PodCIDR`, `OS`, `Role`) are read directly from the `Node` object (`metadata.name`, `status.addresses[InternalIP]`, `spec.podCIDR`, `kubernetes.io/os`, `node-role.kubernetes.io/*`).
+Standard fields (`Name`, `IpAddress`, `PodCIDR`, `OS`, `Role`) are read directly from the `Node` object (`metadata.name`, `status.addresses[InternalIP]`, `spec.podCIDR`, `kubernetes.io/os`, `node-role.kubernetes.io/*`). Hyper-V VM bindings (`VmName` for `VM-EXISTING` nodes) are recorded only by the host in `cluster.json` rather than read from node-writable annotations.
 
 `cluster.json` (`C:\ProgramData\K2s\cluster.json` on Windows, `/var/lib/k2s/cluster.json` on Linux *(experimental)*) is kept as an automatically refreshed fallback cache used when the API server is unreachable or after a manual `kubectl delete node` (entries are retained in the cache until `k2s node remove` succeeds). Existing installations with a legacy `cluster.json` are migrated to Node labels and annotations automatically on cluster start.
 

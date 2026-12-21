@@ -285,6 +285,31 @@ var _ = Describe("MergeIntoCache", func() {
 		Expect(cached.RemovedUids).To(ConsistOf("uid-removed"))
 	})
 
+	It("leaves cluster.json untouched when merged nodes already match cached entries", func() {
+		cachePath := filepath.Join(configDir, clusterconfig.ConfigFileName)
+		originalBytes := []byte(`{"nodes":[{"VmName":"node-debian13","Name":"worker-1","Uid":"uid-1","IpAddress":"172.19.1.102","Proxy":"http://172.19.1.1:8181","Username":"admin","PodCIDR":"172.20.2.0/24","NodeType":"VM-EXISTING","Role":"worker","OS":"linux"}]}`)
+		Expect(os.WriteFile(cachePath, originalBytes, 0644)).To(Succeed())
+
+		err := clusterconfig.MergeIntoCache(configDir, []clusterconfig.Node{
+			{
+				Name:      "worker-1",
+				Uid:       "uid-1",
+				IpAddress: "172.19.1.102",
+				Proxy:     "http://172.19.1.1:8181",
+				Username:  "admin",
+				PodCIDR:   "172.20.2.0/24",
+				NodeType:  clusterconfig.NodeTypeVMExisting,
+				Role:      clusterconfig.RoleWorker,
+				OS:        clusterconfig.OsTypeLinux,
+			},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		afterBytes, readErr := os.ReadFile(cachePath)
+		Expect(readErr).NotTo(HaveOccurred())
+		Expect(afterBytes).To(Equal(originalBytes))
+	})
+
 	It("serializes concurrent writers so no update is lost", func() {
 		const writers = 10
 		done := make(chan error, writers)

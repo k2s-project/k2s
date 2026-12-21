@@ -238,7 +238,7 @@ function Install-NodeReconcilerService {
 
     $existing = Get-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue
     if ($null -eq $existing) {
-        & $nssmPath install nodereconciler $exePath | Out-Null
+        & "$nssmPath" install nodereconciler "$exePath" | Out-Null
     }
 
     $kubeConfigPath = Join-Path $kubePath 'config'
@@ -251,8 +251,8 @@ function Install-NodeReconcilerService {
     $hnsModulePath = Join-Path $kubePath 'lib\modules\windows\node\k2s.node.module\windowsnode\network\hns.module.psm1'
 
     $appParams = "--kubeconfig=`"$kubeConfigPath`" --vfprules=`"$vfpRulesPath`" --vfprules-exe=`"$vfpRulesExe`" --vfp-gateway=`"$cbr0Gateway`" --config-dir=`"$configDir`" --loopback-adapter=`"$loopbackName`" --hns-module=`"$hnsModulePath`""
-    & $nssmPath set nodereconciler AppParameters $appParams | Out-Null
-    & $nssmPath set nodereconciler AppDirectory $kubePath | Out-Null
+    & "$nssmPath" set nodereconciler AppParameters $appParams | Out-Null
+    & "$nssmPath" set nodereconciler AppDirectory "$kubePath" | Out-Null
 
     $logDir = Join-Path -Path (Get-ConfiguredLogDirectory) -ChildPath 'nodereconciler'
     if (-not (Test-Path $logDir)) { mkdir -Force $logDir | Out-Null }

@@ -223,7 +223,7 @@ function Set-K8sNodeMetadata {
         $tmpFile = [System.IO.Path]::GetTempFileName()
         $patchJson = $patchObj | ConvertTo-Json -Depth 5 -Compress
         [System.IO.File]::WriteAllText($tmpFile, $patchJson, [System.Text.UTF8Encoding]::new($false))
-        & $kubectlExe patch node $k8sName --type=merge --patch-file $tmpFile 2>$null | Out-Null
+        & "$kubectlExe" patch node $k8sName --type=merge --patch-file "$tmpFile" 2>$null | Out-Null
         return ($LASTEXITCODE -eq 0)
     }
     catch {
@@ -251,7 +251,7 @@ function Set-K8sNodeStoppedAnnotation {
     }
 }
 
-function Test-IsManagedOrLegacyNode {
+function Get-NodeOwnershipState {
     param (
         [Parameter(Mandatory = $true)]
         [string] $NodeName
@@ -291,6 +291,25 @@ function Test-IsManagedOrLegacyNode {
     return 'Unmanaged'
 }
 
+function Get-NodeConfigProperty {
+    param ($Node, [string] $Property)
+    if ($null -ne $Node -and $Node.PSObject.Properties[$Property]) {
+        return [string]$Node.$Property
+    }
+    return ''
+}
+
+function Test-NodeConfigEqual {
+    param ($A, $B)
+    if ($null -eq $A -or $null -eq $B) { return $false }
+    foreach ($prop in @('Name', 'Uid', 'IpAddress', 'Username', 'NodeType', 'Role', 'OS', 'Proxy', 'PodCIDR', 'VmName')) {
+        if ((Get-NodeConfigProperty -Node $A -Property $prop) -cne (Get-NodeConfigProperty -Node $B -Property $prop)) {
+            return $false
+        }
+    }
+    return $true
+}
+
 function Sync-NodeConfigCache {
     param (
         [array] $Nodes
@@ -309,15 +328,21 @@ function Sync-NodeConfigCache {
                 }
             }
             $removedUids = @(Get-RemovedNodeUids -ClusterJson $existing)
+            $changed = $false
             foreach ($node in @($Nodes)) {
                 if (-not $node.Name) { continue }
                 $uid = Get-NodeConfigUid -Node $node
                 if (-not [string]::IsNullOrWhiteSpace($uid) -and $removedUids -contains $uid) { continue }
                 $key = ([string]$node.Name).ToLower()
                 $entry = $node | Select-Object -Property * -ExcludeProperty VmName
-                Copy-HostRecordedVmName -Cached $byName[$key] -Current $entry
+                $cached = $byName[$key]
+                Copy-HostRecordedVmName -Cached $cached -Current $entry
+                if (-not (Test-NodeConfigEqual -A $cached -B $entry)) {
+                    $changed = $true
+                }
                 $byName[$key] = $entry
             }
+            if (-not $changed) { return }
             $payload = [ordered]@{ nodes = @($byName.Values) }
             if ($removedUids.Count -gt 0) { $payload['removedUids'] = $removedUids }
             Save-JsonContent -JsonObject $payload -FilePath $clusterFilePath
@@ -329,6 +354,9 @@ function Sync-NodeConfigCache {
 }
 
 function Get-AllNodeConfigs {
+    param (
+        [switch] $SkipCacheSync
+    )
     $raw = Invoke-K2sClusterConfigKubectl -Params @('get', 'nodes', '-l', "$($script:K2sLabelManaged)=true", '-o', 'json')
     if (-not [string]::IsNullOrWhiteSpace($raw)) {
         try {
@@ -342,7 +370,7 @@ function Get-AllNodeConfigs {
                     $apiMapped += $nodeObj
                 }
             }
-            if ($apiMapped.Count -gt 0) {
+            if (-not $SkipCacheSync -and $apiMapped.Count -gt 0) {
                 Sync-NodeConfigCache -Nodes $apiMapped
             }
 
@@ -666,19 +694,36 @@ function Update-NodeConfig {
         [void](Set-K8sNodeMetadata -Name $targetName -NodeType $nodeType -Username $username -VmName $vmName -Proxy $proxy)
     }
 
+    $isRename = ($targetName -ine $Name)
+    $replacementUid = ''
+    if ($isRename) {
+        $replacementUid = ([string](Invoke-K2sClusterConfigKubectl -Params @('get', 'node', $targetName.ToLower(), '-o', 'jsonpath={.metadata.uid}'))).Trim()
+        [void](Invoke-K2sClusterConfigKubectl -Params @('label', 'node', $Name.ToLower(), "$($script:K2sLabelManaged)-"))
+    }
+
     $clusterFilePath = Get-ClusterDescriptorFilePath
     $updated = Invoke-WithFileLock -FilePath $clusterFilePath -ScriptBlock {
         $json = Get-JsonContent -FilePath $clusterFilePath
         if (-Not $json) { return $false }
         if (-Not $json.nodes) { return $false }
 
-        # Ensure nodes is always an array
         $json.nodes = @($json.nodes)
 
-        $nodeToUpdate = $json.nodes | Where-Object { $_.Name -eq $Name }
+        $nodeToUpdate = @($json.nodes | Where-Object { $_.Name -ieq $Name }) | Select-Object -First 1
         if (-Not $nodeToUpdate) {
             Write-Log "No node configuration found with the name '$Name'."
             return $false
+        }
+
+        if ($isRename) {
+            $existingTarget = @($json.nodes | Where-Object { $_.Name -ieq $targetName }) | Select-Object -First 1
+            if ([string]::IsNullOrWhiteSpace($replacementUid) -and $null -ne $existingTarget) {
+                $replacementUid = Get-NodeConfigUid -Node $existingTarget
+            }
+            $json.nodes = @($json.nodes | Where-Object { $_.Name -ine $targetName -or [object]::ReferenceEquals($_, $nodeToUpdate) })
+            if (-not [string]::IsNullOrWhiteSpace($replacementUid)) {
+                $nodeToUpdate | Add-Member -NotePropertyName 'Uid' -NotePropertyValue $replacementUid -Force
+            }
         }
 
         foreach ($key in $Updates.Keys) {
@@ -698,8 +743,27 @@ function Update-NodeConfig {
     }
 }
 
+function Remove-CachedNodeConfigEntry {
+    param (
+        [Parameter(Mandatory = $true)]
+        [string] $Name
+    )
+    if ([string]::IsNullOrWhiteSpace($Name)) { return }
+    $clusterFilePath = Get-ClusterDescriptorFilePath
+    Invoke-WithFileLock -FilePath $clusterFilePath -ScriptBlock {
+        $json = Get-JsonContent -FilePath $clusterFilePath
+        if (-Not $json -or -Not $json.nodes) { return }
+        $nodes = @($json.nodes)
+        $remaining = @($nodes | Where-Object { $_.Name -ine $Name })
+        if ($remaining.Count -eq $nodes.Count) { return }
+        $json.nodes = $remaining
+        Save-JsonContent -JsonObject $json -FilePath $clusterFilePath
+    }
+}
+
 Export-ModuleMember -Function Add-NodeConfig, Remove-NodeConfig,
 Get-NodeConfig, Get-AllNodeConfigs, Update-NodeConfig,
+Remove-CachedNodeConfigEntry,
 Get-ClusterDescriptorFilePath, Set-K8sNodeMetadata,
-Set-K8sNodeStoppedAnnotation, Test-IsManagedOrLegacyNode,
+Set-K8sNodeStoppedAnnotation, Get-NodeOwnershipState,
 Sync-LegacyClusterConfigToApi, Publish-K2sClusterInfoConfigMap

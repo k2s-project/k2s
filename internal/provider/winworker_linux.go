@@ -90,6 +90,7 @@ type clusterNode struct {
 	OS             string
 	IsControlPlane bool
 	IsLocal        bool
+	IsManaged      bool
 	IP             string
 	SSHUser        string
 }
@@ -667,8 +668,9 @@ func (c *winWorkerClient) discoverClusterNodes(ctx context.Context) ([]clusterNo
 			hasLocalLinux = true
 		}
 
+		isManaged := item.Metadata.Labels[clusterconfig.LabelManaged] == clusterconfig.LabelManagedValue
 		sshUser := ""
-		if item.Metadata.Labels[clusterconfig.LabelManaged] == clusterconfig.LabelManagedValue {
+		if isManaged {
 			if rawUser := strings.TrimSpace(item.Metadata.Annotations[clusterconfig.AnnotationSSHUser]); clusterconfig.IsValidSSHUsername(rawUser) {
 				sshUser = rawUser
 			}
@@ -687,6 +689,7 @@ func (c *winWorkerClient) discoverClusterNodes(ctx context.Context) ([]clusterNo
 			OS:             nodeOS,
 			IsControlPlane: isCP,
 			IsLocal:        isLocal,
+			IsManaged:      isManaged,
 			IP:             ip,
 			SSHUser:        sshUser,
 		})

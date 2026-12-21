@@ -198,7 +198,7 @@ Mirror existing variables and caching patterns when modifying workflows.
 ## 14. Typical Commands (Local Dev)
 
 - **After a fresh clone (mandatory)**: Go-built binaries are not committed.
-  - Windows: `bgow` builds all 10 Windows executables (`k2s.exe` to the root, tools to `bin/` and `bin/cni/`).
+  - Windows: `bgow` builds all 11 Windows executables (`k2s.exe` to the root, tools to `bin/` and `bin/cni/`).
   - Linux: `./build.sh` or `make build` builds `k2s` plus `cloudinitisobuilder`, `httpproxy`, `yaml2json` and a pinned `dnsproxy` into `bin/` — no PowerShell needed.
 - Single build: `bgo` (k2s.exe only) or `bgo -ProjectDir "cmd\<tool>" -ExeOutDir "bin"`; cross-compile for Linux from Windows with `bgol`.
 - Verify both targets: `GOOS=windows go build ./cmd/k2s` and `GOOS=linux go build ./cmd/k2s`.

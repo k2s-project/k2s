@@ -532,6 +532,47 @@ Describe 'Get-PodStatus' -Tag 'unit', 'ci' {
         }
     }
 
+    Context 'two container running, but only one ready' {
+        BeforeAll {
+            $json = [PSCustomObject]@{
+                status = [PSCustomObject]@{
+                    containerStatuses = [PSCustomObject]@{
+                        state        = [PSCustomObject]@{
+                            'running' = ''
+                        }
+                        restartCount = 3
+                        ready        = $true
+                    }, [PSCustomObject]@{
+                        state        = [PSCustomObject]@{
+                            'running' = ''
+                        }
+                        restartCount = 5
+                        ready        = $false
+                    }
+                }
+                spec   = [PSCustomObject]@{
+                    containers = [PSCustomObject]@{}, [PSCustomObject]@{}
+                }
+            }
+
+            InModuleScope $moduleName -Parameters @{json = $json } {
+                $script:result = Get-PodStatus -JsonNode $json
+            }
+        }
+
+        It 'returns Pod not running' {
+            InModuleScope $moduleName {
+                $result.IsRunning | Should -BeFalse
+            }
+        }
+
+        It 'returns one ready container' {
+            InModuleScope $moduleName {
+                $result.Ready | Should -Be '1/2'
+            }
+        }
+    }
+
     Context 'two container ready and running' {
         BeforeAll {
             $json = [PSCustomObject]@{
@@ -549,6 +590,7 @@ Describe 'Get-PodStatus' -Tag 'unit', 'ci' {
                         restartCount = 5
                         ready        = $true
                     }
+                    conditions        = [PSCustomObject]@{ type = 'PodScheduled'; status = 'True' }, [PSCustomObject]@{ type = 'Ready'; status = 'True' }
                 }
                 spec   = [PSCustomObject]@{
                     containers = [PSCustomObject]@{}, [PSCustomObject]@{}
@@ -581,6 +623,42 @@ Describe 'Get-PodStatus' -Tag 'unit', 'ci' {
         It 'returns all containers ready' {
             InModuleScope $moduleName {
                 $result.Ready | Should -Be '2/2'
+            }
+        }
+    }
+
+    Context 'all containers ready and running, but Pod Ready condition not True' {
+        BeforeAll {
+            $json = [PSCustomObject]@{
+                status = [PSCustomObject]@{
+                    containerStatuses = @([PSCustomObject]@{
+                            state        = [PSCustomObject]@{
+                                'running' = ''
+                            }
+                            restartCount = 0
+                            ready        = $true
+                        })
+                    conditions        = @([PSCustomObject]@{ type = 'Ready'; status = 'False' })
+                }
+                spec   = [PSCustomObject]@{
+                    containers = @([PSCustomObject]@{})
+                }
+            }
+
+            InModuleScope $moduleName -Parameters @{json = $json } {
+                $script:result = Get-PodStatus -JsonNode $json
+            }
+        }
+
+        It 'returns Pod not running' {
+            InModuleScope $moduleName {
+                $result.IsRunning | Should -BeFalse
+            }
+        }
+
+        It 'returns all containers ready' {
+            InModuleScope $moduleName {
+                $result.Ready | Should -Be '1/1'
             }
         }
     }
@@ -1007,11 +1085,11 @@ Describe 'Write-Pods' -Tag 'unit', 'ci' {
             $pods = [pscustomobject]@{Status = 'idle' }, [pscustomobject]@{Status = 'lazy' }
         }
 
-        It 'displays the info that some pods are not running' {
+        It 'displays the info that some pods are not ready' {
             $output = $(Write-Pods $pods ) *>&1
 
             $output.Count | Should -BeGreaterOrEqual 2
-            $output[$output.Count - 1] | Should -Match 'not running'
+            $output[$output.Count - 1] | Should -Match 'not ready'
         }
     }
 
@@ -1020,11 +1098,11 @@ Describe 'Write-Pods' -Tag 'unit', 'ci' {
             $pods = [pscustomobject]@{Status = 'Running'; IsRunning = $true }, [pscustomobject]@{Status = 'lazy' }
         }
 
-        It 'displays the info that some pods are not running' {
+        It 'displays the info that some pods are not ready' {
             $output = $(Write-Pods $pods ) *>&1
 
             $output.Count | Should -BeGreaterOrEqual 2
-            $output[$output.Count - 1] | Should -Match 'not running'
+            $output[$output.Count - 1] | Should -Match 'not ready'
         }
     }
 
@@ -1033,11 +1111,11 @@ Describe 'Write-Pods' -Tag 'unit', 'ci' {
             $pods = [pscustomobject]@{Status = 'Running'; IsRunning = $true }, [pscustomobject]@{Status = 'Running'; IsRunning = $true }
         }
 
-        It 'displays the info that all pods are running' {
+        It 'displays the info that all pods are ready' {
             $output = $(Write-Pods $pods ) *>&1
 
             $output.Count | Should -BeGreaterOrEqual 2
-            $output[$output.Count - 1] | Should -Match 'are running'
+            $output[$output.Count - 1] | Should -Match 'are ready'
         }
     }
 }

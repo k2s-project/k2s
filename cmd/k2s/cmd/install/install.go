@@ -232,7 +232,7 @@ func install(cmd *cobra.Command, args []string) error {
 		WorkerCPUCount:                    worker.Resources.Cpu,
 		WorkerMemory:                      worker.Resources.Memory,
 		WorkerDiskSize:                    worker.Resources.Disk,
-		WindowsQCOW2Path:                  installConfig.WindowsQCOW2Path,
+		WorkerImagePath:                   installConfig.WorkerImagePath,
 		DynamicMemory:                     node.Resources.DynamicMemory,
 		LinuxOnly:                         installConfig.LinuxOnly,
 		LinuxRuntime:                      installConfig.LinuxRuntime,

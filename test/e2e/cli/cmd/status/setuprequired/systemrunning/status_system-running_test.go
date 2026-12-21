@@ -5,6 +5,8 @@ package systemrunning
 import (
 	"context"
 	"encoding/json"
+	"regexp"
+	"runtime"
 
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/status"
 
@@ -40,7 +42,7 @@ func isPositiveStorageCapacity(value string) (bool, error) {
 
 func TestStatus(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "status CLI Command Acceptance Tests", Label("cli", "status", "acceptance", "setup-required", "invasive", "setup=k2s", "system-running"))
+	RunSpecs(t, "status CLI Command Acceptance Tests", Label("cli", "status", "acceptance", "setup-required", "invasive", "setup=k2s", "system-running", "linux-host"))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {
@@ -90,7 +92,7 @@ var _ = Describe("status", Ordered, func() {
 			}
 
 			if !suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
-				matchers = append(matchers, MatchRegexp("Ready.+\\|.+%s.+\\|.+worker.+\\|.+%s.+\\|.+%s", suite.SetupInfo().WinNodeName, ageRegex, regex.VersionRegex))
+				matchers = append(matchers, MatchRegexp("Ready.+\\|.+%s.+\\|.+worker.+\\|.+%s.+\\|.+%s", workerNodeNamePattern(), ageRegex, regex.VersionRegex))
 			}
 
 			Expect(output).To(SatisfyAll(matchers...))
@@ -113,8 +115,8 @@ var _ = Describe("status", Ordered, func() {
 			))
 		})
 
-		It("states that system Pods are running", func(ctx context.Context) {
-			Expect(output).To(ContainSubstring("All essential Pods are running"))
+		It("states that system Pods are ready", func(ctx context.Context) {
+			Expect(output).To(ContainSubstring("All essential Pods are ready"))
 		})
 	})
 
@@ -152,13 +154,13 @@ var _ = Describe("status", Ordered, func() {
 		It("prints extended node info", func(ctx context.Context) {
 			matchers := []types.GomegaMatcher{
 				MatchRegexp(`STATUS.+\\|.+NAME.+\|.+ROLE.+\|.+AGE.+\|.+VERSION.+\|.+CPUs.+\|.+RAM.+\|.+DISK.+\|.+INTERNAL-IP.+\|.+OS-IMAGE.+\|.+KERNEL-VERSION.+\|.+CONTAINER-RUNTIME`),
-				MatchRegexp("Ready.+\\|.+%s.+\\|.+control-plane.+\\|.+%s.+\\|.+%s.+\\|.+[0-9]+,+\\|.+%s.+\\|.+%s.+\\|.+%s.+\\|.+%s.+\\|.+.+\\|.+%s",
+				MatchRegexp("Ready.+\\|.+%s.+\\|.+control-plane.+\\|.+%s.+\\|.+%s.+\\|.+[0-9]+.+\\|.+%s.+\\|.+%s.+\\|.+%s.+\\|.+%s.+\\|.+.+\\|.+%s",
 					suite.SetupInfo().RuntimeConfig.ControlPlaneConfig().Hostname(), ageRegex, regex.VersionRegex, bytesRegex, bytesRegex, regex.IpAddressRegex, osRegex, runtimeRegex),
 			}
 
 			if !suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
-				matchers = append(matchers, MatchRegexp("Ready.+\\|.+%s.+\\|.+worker.+\\|.+%s.+\\|.+%s.+\\|.+[0-9]+,+\\|.+%s.+\\|.+%s.+\\|.+%s.+\\|.+%s.+\\|.+.+\\|.+%s",
-					suite.SetupInfo().WinNodeName, ageRegex, regex.VersionRegex, bytesRegex, bytesRegex, regex.IpAddressRegex, osRegex, runtimeRegex))
+				matchers = append(matchers, MatchRegexp("Ready.+\\|.+%s.+\\|.+worker.+\\|.+%s.+\\|.+%s.+\\|.+[0-9]+.+\\|.+%s.+\\|.+%s.+\\|.+%s.+\\|.+%s.+\\|.+.+\\|.+%s",
+					workerNodeNamePattern(), ageRegex, regex.VersionRegex, bytesRegex, bytesRegex, regex.IpAddressRegex, osRegex, runtimeRegex))
 			}
 
 			Expect(output).To(SatisfyAll(matchers...))
@@ -181,8 +183,8 @@ var _ = Describe("status", Ordered, func() {
 			))
 		})
 
-		It("states that system Pods are running", func(ctx context.Context) {
-			Expect(output).To(ContainSubstring("All essential Pods are running"))
+		It("states that system Pods are ready", func(ctx context.Context) {
+			Expect(output).To(ContainSubstring("All essential Pods are ready"))
 		})
 	})
 
@@ -223,7 +225,7 @@ var _ = Describe("status", Ordered, func() {
 
 			if !suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
 				expectedNodesLength = 2
-				nodesMatchers = append(nodesMatchers, SatisfyAll(HaveField("Role", "worker"), HaveField("Name", suite.SetupInfo().WinNodeName)))
+				nodesMatchers = append(nodesMatchers, SatisfyAll(HaveField("Role", "worker"), HaveField("Name", MatchRegexp("^%s$", workerNodeNamePattern()))))
 			}
 
 			Expect(status.Nodes).To(HaveLen(expectedNodesLength))
@@ -246,6 +248,11 @@ var _ = Describe("status", Ordered, func() {
 		})
 
 		It("contains Pods info", func() {
+			var nodeNames []string
+			for _, node := range status.Nodes {
+				nodeNames = append(nodeNames, node.Name)
+			}
+
 			Expect(len(status.Pods)).To(BeNumerically(">=", 7))
 			Expect(status.Pods).To(ContainElements(
 				SatisfyAll(HaveField("Namespace", "kube-flannel"), HaveField("Name", MatchRegexp("kube-flannel-"))),
@@ -262,9 +269,17 @@ var _ = Describe("status", Ordered, func() {
 				HaveField("Restarts", MatchRegexp(`\d+`)),
 				HaveField("Age", MatchRegexp(ageRegex)),
 				HaveField("Ip", MatchRegexp(regex.IpAddressRegex)),
-				HaveField("Node", MatchRegexp("(%s)|(%s)", suite.SetupInfo().RuntimeConfig.ControlPlaneConfig().Hostname(), suite.SetupInfo().WinNodeName)),
+				HaveField("Node", BeElementOf(nodeNames)),
 				HaveField("IsRunning", true),
 			)))
 		})
 	})
 })
+
+// On a Linux host the Windows worker node name differs from the host name, so any node name is accepted.
+func workerNodeNamePattern() string {
+	if runtime.GOOS == "linux" {
+		return `[^|\s]+`
+	}
+	return regexp.QuoteMeta(suite.SetupInfo().WinNodeName)
+}

@@ -116,6 +116,10 @@ Starts a previously installed *K2s* cluster.
 k2s start [flags]
 ```
 
+The command returns after the control-plane pods (etcd, kube-apiserver, kube-controller-manager, kube-scheduler) are Ready, or fails after 300 seconds. On a *Linux* host with a managed Windows worker, it also waits up to 300 seconds for the Windows node to become Ready. On a timeout, the error and pod or node diagnostics are written to the log.
+
+`--ignore-if-running` skips the start only if `k2s status` reports the system as running.
+
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--ignore-if-running` | `-i` | Skip if already running |

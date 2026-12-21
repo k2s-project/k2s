@@ -689,17 +689,24 @@ k2s_windows_worker_wait_for_start_result() {
   done
 }
 
+# Without an argument, install timeouts apply (20 min to register, 10 min to become Ready).
+# With a timeout in seconds, one deadline covers both.
 k2s_windows_worker_wait_for_node() {
-  local node_name deadline
+  local timeout_seconds="${1:-}" node_name deadline ready_seconds=600
   node_name=$(k2s_windows_worker_node_name) || return 1
   [[ -n "$node_name" ]] || { k2s_log ERROR 'Could not determine the Windows worker computer name.'; return 1; }
   k2s_log INFO "Waiting for the Windows worker to register as Kubernetes node '$node_name'."
-  deadline=$((SECONDS + 1200))
+  deadline=$((SECONDS + ${timeout_seconds:-1200}))
   while ! k2s_kubectl get node "$node_name" >/dev/null 2>&1; do
     (( SECONDS < deadline )) || { k2s_log ERROR "Timed out waiting for the Windows worker Kubernetes node '$node_name'."; return 1; }
     sleep 10
   done
-  k2s_kubectl wait --for=condition=Ready "node/$node_name" --timeout=10m
+  if [[ -n "$timeout_seconds" ]]; then
+    ready_seconds=$((deadline - SECONDS))
+    (( ready_seconds > 0 )) || ready_seconds=1
+  fi
+  k2s_log INFO "Waiting for Kubernetes node '$node_name' to be Ready (${ready_seconds}s remaining)."
+  k2s_kubectl wait --for=condition=Ready "node/$node_name" --timeout="${ready_seconds}s"
 }
 
 k2s_windows_worker_define() {
@@ -818,7 +825,13 @@ k2s_windows_worker_start() {
   k2s_windows_worker_sync_clock || return $?
   # Applies proxy override changes made while the worker was stopped.
   k2s_windows_worker_update_no_proxy "$(k2s_proxy_config_no_proxy)" || k2s_log WARN '[Proxy] Could not update the no-proxy list of the Windows worker.'
-  k2s_windows_worker_start_node
+  k2s_windows_worker_start_node || return $?
+  local ready_timeout_seconds=300
+  if ! k2s_windows_worker_wait_for_node "$ready_timeout_seconds"; then
+    k2s_log ERROR "The Windows worker node did not become Ready within ${ready_timeout_seconds}s."
+    k2s_windows_worker_diagnose_node
+    return 1
+  fi
 }
 k2s_windows_worker_stop() {
   local deadline=$((SECONDS + 120)) state

@@ -782,10 +782,11 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 		{prefix: "images", root: imagesDir},
 		{prefix: "scripts", root: scriptsDir},
 	}
-	joinScriptPath := filepath.Join(installDir, "lib", "scripts", "windows", "host", "system", "package", "scripts", "join-k2s-node.sh")
-	if _, err := os.Stat(joinScriptPath); err == nil {
-		sources = append(sources, zipSource{prefix: "join-k2s-node.sh", root: joinScriptPath})
+	joinScriptPath := filepath.Join(installDir, "cfg", "nodeextension", "join-k2s-node.sh")
+	if _, err := os.Stat(joinScriptPath); err != nil {
+		return fmt.Errorf("self-join bootstrap script not found at %s: %w", joinScriptPath, err)
 	}
+	sources = append(sources, zipSource{prefix: "join-k2s-node.sh", root: joinScriptPath})
 	if err := buildZipSources(buildCtx, zipTarget, sources...); err != nil {
 		return err
 	}

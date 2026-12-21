@@ -87,11 +87,11 @@ func TestDescriptorFixturesPreserveUnknownFields(t *testing.T) {
 		if bom {
 			input = append([]byte{0xef, 0xbb, 0xbf}, original...)
 		}
-		renamed, err := renamedDescriptor(input, "old", "new")
+		renamed, err := renamedDescriptor(input, "old", "new", "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		restored, err := renamedDescriptor(renamed, "new", "old")
+		restored, err := renamedDescriptor(renamed, "new", "old", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,6 +104,17 @@ func TestDescriptorFixturesPreserveUnknownFields(t *testing.T) {
 		}
 		if !reflect.DeepEqual(before, after) {
 			t.Fatalf("descriptor round trip lost fields: %s", restored)
+		}
+		withUID, err := renamedDescriptor(input, "old", "new", "new-uid-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var renamedCfg clusterconfig.Cluster
+		if err := json.Unmarshal(withUID, &renamedCfg); err != nil {
+			t.Fatal(err)
+		}
+		if len(renamedCfg.Nodes) != 1 || renamedCfg.Nodes[0].Name != "new" || renamedCfg.Nodes[0].Uid != "new-uid-1" || renamedCfg.Nodes[0].VmName != "unchanged-hyperv-name" {
+			t.Fatalf("unexpected renamed descriptor with UID: %s", withUID)
 		}
 		modified, err := appendUnsupportedWorker(input, "unsupported")
 		if err != nil {
@@ -125,7 +136,7 @@ func TestDescriptorFixturesRejectAmbiguousInput(t *testing.T) {
 		`{"nodes":[{"Name":"other"}]}`,
 		`{"nodes":[{"Name":"old"},{"Name":"old"}]}`,
 	} {
-		if _, err := renamedDescriptor([]byte(input), "old", "new"); err == nil {
+		if _, err := renamedDescriptor([]byte(input), "old", "new", ""); err == nil {
 			t.Fatalf("accepted invalid or ambiguous descriptor: %s", input)
 		}
 	}

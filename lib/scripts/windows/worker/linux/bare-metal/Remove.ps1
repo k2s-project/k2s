@@ -29,7 +29,7 @@ $installationPath = Get-KubePath
 Set-Location $installationPath
 
 $k8sFormattedNodeName = $NodeName.ToLower()
-$ownership = Test-IsManagedOrLegacyNode -NodeName $k8sFormattedNodeName
+$ownership = Get-NodeOwnershipState -NodeName $k8sFormattedNodeName
 if ($ownership -eq 'Unmanaged') {
     throw "Refusing to remove node '$k8sFormattedNodeName': it is not a K2s-managed additional worker node."
 }

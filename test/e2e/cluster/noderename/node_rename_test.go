@@ -395,7 +395,7 @@ func exerciseRename(ctx SpecContext, worker clusterconfig.Node, storageClass str
 	By("verifying Node API events show cordon, completed drain, replacement readiness and old identity retirement in order")
 	Eventually(func() error { return observer.validate(original.UID, replacement.UID) }, 30*time.Second, 200*time.Millisecond).Should(Succeed())
 	observer.stop()
-	expectedDescriptor, err := renamedDescriptor(descriptor, worker.Name, newName)
+	expectedDescriptor, err := renamedDescriptor(descriptor, worker.Name, newName, string(replacement.UID))
 	Expect(err).NotTo(HaveOccurred())
 	Expect(bytes.TrimPrefix(readDescriptor(), []byte{0xef, 0xbb, 0xbf})).To(MatchJSON(expectedDescriptor))
 	subject := remote(ctx, worker, "sudo -n openssl verify -CAfile /etc/kubernetes/pki/ca.crt /var/lib/kubelet/pki/kubelet-client-current.pem && sudo -n openssl x509 -in /var/lib/kubelet/pki/kubelet-client-current.pem -noout -subject -nameopt RFC2253")
@@ -465,7 +465,9 @@ func restoreWorkerName(ctx SpecContext, worker clusterconfig.Node, before rename
 	_, err = client.CoreV1().Nodes().Get(ctx, newNodeName, metav1.GetOptions{})
 	Expect(apierrors.IsNotFound(err)).To(BeTrue(), "Node %s must be retired after renaming back", newNodeName)
 	bom := []byte{0xef, 0xbb, 0xbf}
-	Expect(bytes.TrimPrefix(readDescriptor(), bom)).To(MatchJSON(bytes.TrimPrefix(before.descriptor, bom)),
+	expectedRestoredDescriptor, err := renamedDescriptor(before.descriptor, worker.Name, worker.Name, string(restored.UID))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(bytes.TrimPrefix(readDescriptor(), bom)).To(MatchJSON(expectedRestoredDescriptor),
 		"cluster.json must describe the worker as it did before the suite")
 	subject := remote(ctx, worker, "sudo -n openssl verify -CAfile /etc/kubernetes/pki/ca.crt /var/lib/kubelet/pki/kubelet-client-current.pem && sudo -n openssl x509 -in /var/lib/kubelet/pki/kubelet-client-current.pem -noout -subject -nameopt RFC2253")
 	Expect(subject).To(ContainSubstring("CN=system:node:" + worker.Name))
@@ -611,7 +613,7 @@ func appendUnsupportedWorker(data []byte, name string) ([]byte, error) {
 	})
 }
 
-func renamedDescriptor(data []byte, oldName, newName string) ([]byte, error) {
+func renamedDescriptor(data []byte, oldName, newName, newUID string) ([]byte, error) {
 	return editDescriptor(data, func(nodes []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
 		found := 0
 		for _, node := range nodes {
@@ -625,6 +627,13 @@ func renamedDescriptor(data []byte, oldName, newName string) ([]byte, error) {
 					return nil, err
 				}
 				node["Name"] = encodedName
+				if newUID != "" {
+					encodedUID, err := json.Marshal(newUID)
+					if err != nil {
+						return nil, err
+					}
+					node["Uid"] = encodedUID
+				}
 				found++
 			}
 		}

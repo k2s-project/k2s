@@ -433,13 +433,14 @@ try {
     if (Test-Path $zipTarget) { Remove-Item $zipTarget -Force }
 
     $zipContents = @($packagesDir, $imagesDir)
-    $joinScriptSource = Join-Path $PSScriptRoot 'scripts\join-k2s-node.sh'
-    if (Test-Path -LiteralPath $joinScriptSource -PathType Leaf) {
-        $stagedJoinScript = Join-Path $stagingDir 'join-k2s-node.sh'
-        $joinContent = ([System.IO.File]::ReadAllText($joinScriptSource)).Replace("`r`n", "`n")
-        [System.IO.File]::WriteAllText($stagedJoinScript, $joinContent, [System.Text.UTF8Encoding]::new($false))
-        $zipContents += $stagedJoinScript
+    $joinScriptSource = Join-Path (Get-KubePath) 'cfg\nodeextension\join-k2s-node.sh'
+    if (-not (Test-Path -LiteralPath $joinScriptSource -PathType Leaf)) {
+        throw "[NodePkg] Self-join bootstrap script not found at '$joinScriptSource'."
     }
+    $stagedJoinScript = Join-Path $stagingDir 'join-k2s-node.sh'
+    $joinContent = ([System.IO.File]::ReadAllText($joinScriptSource)).Replace("`r`n", "`n")
+    [System.IO.File]::WriteAllText($stagedJoinScript, $joinContent, [System.Text.UTF8Encoding]::new($false))
+    $zipContents += $stagedJoinScript
     $nodeExtScriptsSource = Join-Path (Get-KubePath) "cfg\nodeextension\$distributionKey\scripts"
     if (Test-Path -LiteralPath $nodeExtScriptsSource -PathType Container) {
         $stagedScriptsDir = Join-Path $stagingDir 'scripts'

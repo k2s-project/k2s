@@ -91,6 +91,7 @@ jobs:
             '.\bin\cloudinitisobuilder.exe',
             '.\bin\devgon.exe',
             '.\bin\httpproxy.exe',
+            '.\bin\nodereconciler.exe',
             '.\bin\yaml2json.exe',
             '.\bin\zap.exe',
             '.\bin\cni\bridge.exe',

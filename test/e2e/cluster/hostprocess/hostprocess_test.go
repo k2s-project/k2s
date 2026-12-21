@@ -114,11 +114,18 @@ var _ = BeforeSuite(func(ctx context.Context) {
 	GinkgoWriter.Println("Waiting for hostprocess deployments (if any) to be ready in namespace <", namespace, "> ..")
 
 	// Only wait for rollout if deployments exist (skip errors if some examples only contain pods)
+	// Keep the kubectl rollout timeout shorter than suite.TestStepTimeout() so kubectl exits
+	// cleanly before Exec's own timeout aborts BeforeSuite and skips the diagnostic block below.
+	rolloutTimeout := suite.TestStepTimeout() - time.Minute
+	if rolloutTimeout < time.Minute {
+		rolloutTimeout = time.Minute
+	}
 	for _, dep := range hostProcessDeploymentNames {
 		_, code := suite.Kubectl().Exec(ctx, "get", "deployment", dep, "-n", namespace)
 		if code == 0 {
-			output, rolloutCode := suite.Kubectl().Exec(ctx, "rollout", "status", "deployment", dep, "-n", namespace, "--timeout="+suite.TestStepTimeout().String())
+			output, rolloutCode := suite.Kubectl().Exec(ctx, "rollout", "status", "deployment", dep, "-n", namespace, "--timeout="+rolloutTimeout.String())
 			if rolloutCode != 0 {
+				testFailed = true
 				// Collect diagnostics before failing so sporadic failures are actionable
 				GinkgoWriter.Printf("Rollout failed for deployment %s (exit code %d). Collecting diagnostics..\n", dep, rolloutCode)
 				descOut, _ := suite.Kubectl().Exec(ctx, "describe", "deployment", dep, "-n", namespace)
@@ -133,6 +140,14 @@ var _ = BeforeSuite(func(ctx context.Context) {
 				GinkgoWriter.Printf("=== events in namespace %s ===\n%s\n", namespace, eventsOut)
 				epOut, _ := suite.Kubectl().Exec(ctx, "get", "endpoints", dep, "-n", namespace, "-o", "yaml")
 				GinkgoWriter.Printf("=== endpoints %s ===\n%s\n", dep, epOut)
+				if runtime.GOOS == "windows" {
+					if lbOut, err := exec.CommandContext(ctx, "hnsdiag", "list", "loadbalancers").CombinedOutput(); err == nil || len(lbOut) > 0 {
+						GinkgoWriter.Printf("=== hnsdiag list loadbalancers ===\n%s\n", string(lbOut))
+					}
+					if hnsEpOut, err := exec.CommandContext(ctx, "hnsdiag", "list", "endpoints").CombinedOutput(); err == nil || len(hnsEpOut) > 0 {
+						GinkgoWriter.Printf("=== hnsdiag list endpoints ===\n%s\n", string(hnsEpOut))
+					}
+				}
 				Fail(fmt.Sprintf("Rollout timed out for deployment %s: %s", dep, output))
 			}
 		}

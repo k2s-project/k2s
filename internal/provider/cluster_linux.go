@@ -91,11 +91,13 @@ func (p *linuxClusterProvider) Stop(cfg ClusterStopConfig) error {
 func (p *linuxClusterProvider) Status(_ ClusterStatusConfig) (*ClusterStatus, error) {
 	slog.Debug("[Status] Loading status via kubectl (Linux)")
 
-	status := &ClusterStatus{}
-	status.IsRunning = isAPIServerReachable()
+	runningState := loadLinuxRunningState(newLinuxRunningStateProbes(p.installDir, p.configDir, p.stdWriter))
+	status := &ClusterStatus{
+		IsRunning: runningState.isRunning,
+		Issues:    runningState.issues,
+	}
 
-	if !status.IsRunning {
-		status.Issues = []string{"Kubernetes API server is not reachable"}
+	if !runningState.apiServerReachable {
 		return status, nil
 	}
 

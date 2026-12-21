@@ -107,6 +107,66 @@ wait_for_dpkg_lock() {
     done
 }
 
+# Installs the missing NVIDIA toolkit packages with APT from the .deb files of the node package, which is the only
+# package source: nothing is downloaded and packages that are already installed are kept. An installed package is
+# upgraded from the node package only when a package being installed cannot work with the installed version; that
+# is logged as a warning. Same approach as install_bundled_debs in install-k8s-packages.sh, but without its
+# fallback to the configured APT repositories: a supplied package path is an offline contract.
+install_toolkit_from_debs() {
+    local repo deb package link old new option plan='' index=0 exit_code=0
+    local -A bundled=()
+    local -a requested=() repo_opts install_opts=(--no-remove --no-install-recommends)
+
+    repo=$(mktemp -d) || return 1
+    mkdir -p "$repo/lists/partial" "$repo/cache/archives/partial" "$repo/sourceparts"
+    for deb in "${debs[@]}"; do
+        package=$(dpkg-deb -f "$deb" Package)
+        index=$((index + 1))
+        # Linked under a plain name: the '%3a' in file names of epoch versions is not safe in an APT file: URI
+        link="$repo/$index-$package.deb"
+        ln -s "$(realpath "$deb")" "$link"
+        {
+            dpkg-deb -f "$deb" | awk 'NF'
+            printf 'Filename: ./%s\nSize: %s\nSHA256: %s\n\n' "${link##*/}" "$(stat -Lc %s "$link")" "$(sha256sum "$link" | cut -d' ' -f1)"
+        } >> "$repo/Packages"
+        bundled[$package]=1
+    done
+    for package in "${TOOLKIT_PACKAGES[@]}"; do
+        if [ -n "${bundled[$package]:-}" ] && ! is_installed "$package"; then
+            requested+=("$package")
+        fi
+    done
+    if [ ${#requested[@]} -eq 0 ]; then
+        rm -rf "$repo"
+        return 0
+    fi
+
+    gzip -c "$repo/Packages" > "$repo/Packages.gz"
+    # The directory is a local source without a signed Release file, so APT has to be told to accept it
+    printf 'deb [trusted=yes allow-insecure=yes] file:%s ./\n' "$repo" > "$repo/sources.list"
+    repo_opts=(-o "Dir::Etc::sourcelist=$repo/sources.list" -o "Dir::Etc::sourceparts=$repo/sourceparts"
+        -o "Dir::State::lists=$repo/lists" -o "Dir::Cache=$repo/cache" -o "Dir::Cache::archives=$repo/cache/archives"
+        -o APT::Sandbox::User=root)
+    for option in "${DPKG_CONF_OPTIONS[@]}"; do
+        install_opts+=(-o "Dpkg::Options::=$option")
+    done
+
+    log "Installing from '$PACKAGES_PATH': ${requested[*]}"
+    if sudo apt-get "${repo_opts[@]}" update -qq 2>&1 \
+        && plan=$(sudo apt-get "${repo_opts[@]}" install --simulate "${install_opts[@]}" "${requested[@]}" 2>&1); then
+        while read -r package old new; do
+            log "WARNING: Upgrading installed package $package from $old to $new, because a package being installed requires it"
+        done < <(printf '%s\n' "$plan" | awk '$1 == "Inst" && $3 ~ /^\[/ { gsub(/\[|\]/, "", $3); sub(/^\(/, "", $4); print $2, $3, $4 }')
+        sudo DEBIAN_FRONTEND=noninteractive apt-get "${repo_opts[@]}" install -y "${install_opts[@]}" "${requested[@]}" 2>&1 || exit_code=$?
+    else
+        log "WARNING: The packages in '$PACKAGES_PATH' cannot be installed on this node without packages from outside the node package:"
+        printf '%s\n' "$plan"
+        exit_code=1
+    fi
+    sudo rm -rf "$repo"
+    return "$exit_code"
+}
+
 shopt -s nullglob
 debs=()
 if [ -n "$PACKAGES_PATH" ]; then
@@ -132,13 +192,8 @@ if [ "${#debs[@]}" -gt 0 ]; then
     trap cleanup_gpu_install EXIT
     record_k2s_owned_packages
     log "Installing the NVIDIA container toolkit from ${#debs[@]} packages in '$PACKAGES_PATH' (offline)"
-    # Multi-pass dpkg: the alphabetical order can place a package before its dependencies are configured.
-    for pass in 1 2 3; do
-        log "dpkg install pass $pass"
-        sudo DEBIAN_FRONTEND=noninteractive dpkg "${DPKG_CONF_OPTIONS[@]}" -i "${debs[@]}" 2>&1 || true
-    done
-    sudo DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y --no-remove --no-download \
-        -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold 2>&1 || true
+    # The readiness check below decides whether the installation succeeded.
+    install_toolkit_from_debs || log 'WARNING: Installing the NVIDIA container toolkit packages reported errors; verifying the result'
 else
     log 'Installing the NVIDIA container toolkit from the NVIDIA apt repository (online)'
     curl_proxy=()

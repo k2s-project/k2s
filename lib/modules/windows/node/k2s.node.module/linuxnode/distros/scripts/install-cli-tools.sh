@@ -11,6 +11,13 @@
 # 'command -v' and is therefore idempotent. To add a further tool, append a new guarded block below.
 set -e
 
+# Offline packages ship the tool downloads in LinuxNodeArtifacts.zip (extracted by the K2s installer and exported as
+# K2S_LINUX_ARTIFACTS_DIR). A file in <dir>/tools is used instead of downloading it.
+OFFLINE_TOOLS_DIR=""
+if [ -n "${K2S_LINUX_ARTIFACTS_DIR:-}" ] && [ -d "${K2S_LINUX_ARTIFACTS_DIR}/tools" ]; then
+    OFFLINE_TOOLS_DIR="${K2S_LINUX_ARTIFACTS_DIR}/tools"
+fi
+
 
 # Try to get proxy from apt or environment
 PROXY=""
@@ -21,13 +28,23 @@ if [ -z "$PROXY" ] && grep -qi 'http_proxy' /etc/environment; then
     PROXY=$(grep -i 'http_proxy' /etc/environment | awk -F'=' '{print $2}' | tr -d '"')
 fi
 
-echo "Proxy detected: $PROXY"
-
 # Set curl proxy option if proxy is set
 CURL_PROXY_OPT=""
 if [ -n "$PROXY" ]; then
     CURL_PROXY_OPT="--proxy $PROXY"
 fi
+
+# fetch_tool <url> <target file>: copies the offline file named like the target when available, otherwise downloads it
+fetch_tool() {
+    local url="$1" target="$2" offline
+    offline="$OFFLINE_TOOLS_DIR/$(basename "$target")"
+    if [ -n "$OFFLINE_TOOLS_DIR" ] && [ -f "$offline" ]; then
+        echo "Using offline artifact $offline"
+        cp "$offline" "$target"
+    else
+        curl -fL $CURL_PROXY_OPT -o "$target" "$url" --silent
+    fi
+}
 
 # Install yq
 # Keep YQ_VERSION in sync with the yq download URL in
@@ -43,7 +60,13 @@ if ! command -v yq &> /dev/null; then
     elif [[ "$ARCH" == "aarch64" ]]; then
         ARCH="arm64"
     fi
-    sudo curl -fL $CURL_PROXY_OPT -o /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${ARCH}" --silent
+    yq_work="$(mktemp -d)"
+    trap 'rm -rf "$yq_work"' EXIT
+    chmod 700 "$yq_work"
+    fetch_tool "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${ARCH}" "$yq_work/yq_linux_${ARCH}"
+    sudo mv "$yq_work/yq_linux_${ARCH}" /usr/local/bin/yq
+    rm -rf "$yq_work"
+    trap - EXIT
     sudo chmod +x /usr/local/bin/yq
     yq --version
 else
@@ -59,8 +82,10 @@ if ! command -v helm &> /dev/null; then
     ARCH=$(uname -m)
     if [[ "$ARCH" == "x86_64" ]]; then
         ARCH="amd64"
+    elif [[ "$ARCH" == "aarch64" ]]; then
+        ARCH="arm64"
     fi
-    curl -fL $CURL_PROXY_OPT -o "helm-${HELM_VERSION}-linux-${ARCH}.tar.gz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-${ARCH}.tar.gz" --silent
+    fetch_tool "https://get.helm.sh/helm-${HELM_VERSION}-linux-${ARCH}.tar.gz" "helm-${HELM_VERSION}-linux-${ARCH}.tar.gz"
     tar -xzf "helm-${HELM_VERSION}-linux-${ARCH}.tar.gz"
     sudo mv "linux-${ARCH}/helm" /usr/local/bin/helm
     sudo chmod +x /usr/local/bin/helm
@@ -85,7 +110,7 @@ if ! command -v kubectl-krew &> /dev/null; then
     elif [[ "$ARCH" == "aarch64" ]]; then
         ARCH="arm64"
     fi
-    curl -fL $CURL_PROXY_OPT -o "krew-linux_${ARCH}.tar.gz" "https://github.com/kubernetes-sigs/krew/releases/download/${KREW_VERSION}/krew-linux_${ARCH}.tar.gz" --silent
+    fetch_tool "https://github.com/kubernetes-sigs/krew/releases/download/${KREW_VERSION}/krew-linux_${ARCH}.tar.gz" "krew-linux_${ARCH}.tar.gz"
     tar -xzf "krew-linux_${ARCH}.tar.gz" "./krew-linux_${ARCH}"
     sudo mv "krew-linux_${ARCH}" /usr/local/bin/kubectl-krew
     sudo chmod +x /usr/local/bin/kubectl-krew

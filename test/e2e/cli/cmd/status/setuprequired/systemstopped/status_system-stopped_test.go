@@ -5,6 +5,7 @@ package systemstopped
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"runtime"
 
 	"github.com/k2s-project/k2s/cmd/k2s/cmd/status"
@@ -14,11 +15,11 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/onsi/gomega/types"
+
 	"github.com/k2s-project/k2s/test/framework"
 	"github.com/k2s-project/k2s/test/framework/regex"
 )
-
-const linuxApiServerIssue = "Kubernetes API server is not reachable"
 
 var suite *framework.K2sTestSuite
 
@@ -57,7 +58,8 @@ var _ = Describe("status", Ordered, func() {
 
 		It("states that system is not running with details about what is not running", func(ctx context.Context) {
 			if runtime.GOOS == "linux" {
-				Expect(output).To(SatisfyAll(ContainSubstring("The system is stopped."), ContainSubstring(linuxApiServerIssue)))
+				Expect(output).To(ContainSubstring("The system is stopped."))
+				Expect(output).To(SatisfyAll(linuxStoppedIssueMatchers()...))
 				return
 			}
 
@@ -91,7 +93,8 @@ var _ = Describe("status", Ordered, func() {
 
 		It("states that system is not running with details about what is not running", func(ctx context.Context) {
 			if runtime.GOOS == "linux" {
-				Expect(output).To(SatisfyAll(ContainSubstring("The system is stopped."), ContainSubstring(linuxApiServerIssue)))
+				Expect(output).To(ContainSubstring("The system is stopped."))
+				Expect(output).To(SatisfyAll(linuxStoppedIssueMatchers()...))
 				return
 			}
 
@@ -123,7 +126,11 @@ var _ = Describe("status", Ordered, func() {
 			Expect(status.RunningState.IsRunning).To(BeFalse())
 
 			if runtime.GOOS == "linux" {
-				Expect(status.RunningState.Issues).To(ContainElement(ContainSubstring(linuxApiServerIssue)))
+				var issueMatchers []any
+				for _, matcher := range linuxStoppedIssueMatchers() {
+					issueMatchers = append(issueMatchers, matcher)
+				}
+				Expect(status.RunningState.Issues).To(ContainElements(issueMatchers...))
 				return
 			}
 
@@ -143,3 +150,14 @@ var _ = Describe("status", Ordered, func() {
 		})
 	})
 })
+
+func linuxStoppedIssueMatchers() []types.GomegaMatcher {
+	matchers := []types.GomegaMatcher{ContainSubstring("Kubernetes API server is not reachable")}
+	for _, service := range []string{"crio", "kubelet", "k2s-httpproxy", "k2s-dnsproxy"} {
+		matchers = append(matchers, ContainSubstring(fmt.Sprintf("'%s' not running (service)", service)))
+	}
+	if !suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
+		matchers = append(matchers, MatchRegexp(`Windows worker '.+' not running, state is 'shut off' \(VM\)`))
+	}
+	return matchers
+}

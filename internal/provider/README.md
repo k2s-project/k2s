@@ -38,6 +38,8 @@ provider/
 ├── registry_linux.go       # Build-tagged factory → Linux providers (prints experimental warning)
 ├── cluster_windows.go      # Windows: delegates to PowerShell scripts
 ├── cluster_linux.go        # Linux: lifecycle → Bash via internal/linux/lifecycle; Status native Go (kubectl)
+├── cluster_status_linux.go # Linux: status running state (host units, API server, worker VM and services)
+├── host_probes_linux.go    # Linux: systemd unit and libvirt domain probes shared by status and system check
 ├── image_windows.go        # Windows: delegates to PowerShell scripts
 ├── image_linux.go          # Linux: Bash image scripts + crictl/nerdctl/ctr/buildah
 ├── kubectl_linux.go        # Linux: kubectl helpers

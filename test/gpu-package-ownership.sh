@@ -35,6 +35,17 @@ dpkg-query() {
   fi
 }
 
+# A mock .deb is an empty file named after its package.
+dpkg-deb() {
+  local package
+  package="$(basename "$2" .deb)"
+  if [[ ${3:-} == Package ]]; then
+    printf '%s\n' "$package"
+  else
+    printf 'Package: %s\nVersion: 1.18.0-1\nArchitecture: amd64\n' "$package"
+  fi
+}
+
 mock_add_installed() {
   mock_set_status "$1" 'install ok installed'
 }
@@ -68,30 +79,25 @@ sudo() {
         shift
       done
       return 1 ;;
-    dpkg)
-      shift
-      if [[ ! -f "$MOCK_OWNERSHIP_FILE" ]] \
-        || ! grep -Fxq nvidia-container-toolkit "$MOCK_OWNERSHIP_FILE" \
-        || ! grep -Fxq libnvidia-container-tools "$MOCK_OWNERSHIP_FILE"; then
-        fail 'dpkg ran before per-package ownership was recorded'
-      fi
-      printf 'dpkg %s\n' "$*" >> "$MOCK_LOG"
-      if [[ ${MOCK_INSTALL_MODE:-success} == partial ]]; then
-        mock_set_status libnvidia-container-tools 'install ok unpacked'
-            mock_set_status nvidia-container-toolkit 'install reinstreq half-installed'
-        return 1
-      fi
-      mock_add_installed nvidia-container-toolkit
-      return 0 ;;
     apt-get)
       shift
       printf 'apt-get %s\n' "$*" >> "$MOCK_LOG"
-      case "$1" in
-        --fix-broken) return 0 ;;
-        update) return 0 ;;
-        install)
+      case " $* " in
+        *' update '*) return 0 ;;
+        *' --simulate '*) printf '%s\n' "${MOCK_APT_PLAN:-}"; return 0 ;;
+        *' install '*)
           if [[ ! -f "$MOCK_OWNERSHIP_FILE" ]] || ! grep -Fxq nvidia-container-toolkit "$MOCK_OWNERSHIP_FILE"; then
             fail 'apt-get ran before per-package ownership was recorded'
+          fi
+          # Only the offline installation restricts APT to the node package.
+          if [[ "$*" == *Dir::Etc::sourcelist=* ]]; then
+            grep -Fxq libnvidia-container-tools "$MOCK_OWNERSHIP_FILE" \
+              || fail 'offline apt-get ran before per-package ownership was recorded'
+            if [[ ${MOCK_INSTALL_MODE:-success} == partial ]]; then
+              mock_set_status libnvidia-container-tools 'install ok unpacked'
+              mock_set_status nvidia-container-toolkit 'install reinstreq half-installed'
+              return 1
+            fi
           fi
           mock_add_installed nvidia-container-toolkit
           return 0 ;;
@@ -109,7 +115,7 @@ curl() {
   esac
 }
 
-export -f dpkg-query mock_add_installed mock_set_status sudo curl fail
+export -f dpkg-query dpkg-deb mock_add_installed mock_set_status sudo curl fail
 export PATH="$test_dir/bin:$PATH"
 export MOCK_STATUS_FILE="$status_file" MOCK_OWNERSHIP_FILE="$ownership_file" MOCK_LOG="$mock_log"
 export MOCK_CONFIG_FILES_PACKAGE=nvidia-container-runtime
@@ -128,15 +134,23 @@ if grep -q '^curl ' "$mock_log" 2>/dev/null; then fail 'empty supplied package p
 if grep -q '^apt-get install ' "$mock_log" 2>/dev/null; then fail 'empty supplied package path attempted apt install'; fi
 pass 'rejects supplied GPU package path with no debs and does not fall back online'
 
-# Existing packages must not be recorded; the ownership file must exist before the first dpkg install.
+# Existing packages must not be recorded; the ownership file must exist before the offline installation.
+# APT gets the node package as its only source: installed packages are not requested, nothing can be downloaded,
+# and an installed package that has to be upgraded is logged.
 printf 'libnvidia-container1\tinstall ok installed\n' > "$status_file"
-touch "$test_dir/packages/nvidia-container-toolkit.deb"
-if ! bash -c 'source "$GPU_INSTALLER"' _ "$test_dir/packages" ''; then fail 'offline package install did not complete'; fi
+touch "$test_dir/packages/nvidia-container-toolkit.deb" "$test_dir/packages/libnvidia-container1.deb"
+export MOCK_APT_PLAN='Inst libnvidia-container1 [1.17.0-1] (1.18.0-1 . [amd64])'
+if ! output="$(bash -c 'source "$GPU_INSTALLER"' _ "$test_dir/packages" '' 2>&1)"; then fail "offline package install did not complete: $output"; fi
+unset MOCK_APT_PLAN
 [[ "$(cat "$ownership_file")" == nvidia-container-toolkit ]] \
   || fail 'ownership record included preexisting config-files/held packages or retained an absent package'
-grep -q '^dpkg ' "$mock_log" || fail 'offline dpkg installation was not exercised'
-grep -q '^dpkg .*--force-confold' "$mock_log" || fail 'offline dpkg installation did not preserve existing conffiles'
-grep -q '^apt-get --fix-broken .*--no-download' "$mock_log" || fail 'offline dependency repair may download packages'
+offline_install="$(grep '^apt-get .* install -y ' "$mock_log")" || fail 'offline APT installation was not exercised'
+[[ $offline_install == *--force-confold* ]] || fail 'offline installation did not preserve existing conffiles'
+[[ $offline_install == *' nvidia-container-toolkit' && $offline_install != *' libnvidia-container1'* ]] \
+  || fail 'offline installation requested a package that is already installed'
+if grep '^apt-get ' "$mock_log" | grep -qv 'Dir::Etc::sourcelist='; then fail 'offline installation may download packages'; fi
+grep -q 'WARNING: Upgrading installed package libnvidia-container1 from 1.17.0-1 to 1.18.0-1' <<< "$output" \
+  || fail 'the upgrade of an installed package was not logged'
 pass 'records absent toolkit packages before offline installation and prunes uninstalled packages'
 
 # A held, fully installed toolkit is ready and must not be reinstalled.
@@ -179,7 +193,7 @@ if ! bash -c 'source "$GPU_INSTALLER"' _ '' ''; then fail 'online install with e
 [[ ! -e "$test_dir/state/apt-repository" && ! -e "$test_dir/state/apt-keyring" ]] || fail 'pre-existing repository files were recorded as K2s-owned'
 pass 'leaves pre-existing NVIDIA repository files untouched'
 
-# A failed partial dpkg install must retain only ownership for packages it actually installed.
+# A failed partial offline install must retain only ownership for packages it actually installed.
 printf 'libnvidia-container1\tinstall ok installed\n' > "$status_file"
 /bin/rm -f "$ownership_file" "$test_dir/state/toolkit"
 export MOCK_INSTALL_MODE=partial

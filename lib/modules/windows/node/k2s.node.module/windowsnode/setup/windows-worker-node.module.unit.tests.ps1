@@ -6,7 +6,15 @@ BeforeAll {
     $parseErrors = $null
     $moduleAst = [System.Management.Automation.Language.Parser]::ParseFile($modulePath, [ref]$null, [ref]$parseErrors)
     if ($parseErrors) { throw ($parseErrors | Out-String) }
-    foreach ($functionName in @('Set-RoutesToKubemaster', 'Test-NetworkL2BridgeReady')) {
+    foreach ($functionName in @(
+        'Set-RoutesToKubemaster',
+        'Get-ControlPlaneRouteInterfaceIndex',
+        'Remove-K2sRoutesForPrefix',
+        'Set-K2sPersistentRoute',
+        'Set-RoutesToLinuxWorkloads',
+        'Set-RoutesToWindowsWorkloads',
+        'Test-NetworkL2BridgeReady'
+    )) {
         $functionAst = $moduleAst.Find({
             param($node)
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName
@@ -16,10 +24,20 @@ BeforeAll {
 
     function Get-ConfiguredControlPlaneCIDR { '172.19.1.0/24' }
     function Get-ConfiguredKubeSwitchIP { '172.19.1.1' }
+    function Get-ConfiguredIPControlPlane { '172.19.1.100' }
+    function Get-RootConfigk2s {
+        [pscustomobject]@{
+            podNetworkMasterCIDR = '172.20.0.0/24'
+            servicesCIDR         = '172.21.0.0/16'
+            servicesCIDRLinux    = '172.21.0.0/24'
+            servicesCIDRWindows  = '172.21.1.0/24'
+        }
+    }
     function Get-L2BridgeSwitchName { 'cbr0' }
     function Get-ConfiguredClusterCIDRNextHop { param($PodSubnetworkNumber) '172.20.1.2' }
     function Get-ConfiguredClusterCIDRHost { param($PodSubnetworkNumber) '172.20.1.0/24' }
     function Write-Log { param($Message) }
+    function route { }
     function Get-NetAdapter { [CmdletBinding()] param($Name, [switch]$IncludeHidden) }
     function Get-NetIPAddress { [CmdletBinding()] param($IPAddress, $InterfaceIndex, $AddressFamily) }
     function Get-NetRoute { [CmdletBinding()] param($AddressFamily, $PolicyStore, $DestinationPrefix, $InterfaceIndex) }
@@ -317,5 +335,74 @@ Describe 'Test-NetworkL2BridgeReady' -Tag 'unit', 'ci', 'network' {
 
         Should -Invoke Enable-NetAdapter -Times 1 -Exactly -ParameterFilter { $Name -eq 'vEthernet (cbr0_ep)' -and $IncludeHidden }
         Should -Invoke Get-NetAdapter -Times 2 -Exactly -ParameterFilter { $IncludeHidden }
+    }
+}
+
+Describe 'Set-RoutesToLinuxWorkloads and Set-RoutesToWindowsWorkloads' -Tag 'unit', 'ci', 'network' {
+    BeforeEach {
+        Mock Write-Log {}
+        Mock route {}
+        Mock Get-NetIPAddress { [pscustomobject]@{ InterfaceIndex = 4 } }
+        Mock Get-NetRoute {}
+        Mock New-NetRoute {}
+        Mock Remove-NetRoute {}
+    }
+
+    It 'binds Linux pod and service routes explicitly to the KubeSwitch interface' {
+        Set-RoutesToLinuxWorkloads
+
+        Should -Invoke New-NetRoute -Times 1 -Exactly -ParameterFilter {
+            $DestinationPrefix -eq '172.20.0.0/24' -and $InterfaceIndex -eq 4 -and
+            $NextHop -eq '172.19.1.100' -and $RouteMetric -eq 4 -and -not $PolicyStore
+        }
+        Should -Invoke New-NetRoute -Times 1 -Exactly -ParameterFilter {
+            $DestinationPrefix -eq '172.21.0.0/24' -and $InterfaceIndex -eq 4 -and
+            $NextHop -eq '172.19.1.100' -and $RouteMetric -eq 6 -and -not $PolicyStore
+        }
+    }
+
+    It 'replaces a Windows service route bound to the wrong NIC from both stores' {
+        Mock Get-NetRoute {
+            [pscustomobject]@{ DestinationPrefix = '172.21.1.0/24'; InterfaceIndex = 12; NextHop = '172.19.1.100'; Store = $PolicyStore }
+        }
+
+        Set-RoutesToWindowsWorkloads
+
+        Should -Invoke Remove-NetRoute -Times 1 -Exactly -ParameterFilter {
+            $InputObject.DestinationPrefix -eq '172.21.1.0/24' -and $InputObject.InterfaceIndex -eq 12 -and $InputObject.Store -eq 'PersistentStore'
+        }
+        Should -Invoke Remove-NetRoute -Times 1 -Exactly -ParameterFilter {
+            $InputObject.DestinationPrefix -eq '172.21.1.0/24' -and $InputObject.InterfaceIndex -eq 12 -and $InputObject.Store -eq 'ActiveStore'
+        }
+        Should -Invoke New-NetRoute -Times 1 -Exactly -ParameterFilter {
+            $DestinationPrefix -eq '172.21.1.0/24' -and $InterfaceIndex -eq 4 -and
+            $NextHop -eq '172.19.1.100' -and $RouteMetric -eq 7 -and -not $PolicyStore
+        }
+    }
+
+    It 'falls back to the active on-link control-plane route when KubeSwitch IP is remote' {
+        Mock Get-NetIPAddress {}
+        Mock Get-NetRoute {
+            if ($PolicyStore -eq 'ActiveStore') {
+                [pscustomobject]@{ DestinationPrefix = '172.19.1.0/24'; InterfaceIndex = 9; NextHop = '0.0.0.0' }
+            }
+        }
+
+        Set-RoutesToWindowsWorkloads
+
+        Should -Invoke New-NetRoute -Times 1 -Exactly -ParameterFilter {
+            $DestinationPrefix -eq '172.21.1.0/24' -and $InterfaceIndex -eq 9 -and
+            $NextHop -eq '172.19.1.100' -and $RouteMetric -eq 7
+        }
+    }
+
+    It 'throws without mutating routes when no unique control-plane interface can be resolved' {
+        Mock Get-NetIPAddress {}
+        Mock Get-NetRoute {}
+
+        { Set-RoutesToWindowsWorkloads } | Should -Throw '*unique control-plane route interface*'
+
+        Should -Invoke New-NetRoute -Times 0 -Exactly
+        Should -Invoke Remove-NetRoute -Times 0 -Exactly
     }
 }

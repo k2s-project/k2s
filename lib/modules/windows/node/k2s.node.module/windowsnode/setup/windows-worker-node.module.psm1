@@ -597,27 +597,76 @@ function Set-RoutesToKubemaster {
     }
 }
 
+function Get-ControlPlaneRouteInterfaceIndex {
+    $windowsHostIpAddress = Get-ConfiguredKubeSwitchIP
+    $switchAddresses = @(Get-NetIPAddress -IPAddress $windowsHostIpAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)
+    if ($switchAddresses.Count -eq 1) {
+        return $switchAddresses[0].InterfaceIndex
+    }
+
+    $ipControlPlaneCIDR = Get-ConfiguredControlPlaneCIDR
+    $onLinkRoutes = @(Get-NetRoute -PolicyStore ActiveStore -ErrorAction SilentlyContinue |
+        Where-Object { $_.DestinationPrefix -eq $ipControlPlaneCIDR -and $_.NextHop -eq '0.0.0.0' })
+    if ($onLinkRoutes.Count -eq 1) {
+        return $onLinkRoutes[0].InterfaceIndex
+    }
+
+    throw "Cannot identify a unique control-plane route interface for $windowsHostIpAddress ($ipControlPlaneCIDR)"
+}
+
+function Remove-K2sRoutesForPrefix {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DestinationPrefix
+    )
+
+    foreach ($policyStore in @('PersistentStore', 'ActiveStore')) {
+        $existingRoutes = @(Get-NetRoute -PolicyStore $policyStore -ErrorAction SilentlyContinue |
+            Where-Object { $_.DestinationPrefix -eq $DestinationPrefix })
+        foreach ($existingRoute in $existingRoutes) {
+            $existingRoute | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+function Set-K2sPersistentRoute {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$DestinationPrefix,
+        [Parameter(Mandatory = $true)]
+        [string]$NextHop,
+        [Parameter(Mandatory = $true)]
+        [int]$RouteMetric,
+        [Parameter(Mandatory = $true)]
+        [int]$InterfaceIndex
+    )
+
+    Remove-K2sRoutesForPrefix -DestinationPrefix $DestinationPrefix
+    New-NetRoute -DestinationPrefix $DestinationPrefix -InterfaceIndex $InterfaceIndex -NextHop $NextHop `
+        -RouteMetric $RouteMetric -ErrorAction Stop | Out-Null
+}
+
 function Set-RoutesToLinuxWorkloads {
     # routes for Linux pods
     $ipControlPlane = Get-ConfiguredIPControlPlane
+    $switchIndex = Get-ControlPlaneRouteInterfaceIndex
     $setupConfigRoot = Get-RootConfigk2s
     $clusterCIDRMaster = $setupConfigRoot.psobject.properties['podNetworkMasterCIDR'].value
     $clusterCIDRServices = $setupConfigRoot.psobject.properties['servicesCIDR'].value
     $clusterCIDRServicesLinux = $setupConfigRoot.psobject.properties['servicesCIDRLinux'].value
     Write-Log "Remove obsolete route to $clusterCIDRMaster"
-    route delete $clusterCIDRMaster >$null 2>&1
-    Write-Log "Add route to Linux master pods CIDR:$clusterCIDRMaster with metric 4"
-    route -p add $clusterCIDRMaster $ipControlPlane METRIC 4 | Out-Null
+    Write-Log "Add route to Linux master pods CIDR:$clusterCIDRMaster via $ipControlPlane on interface $switchIndex with metric 4"
+    Set-K2sPersistentRoute -DestinationPrefix $clusterCIDRMaster -NextHop $ipControlPlane -RouteMetric 4 -InterfaceIndex $switchIndex
     # routes for Linux services
-    route delete $clusterCIDRServices >$null 2>&1
+    Remove-K2sRoutesForPrefix -DestinationPrefix $clusterCIDRServices
     Write-Log "Remove obsolete route to $clusterCIDRServicesLinux"
-    route delete $clusterCIDRServicesLinux >$null 2>&1
-    Write-Log "Add route to Linux Services CIDR:$clusterCIDRServicesLinux with metric 6"
-    route -p add $clusterCIDRServicesLinux $ipControlPlane METRIC 6 | Out-Null
+    Write-Log "Add route to Linux Services CIDR:$clusterCIDRServicesLinux via $ipControlPlane on interface $switchIndex with metric 6"
+    Set-K2sPersistentRoute -DestinationPrefix $clusterCIDRServicesLinux -NextHop $ipControlPlane -RouteMetric 6 -InterfaceIndex $switchIndex
 }
 
 function Set-RoutesToWindowsWorkloads {
     $ipControlPlane = Get-ConfiguredIPControlPlane
+    $switchIndex = Get-ControlPlaneRouteInterfaceIndex
     $setupConfigRoot = Get-RootConfigk2s
     $PodSubnetworkNumber = '1'
     $clusterCIDRWorker = Get-ConfiguredClusterCIDRHost -PodSubnetworkNumber $PodSubnetworkNumber 
@@ -630,9 +679,8 @@ function Set-RoutesToWindowsWorkloads {
     $clusterCIDRServicesWindows = $setupConfigRoot.psobject.properties['servicesCIDRWindows'].value
     # routes for services
     Write-Log "Remove obsolete route to $clusterCIDRServicesWindows"
-    route delete $clusterCIDRServicesWindows >$null 2>&1
-    Write-Log "Add route 1 to Windows Services CIDR:$clusterCIDRServicesWindows with metric 7"
-    route -p add $clusterCIDRServicesWindows $ipControlPlane METRIC 7 | Out-Null
+    Write-Log "Add route 1 to Windows Services CIDR:$clusterCIDRServicesWindows via $ipControlPlane on interface $switchIndex with metric 7"
+    Set-K2sPersistentRoute -DestinationPrefix $clusterCIDRServicesWindows -NextHop $ipControlPlane -RouteMetric 7 -InterfaceIndex $switchIndex
 }
 
 function Repair-K2sRoutes {

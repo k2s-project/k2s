@@ -25,6 +25,14 @@ type linuxClusterProvider struct {
 	stdWriter  output.StreamWriter
 }
 
+const (
+	podPhaseRunning     = "Running"
+	podConditionReady   = "Ready"
+	conditionStatusTrue = "True"
+)
+
+var systemPodNamespaces = []string{"kube-flannel", "kube-system"}
+
 func newLinuxClusterProvider(cfg ProviderConfig) *linuxClusterProvider {
 	return &linuxClusterProvider{
 		installDir: cfg.InstallDir,
@@ -51,7 +59,7 @@ func (p *linuxClusterProvider) Install(cfg ClusterInstallConfig) error {
 		WorkerCPUCount:       cfg.WorkerCPUCount,
 		WorkerMemory:         cfg.WorkerMemory,
 		WorkerDiskSize:       cfg.WorkerDiskSize,
-		WindowsQCOW2Path:     cfg.WindowsQCOW2Path,
+		WorkerImagePath:      cfg.WorkerImagePath,
 	}, cfg.StdWriter, cfg.ShowLogs)
 }
 
@@ -251,62 +259,113 @@ type k8sPodItem struct {
 		CreationTimestamp string `json:"creationTimestamp"`
 	} `json:"metadata"`
 	Spec struct {
-		NodeName string `json:"nodeName"`
+		NodeName   string `json:"nodeName"`
+		Containers []struct {
+			Name string `json:"name"`
+		} `json:"containers"`
 	} `json:"spec"`
 	Status struct {
-		Phase             string `json:"phase"`
-		PodIP             string `json:"podIP"`
+		Phase      string `json:"phase"`
+		PodIP      string `json:"podIP"`
+		Conditions []struct {
+			Type   string `json:"type"`
+			Status string `json:"status"`
+		} `json:"conditions"`
 		ContainerStatuses []struct {
 			Ready        bool `json:"ready"`
 			RestartCount int  `json:"restartCount"`
+			State        struct {
+				Running    *struct{}                `json:"running"`
+				Waiting    *k8sContainerStateReason `json:"waiting"`
+				Terminated *k8sContainerStateReason `json:"terminated"`
+			} `json:"state"`
 		} `json:"containerStatuses"`
 	} `json:"status"`
 }
 
+type k8sContainerStateReason struct {
+	Reason string `json:"reason"`
+}
+
 func gatherPodStatus() ([]PodStatus, error) {
-	output, err := exec.Command("kubectl", "get", "pods", "--all-namespaces", "-o", "json").Output()
-	if err != nil {
-		return nil, fmt.Errorf("kubectl get pods: %w", err)
-	}
-
-	var podList k8sPodListItems
-	if err := json.Unmarshal(output, &podList); err != nil {
-		return nil, fmt.Errorf("parsing pod JSON: %w", err)
-	}
-
 	var pods []PodStatus
-	for _, p := range podList.Items {
-		pod := PodStatus{
-			Name:      p.Metadata.Name,
-			Namespace: p.Metadata.Namespace,
-			Status:    p.Status.Phase,
-			Ip:        p.Status.PodIP,
-			Node:      p.Spec.NodeName,
-			IsRunning: p.Status.Phase == "Running",
+
+	for _, namespace := range systemPodNamespaces {
+		output, err := exec.Command("kubectl", "get", "pods", "-n", namespace, "-o", "json").Output()
+		if err != nil {
+			return nil, fmt.Errorf("kubectl get pods in namespace '%s': %w", namespace, err)
 		}
 
-		total := len(p.Status.ContainerStatuses)
-		ready := 0
-		restarts := 0
-		for _, cs := range p.Status.ContainerStatuses {
-			if cs.Ready {
-				ready++
-			}
-			restarts += cs.RestartCount
-		}
-		pod.Ready = fmt.Sprintf("%d/%d", ready, total)
-		pod.Restarts = fmt.Sprintf("%d", restarts)
-
-		if p.Metadata.CreationTimestamp != "" {
-			if created, err := time.Parse(time.RFC3339, p.Metadata.CreationTimestamp); err == nil {
-				pod.Age = formatDuration(time.Since(created))
-			}
+		var podList k8sPodListItems
+		if err := json.Unmarshal(output, &podList); err != nil {
+			return nil, fmt.Errorf("parsing pod JSON: %w", err)
 		}
 
-		pods = append(pods, pod)
+		for _, p := range podList.Items {
+			pods = append(pods, toPodStatus(p, time.Now()))
+		}
 	}
 
 	return pods, nil
+}
+
+// toPodStatus treats a Pod as running only when its Ready condition is True and all of its containers are running and ready.
+func toPodStatus(p k8sPodItem, now time.Time) PodStatus {
+	total := len(p.Spec.Containers)
+	ready := 0
+	restarts := 0
+	status := p.Status.Phase
+	allContainersRunning := len(p.Status.ContainerStatuses) > 0
+
+	for _, cs := range p.Status.ContainerStatuses {
+		if cs.Ready {
+			ready++
+		}
+		restarts += cs.RestartCount
+
+		if cs.State.Running == nil {
+			allContainersRunning = false
+			if reason := containerStateReason(cs.State.Waiting, cs.State.Terminated); reason != "" {
+				status = reason
+			}
+		}
+	}
+
+	pod := PodStatus{
+		Name:      p.Metadata.Name,
+		Namespace: p.Metadata.Namespace,
+		Status:    status,
+		Ip:        p.Status.PodIP,
+		Node:      p.Spec.NodeName,
+		Ready:     fmt.Sprintf("%d/%d", ready, total),
+		Restarts:  fmt.Sprintf("%d", restarts),
+		IsRunning: p.Status.Phase == podPhaseRunning && allContainersRunning && ready == total && isPodReady(p),
+	}
+
+	if created, err := time.Parse(time.RFC3339, p.Metadata.CreationTimestamp); err == nil {
+		pod.Age = formatDuration(now.Sub(created))
+	}
+
+	return pod
+}
+
+func isPodReady(p k8sPodItem) bool {
+	for _, cond := range p.Status.Conditions {
+		if cond.Type == podConditionReady {
+			return cond.Status == conditionStatusTrue
+		}
+	}
+	return false
+}
+
+func containerStateReason(waiting, terminated *k8sContainerStateReason) string {
+	if waiting != nil && waiting.Reason != "" {
+		return waiting.Reason
+	}
+	if terminated != nil {
+		return terminated.Reason
+	}
+	return ""
 }
 
 type versionResult struct {

@@ -107,7 +107,7 @@ Additional prerequisites:
 
 The installer installs *QEMU/KVM* and *libvirt* itself. Install without `--linux-only` and pass the image:
 ```console
-sudo ./k2s install --windows-qcow2-path /path/to/WindowsWorker-Base.qcow2
+sudo ./k2s install --worker-image /path/to/WindowsWorker-Base.qcow2
 ```
 
 Use `--worker-cpus`, `--worker-memory` and `--worker-disk` to change the worker's resources. `kubectl get nodes` then lists the *Windows* worker next to the host. Schedule *Windows* workloads on it with the node selector `kubernetes.io/os: windows`.

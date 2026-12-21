@@ -62,7 +62,7 @@ type InstallConfig struct {
 	Env              EnvConfig              `mapstructure:"env" json:"env" yaml:"env"`
 	Behavior         BehaviorConfig         `mapstructure:"installBehavior" json:"installBehavior" yaml:"installBehavior"`
 	LinuxOnly        bool                   `mapstructure:"linuxOnly" json:"linuxOnly" yaml:"linuxOnly"`
-	WindowsQCOW2Path string                 `mapstructure:"windowsQCOW2Path" json:"windowsQCOW2Path" yaml:"windowsQCOW2Path"`
+	WorkerImagePath  string                 `mapstructure:"workerImagePath" json:"workerImagePath" yaml:"workerImagePath"`
 	KubeletOverrides KubeletOverridesConfig `mapstructure:"kubeletOverrides" json:"kubeletOverrides" yaml:"kubeletOverrides"`
 }
 
@@ -149,8 +149,9 @@ const (
 	WorkerDiskSizeFlagName  = "worker-disk"
 	WorkerDiskSizeFlagUsage = "Disk size allocated to the managed Windows worker VM (minimum 20GB, format: <number>GB)"
 
-	WindowsQCOW2PathFlagName  = "windows-qcow2-path"
-	WindowsQCOW2PathFlagUsage = "Path to a prepared Windows QCOW2 image for the managed Windows worker VM"
+	WorkerImageFlagName      = "worker-image"
+	WorkerImageFlagShorthand = "i"
+	WorkerImageFlagUsage     = "Path to a prepared Windows QCOW2 image for the managed Windows worker VM"
 
 	ProxyFlagName      = "proxy"
 	ProxyFlagShorthand = "p"
@@ -539,8 +540,8 @@ func overwriteConfigWithCliParam(iConfig *InstallConfig, vConfig *viper.Viper, f
 		iConfig.GetOrCreateNodeByRole(WorkerRoleName).Resources.Memory = vConfig.GetString(flagName)
 	case WorkerDiskSizeFlagName:
 		iConfig.GetOrCreateNodeByRole(WorkerRoleName).Resources.Disk = vConfig.GetString(flagName)
-	case WindowsQCOW2PathFlagName:
-		iConfig.WindowsQCOW2Path = vConfig.GetString(flagName)
+	case WorkerImageFlagName:
+		iConfig.WorkerImagePath = vConfig.GetString(flagName)
 	case ProxyFlagName:
 		iConfig.Env.Proxy = vConfig.GetString(flagName)
 	case NoProxyFlagName:

@@ -90,7 +90,7 @@ qemu-img.exe convert -p -f vhdx -O qcow2 -o compat=1.1 $vhdx 'E:\Images\WindowsW
 qemu-img.exe check 'E:\Images\WindowsWorker-Base.qcow2'
 ```
 
-Use the resulting image with `--windows-qcow2-path`. Before publishing it,
+Use the resulting image with `--worker-image`. Before publishing it,
 verify the image source VM has the required components:
 
 ```powershell
@@ -108,7 +108,7 @@ environment; do not add it to an install configuration file or command-line
 flag:
 
 ```console
-sudo env K2S_WINDOWS_WORKER_PASSWORD=admin ./k2s install --windows-qcow2-path /path/to/WindowsWorker-Base.qcow2
+sudo env K2S_WINDOWS_WORKER_PASSWORD=admin ./k2s install --worker-image /path/to/WindowsWorker-Base.qcow2
 ```
 
 K2s uses this password once to install its generated public key for `remote`;

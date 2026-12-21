@@ -150,6 +150,14 @@ var _ = Describe("package", func() {
 	})
 
 	Describe("buildNodePackageConfig", func() {
+		It("requires a password for node package signing", func() {
+			flags := pflag.NewFlagSet("node-signing", pflag.ContinueOnError)
+			flags.String(CertificateFlagName, "signer.pfx", "")
+			flags.String(PasswordFlagName, "", "")
+			_, err := buildNodePackageConfig(flags)
+			Expect(err).To(MatchError("password is required when using a certificate"))
+		})
+
 		It("passes node package options through the system provider configuration", func() {
 			flags := pflag.NewFlagSet("node-package", pflag.ContinueOnError)
 			flags.String(TargetDirectoryFlagName, "", "")
@@ -162,6 +170,8 @@ var _ = Describe("package", func() {
 			flags.String("os", "", "")
 			flags.String("arch", "amd64", "")
 			flags.String(ProxyFlagName, "", "")
+			flags.String(CertificateFlagName, "signer.pfx", "")
+			flags.String(PasswordFlagName, "secret", "")
 			_ = flags.Set(TargetDirectoryFlagName, "output")
 			_ = flags.Set(ZipPackageFileNameFlagName, "node.zip")
 			_ = flags.Set("os", "debian13")
@@ -178,6 +188,23 @@ var _ = Describe("package", func() {
 			Expect(cfg.Architecture).To(Equal("arm64"))
 			Expect(cfg.IncludeGPU).To(BeTrue())
 			Expect(cfg.Proxy).To(Equal("http://proxy:3128"))
+			Expect(cfg.CertificatePath).To(Equal("signer.pfx"))
+			Expect(cfg.CertificatePassword).To(Equal("secret"))
+		})
+	})
+
+	Describe("buildSystemPackageConfig", func() {
+		It("passes the certificate and password to the Linux provider", func() {
+			flags := pflag.NewFlagSet("package", pflag.ContinueOnError)
+			flags.String(TargetDirectoryFlagName, "output", "")
+			flags.String(ZipPackageFileNameFlagName, "package.zip", "")
+			flags.String(CertificateFlagName, "cert.pfx", "")
+			flags.String(PasswordFlagName, "secret", "")
+
+			cfg, err := buildSystemPackageConfig(flags)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cfg.CertificatePath).To(Equal("cert.pfx"))
+			Expect(cfg.CertificatePassword).To(Equal("secret"))
 		})
 	})
 

@@ -347,7 +347,7 @@ spec:
         - name: albums
           image: ghcr.io/k2s-project/k2s-example.albums-golang-win:v1.5.0 #windows_image
           ports:
-            - containerPort: 80
+            - containerPort: 80 
           env:
             - name: PORT
               value: "80"

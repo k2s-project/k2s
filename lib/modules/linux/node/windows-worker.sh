@@ -234,7 +234,20 @@ k2s_windows_worker_known_hosts() { printf '%s/ssh/windows-worker.known_hosts' "$
 # from under it, which happens whenever HNS rebinds the NIC. Without it ssh waits for
 # the TCP timeout, roughly 20 minutes.
 k2s_windows_worker_ssh() {
-  ssh -i "$(k2s_ssh_private_key)" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$(k2s_windows_worker_known_hosts)" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "remote@$(k2s_windows_worker_ip)" "$@"
+  k2s_windows_worker_ssh_with_timeout 0 "$@"
+}
+
+# Keepalives only detect a dead connection; they do not end a remote command that hangs
+# while sshd still answers. A positive $1 kills the whole ssh call after that many seconds
+# (exit status 124, or 137 if it ignored SIGTERM).
+k2s_windows_worker_ssh_with_timeout() {
+  local limit="$1"; shift
+  local ssh_cmd=(ssh -i "$(k2s_ssh_private_key)" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$(k2s_windows_worker_known_hosts)" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "remote@$(k2s_windows_worker_ip)")
+  if (( limit > 0 )); then
+    timeout --kill-after=10 "$limit" "${ssh_cmd[@]}" "$@"
+  else
+    "${ssh_cmd[@]}" "$@"
+  fi
 }
 
 k2s_windows_worker_password() { printf '%s' "${K2S_WINDOWS_WORKER_PASSWORD:-admin}"; }
@@ -602,21 +615,24 @@ Set-ConfigL2BridgeAdapterName -Value \$adapter.Name
 Set-EnvVars
 
 # Populates C:\k2s\bin\windowsnode, which Initialize-WinNode consumes but never fills.
-# Mirror Test-WindowsPrerequisites: real-time scanning of the ~1 GB of artifacts being
-# downloaded, deployed and moved is what stalls this nested-virtualization guest for minutes
-# at a time (observed: sshd unresponsive long enough to trip the SSH keepalive). Failing to
-# add the exclusions only makes the join slower, so it is not fatal.
+# Real-time scanning of the ~1 GB of artifacts being downloaded, deployed and moved is what
+# stalls this nested-virtualization guest for minutes at a time (observed: sshd unresponsive
+# long enough to trip the SSH keepalive). Exclude only the K2s directory; unlike
+# Add-K2sToDefenderExclusion this leaves real-time and behavior monitoring enabled for the
+# rest of the worker. Failing to add the exclusion only makes the join slower, so it is not fatal.
 try {
-    Add-K2sToDefenderExclusion
+    Add-MpPreference -ExclusionPath \$installationPath -ErrorAction Stop
 }
 catch {
-    Write-Log "Could not add K2s to the Microsoft Defender exclusions: \$_"
+    Write-Log "Could not add '\$installationPath' to the Microsoft Defender exclusions: \$_"
 }
 
-# -SkipArchive moves the downloaded artifacts into place instead of compressing them into
-# WindowsNodeArtifacts.zip and expanding that again. The archive only matters for offline
-# packaging; on this throw-away worker it took over 20 minutes under nested virtualization.
-Invoke-DeployWinArtifacts -KubernetesVersion (Get-DefaultK8sVersion) -Proxy 'http://$gateway:8181' -SkipArchive \$true
+# Without a staged WindowsNodeArtifacts.zip (copied with bin by k2s_windows_worker_copy_runtime),
+# -SkipArchive moves the downloaded artifacts into place instead of compressing them into the
+# zip and expanding that again, which took over 20 minutes under nested virtualization. A staged
+# zip is always reused, because -SkipArchive would discard it and force a download.
+\$skipArchive = !(Test-Path -Path (Get-WindowsNodeArtifactsZipFilePath))
+Invoke-DeployWinArtifacts -KubernetesVersion (Get-DefaultK8sVersion) -Proxy 'http://$gateway:8181' -SkipArchive \$skipArchive
 
 # The host put the kubeconfig at \$installationPath\config. Publish it the way
 # Add-K8sContext would, which cannot run yet because it needs kubectl.exe and that is
@@ -733,10 +749,15 @@ k2s_windows_worker_wait_for_result() {
   local phase_limit=${K2S_WINDOWS_WORKER_PHASE_TIMEOUT_SECONDS:-3600}
   local started=$SECONDS last_progress=$SECONDS last_report=$SECONDS
   local offset=-1 gone_polls=0 followed=false
-  local log_file raw clean rest new_offset log_part alive outcome reachable state
+  local log_file raw clean rest new_offset log_part alive outcome reachable state poll_limit
   log_file=$(k2s_windows_worker_guest_log_file) || log_file='C:/var/log/k2s.log'
   while :; do
-    raw=$(k2s_windows_worker_ssh "$(k2s_windows_worker_poll_command "$log_file" "$script_name" "$result_file" "$offset")" 2>/dev/null) || raw=''
+    # Bound the poll itself by whatever is left of the idle and phase budgets; otherwise a
+    # remote command that hangs while sshd still answers never reaches the deadline checks.
+    poll_limit=$(( idle_limit - (SECONDS - last_progress) ))
+    (( phase_limit - (SECONDS - started) < poll_limit )) && poll_limit=$(( phase_limit - (SECONDS - started) ))
+    (( poll_limit < 1 )) && poll_limit=1
+    raw=$(k2s_windows_worker_ssh_with_timeout "$poll_limit" "$(k2s_windows_worker_poll_command "$log_file" "$script_name" "$result_file" "$offset")" 2>/dev/null) || raw=''
     clean=${raw//$'\r'/}
     reachable=false
     outcome=''
@@ -784,7 +805,7 @@ k2s_windows_worker_wait_for_result() {
         gone_polls=0
       fi
     else
-      state=$(virsh domstate "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null | tr -d '\r\n')
+      state=$(k2s_windows_worker_domain_state | tr -d '\r\n')
       if [[ -n $state && $state != running ]]; then
         k2s_log ERROR "The Windows worker domain '$K2S_WINDOWS_WORKER_NAME' is '$state' while waiting for it to $label."
         k2s_windows_worker_log_ssh_diagnostics "$(k2s_windows_worker_ip)"
@@ -1159,13 +1180,13 @@ k2s_windows_worker_start() {
 }
 k2s_windows_worker_stop() {
   local deadline=$((SECONDS + 120)) state
-  state=$(virsh domstate "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null) || return 0
+  state=$(k2s_windows_worker_domain_state) || return 0
   [[ "$state" == 'shut off' ]] && return 0
   # Windows ignores the ACPI power button (virsh shutdown) without a logged-on user, so ask it over SSH first.
   k2s_windows_worker_ssh 'shutdown.exe /s /t 0 /f' >/dev/null 2>&1 || true
   virsh shutdown "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null || true
   while :; do
-    state=$(virsh domstate "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null || true)
+    state=$(k2s_windows_worker_domain_state || true)
     [[ "$state" == 'shut off' ]] && return 0
     if (( SECONDS >= deadline )); then
       k2s_log WARN 'Windows worker did not shut down within 120 seconds; forcing termination.'

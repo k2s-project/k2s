@@ -131,17 +131,18 @@ runs under nested virtualization and is slow: a step that takes seconds on
 bare metal can take many minutes, and SSH may stop answering for over a minute.
 K2s therefore applies the following by default:
 
-- The worker's join script adds K2s to the Microsoft Defender exclusions
-  (as the Windows-host install does) and moves the downloaded Windows node
-  artifacts into place instead of compressing and expanding them
-  (`Invoke-DeployWinArtifacts -SkipArchive`).
+- The worker's join script excludes only the K2s installation directory from
+  Microsoft Defender scanning; real-time and behavior monitoring stay enabled.
+  When no `WindowsNodeArtifacts.zip` is staged, it moves the downloaded Windows
+  node artifacts into place instead of compressing and expanding them
+  (`Invoke-DeployWinArtifacts -SkipArchive`); a staged archive is reused.
 - The libvirt domain uses the Hyper-V enlightenments `reset`, `frequencies`,
   `tlbflush` and `ipi`, the `rtc` (`catchup`) and `pit` (`delay`) timers, and
   hides the `svm`/`vmx` CPU flags so that Windows cannot start Hyper-V as a
   third nesting level.
 - While the worker joins and starts, K2s follows the worker's own K2s log when the
   SSH session drops, and fails early if the worker script has died or the domain is
-  no longer running.
+  no longer running. Each poll is bounded by the remaining idle and phase timeouts.
 - Before the l2 bridge (`cbr0`) is created, the worker's DHCP address is converted to a
   static address (the libvirt network reserves it for the worker's MAC anyway). The
   bridge moves the NIC's IP configuration to a new host vNIC; relying on a fresh DHCP

@@ -7,10 +7,11 @@ import (
 	"errors"
 	"testing"
 
-	. "github.com/onsi/ginkgo/v2"
-	. "github.com/onsi/gomega"
 	cconfig "github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/core/config"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/spf13/cobra"
 )
 
 func TestCmd(t *testing.T) {
@@ -94,7 +95,6 @@ var _ = Describe("formatLinuxCLIInvocation", func() {
 	})
 })
 
-
 var _ = Describe("formatCLIInvocation", func() {
 	DescribeTable("redacts credentials of proxy URIs",
 		func(proxy, want string) {
@@ -109,5 +109,23 @@ var _ = Describe("formatCLIInvocation", func() {
 
 	It("keeps arguments without credentials", func() {
 		Expect(formatCLIInvocation([]string{"k2s", "system", "proxy", "set", "http://proxy.example:3128"})).To(HaveSuffix(" http://proxy.example:3128"))
+	})
+})
+var _ = Describe("formatLoggedInvocation", func() {
+	It("omits package arguments when a password flag is supplied", func() {
+		root := &cobra.Command{Use: "k2s"}
+		system := &cobra.Command{Use: "system"}
+		pkg := &cobra.Command{Use: "package"}
+		root.AddCommand(system)
+		system.AddCommand(pkg)
+		pkg.Flags().StringP("password", "w", "", "")
+		Expect(pkg.ParseFlags([]string{"-wsecret", "--password=another"})).To(Succeed())
+		Expect(formatLoggedInvocation(pkg, []string{"k2s", "system", "package", "-wsecret", "--password=another"})).
+			To(Equal("k2s system package [arguments redacted]"))
+	})
+
+	It("preserves normal command logging without a password", func() {
+		cmd := &cobra.Command{Use: "status"}
+		Expect(formatLoggedInvocation(cmd, []string{"k2s", "status"})).To(Equal("k2s status"))
 	})
 })

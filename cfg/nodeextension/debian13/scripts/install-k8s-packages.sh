@@ -57,39 +57,107 @@ wait_for_dpkg_lock
 # ---------------------------------------------------------------------------
 # Install .deb packages
 # ---------------------------------------------------------------------------
-# Links packages with an absent or incompatible installed version into a new directory and prints
-# that directory. Kubernetes and runtime packages use the bundled version exactly; other packages
-# are retained when their installed version is at least as new as the bundled dependency version.
-stage_missing_debs() {
-    local source_dir="$1" target_dir deb package package_version installed_status installed_version
-    target_dir="$(mktemp -d)"
+is_installed() {
+    dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep -q '^install ok installed'
+}
+
+# Installs packages with APT from the .deb files of a directory, which is the only package source:
+# nothing is downloaded and packages that are already installed are kept. An installed package is
+# replaced only when it is listed in $2 (the bundled version is required) or when a package being
+# installed cannot work with the installed version; that case is logged as a warning. Only if the
+# directory does not hold everything this host needs, the configured APT repositories are used for
+# the rest. Keep in sync with install-buildah-packages.sh: both scripts are copied to nodes on
+# their own, so they cannot share a file.
+#   $1    directory with .deb files
+#   $2    packages installed in exactly the bundled version
+#   $3    packages installed only when they are missing
+#   $4... additional apt-get options
+install_bundled_debs() {
+    local source_dir="$1" exact_packages="$2" missing_only_packages="$3"
+    shift 3
+    local repo deb package version link old new plan='' index=0 exit_code=0
+    local -A bundled_version=() bundled_link=() requested_package=()
+    local -a requested=() local_debs=() repo_opts install_opts
+
+    repo="$(mktemp -d)"
+    mkdir -p "$repo/lists/partial" "$repo/cache/archives/partial" "$repo/sourceparts"
     for deb in "$source_dir"/*.deb; do
         [ -e "$deb" ] || continue
         package="$(dpkg-deb -f "$deb" Package)"
-        package_version="$(dpkg-deb -f "$deb" Version)"
-        installed_status="$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)"
-        if [[ "$installed_status" == 'install ok installed' ]]; then
-            installed_version="$(dpkg-query -W -f='${Version}' "$package")"
-            case "$package" in
-                kubelet|kubeadm|kubectl|cri-o|cri-tools)
-                    [[ "$installed_version" == "$package_version" ]] && continue
-                    ;;
-                *)
-                    dpkg --compare-versions "$installed_version" ge "$package_version" && continue
-                    ;;
-            esac
+        version="$(dpkg-deb -f "$deb" Version)"
+        index=$((index + 1))
+        # Linked under a plain name: the '%3a' in file names of epoch versions is not safe in an APT file: URI
+        link="$repo/$index-$package.deb"
+        ln -s "$(realpath "$deb")" "$link"
+        {
+            dpkg-deb -f "$deb" | awk 'NF'
+            printf 'Filename: ./%s\nSize: %s\nSHA256: %s\n\n' "${link##*/}" "$(stat -Lc %s "$link")" "$(sha256sum "$link" | cut -d' ' -f1)"
+        } >> "$repo/Packages"
+        if [ -z "${bundled_version[$package]:-}" ] || dpkg --compare-versions "$version" gt "${bundled_version[$package]}"; then
+            bundled_version[$package]="$version"
+            bundled_link[$package]="$link"
         fi
-        deb="$(realpath "$deb")"
-        ln -s "$deb" "$target_dir/"
     done
-    echo "$target_dir"
+
+    for package in $exact_packages; do
+        [ -n "${bundled_version[$package]:-}" ] || continue
+        requested+=("$package=${bundled_version[$package]}")
+        requested_package[$package]=1
+    done
+    for package in $missing_only_packages; do
+        [ -n "${bundled_version[$package]:-}" ] || continue
+        if ! is_installed "$package"; then
+            requested+=("$package")
+            requested_package[$package]=1
+        fi
+    done
+    if [ ${#requested[@]} -eq 0 ]; then
+        echo "[InstallK8s] No packages to install from $source_dir"
+        rm -rf "$repo"
+        return 0
+    fi
+
+    gzip -c "$repo/Packages" > "$repo/Packages.gz"
+    # The directory is a local source without a signed Release file, so APT has to be told to accept it
+    printf 'deb [trusted=yes allow-insecure=yes] file:%s ./\n' "$repo" > "$repo/sources.list"
+    repo_opts=(-o "Dir::Etc::sourcelist=$repo/sources.list" -o "Dir::Etc::sourceparts=$repo/sourceparts"
+        -o "Dir::State::lists=$repo/lists" -o "Dir::Cache=$repo/cache" -o "Dir::Cache::archives=$repo/cache/archives"
+        -o APT::Sandbox::User=root)
+    install_opts=(--no-remove --no-install-recommends --allow-downgrades --allow-change-held-packages "$@")
+
+    echo "[InstallK8s] Installing from $source_dir: ${requested[*]}"
+    if sudo apt-get "${repo_opts[@]}" update -qq \
+        && plan="$(sudo apt-get "${repo_opts[@]}" install --simulate "${install_opts[@]}" "${requested[@]}" 2>&1)"; then
+        while read -r package old new; do
+            if [ -n "${requested_package[$package]:-}" ]; then
+                echo "[InstallK8s] Replacing installed $package $old with $new"
+            else
+                echo "[InstallK8s] WARNING: Upgrading installed package $package from $old to $new, because a package being installed requires it"
+            fi
+        done < <(printf '%s\n' "$plan" | awk '$1 == "Inst" && $3 ~ /^\[/ { gsub(/\[|\]/, "", $3); sub(/^\(/, "", $4); print $2, $3, $4 }')
+        sudo DEBIAN_FRONTEND=noninteractive apt-get "${repo_opts[@]}" install -y "${install_opts[@]}" "${requested[@]}" || exit_code=$?
+    else
+        echo "[InstallK8s] WARNING: APT cannot install the packages from $source_dir alone; using the configured APT repositories for the rest:"
+        printf '%s\n' "$plan"
+        for package in "${!bundled_link[@]}"; do
+            if [ -n "${requested_package[$package]:-}" ] || ! is_installed "$package"; then
+                local_debs+=("${bundled_link[$package]}")
+            fi
+        done
+        # Short timeouts and no retries, so that a host without internet access fails quickly
+        sudo DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=0 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 \
+            install -y "${install_opts[@]}" "${local_debs[@]}" || exit_code=$?
+    fi
+    sudo rm -rf "$repo"
+    return "$exit_code"
 }
 
 echo "[InstallK8s] Installing deb packages from $K8S_DEB_PACKAGES_PATH"
-MISSING_DEBS_PATH="$(stage_missing_debs "$K8S_DEB_PACKAGES_PATH")"
-echo "[InstallK8s] Packages not yet installed on this node: $(ls "$MISSING_DEBS_PATH" | wc -l)"
-sudo DEBIAN_FRONTEND=noninteractive dpkg -i "$MISSING_DEBS_PATH"/*.deb || true
-sudo DEBIAN_FRONTEND=noninteractive apt-get --fix-broken install -y
+# Keep the package lists in sync with download-k8s-packages.sh
+install_bundled_debs "$K8S_DEB_PACKAGES_PATH" 'kubelet kubeadm kubectl cri-o cri-tools' 'gpg ca-certificates' || {
+    echo "[InstallK8s] ERROR: Installing the Kubernetes packages from '$K8S_DEB_PACKAGES_PATH' failed." >&2
+    exit 1
+}
 
 if ! command -v crictl >/dev/null 2>&1; then
     echo "[InstallK8s] ERROR: crictl is not available after package installation. Ensure cri-tools is included in the Kubernetes artifact set." >&2

@@ -63,6 +63,16 @@ var nodePackageTools = []struct{ command, debPackage string }{
 	{"skopeo", "skopeo"},
 }
 
+// signingTools mirrors k2s_require_signing_tools in Sign-K2sPackage.sh, which repeats the check when signing starts.
+var signingTools = []struct{ command, debPackage string }{
+	{"openssl", "openssl"},
+	{"osslsigncode", "osslsigncode"},
+	{"zip", "zip"},
+	{"unzip", "unzip"},
+	{"python3", "python3"},
+	{"realpath", "coreutils"},
+}
+
 var hostAptFiles = []string{
 	"/etc/apt/apt.conf.d/10sandbox-for-k2s",
 	"/etc/apt/apt.conf.d/90k2s-proxy",
@@ -228,8 +238,17 @@ func validateBuildHostOS(targetOS, osReleasePath string) error {
 }
 
 func requireNodePackageTools(lookPath func(string) (string, error)) error {
+	return requireHostTools("building a node package", nodePackageTools, lookPath)
+}
+
+// requireSigningTools fails before any download when a tool needed for signing is missing; K2s does not install them.
+func requireSigningTools(lookPath func(string) (string, error)) error {
+	return requireHostTools("signing a package", signingTools, lookPath)
+}
+
+func requireHostTools(purpose string, tools []struct{ command, debPackage string }, lookPath func(string) (string, error)) error {
 	var missingCommands, missingPackages []string
-	for _, tool := range nodePackageTools {
+	for _, tool := range tools {
 		if _, err := lookPath(tool.command); err != nil {
 			missingCommands = append(missingCommands, tool.command)
 			missingPackages = append(missingPackages, tool.debPackage)
@@ -238,8 +257,8 @@ func requireNodePackageTools(lookPath func(string) (string, error)) error {
 	if len(missingCommands) == 0 {
 		return nil
 	}
-	return fmt.Errorf("building a node package needs %s on this host; install it with 'sudo apt-get install %s'",
-		strings.Join(missingCommands, ", "), strings.Join(missingPackages, " "))
+	return fmt.Errorf("%s needs %s on this host; install it with 'sudo apt-get install %s'",
+		purpose, strings.Join(missingCommands, ", "), strings.Join(missingPackages, " "))
 }
 
 // defaultNodePackageProxy returns the K2s proxy, which forwards to the install proxy, like New-K2sNodePackage.ps1.
@@ -616,6 +635,11 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 	if err := requireNodePackageTools(exec.LookPath); err != nil {
 		return err
 	}
+	if cfg.CertificatePath != "" {
+		if err := requireSigningTools(exec.LookPath); err != nil {
+			return err
+		}
+	}
 
 	installDir := p.installDir
 	scriptsDir := filepath.Join(installDir, "cfg", "nodeextension", osName, "scripts")
@@ -630,6 +654,9 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 
 	zipTarget := filepath.Join(targetDir, zipName)
 	if _, err := os.Stat(zipTarget); err == nil {
+		if cfg.CertificatePath != "" {
+			return fmt.Errorf("cannot sign existing node package %s; choose a new output name", zipTarget)
+		}
 		fmt.Printf("[NodePkg] Package already exists: %s\n", zipTarget)
 		return nil
 	}
@@ -750,6 +777,12 @@ func (p *linuxSystemProvider) buildNodePackage(cfg SystemPackageConfig) (buildEr
 	fmt.Println("[NodePkg] === Exporting container images ===")
 	if err := exportNodePackageImages(buildCtx, imagesDir, kubeadmDebs[0], k8sVersion, arch, installDir, proxy, includeGpu); err != nil {
 		return fmt.Errorf("container image export failed: %w", err)
+	}
+
+	if cfg.CertificatePath != "" {
+		if err := p.signNodePackage(cfg, filepath.Join(stagingDir, "packages"), imagesDir); err != nil {
+			return err
+		}
 	}
 
 	fmt.Println("[NodePkg] === Creating output zip ===")

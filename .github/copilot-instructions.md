@@ -156,6 +156,7 @@ Each addon folder (`addons/<name>/`, optionally with implementation subfolders) 
 See `.github/workflows/`. Naming uses a category prefix (`build-`, `ci-`, `release-`, `repo-`) and the `name:` field mirrors it (e.g. `CI - Commitlint`).
 - `build-k2s-cli.yml`, `build-k2s-cli-pr.yml`, `build-vfprules-cli.yml` — Go builds.
 - `build-k2s-artifacts.yml` — offline package; `build-docs-next.yml` — MkDocs site.
+- `ci-amd64-linux-only-package-build.yml` — Linux host offline package (Debian 13 amd64); `ci-arm64-node-package-build.yml` — arm64 node package. Both run in a Debian 13 container and are started manually or by other workflows.
 - `ci-unit-tests.yml` — unit tests; `ci-e2e-windows-cluster.yml`, `ci-e2e-linux-cluster.yml`, `ci-e2e-linux-cluster-node-arm64.yml`, `ci-e2e-linux-cluster-node-gpu.yml` (self-hosted NVIDIA runner, labels from repository variable `K2S_GPU_RUNNER_LABELS`), `ci-arm64-*` — cluster/node integration.
 - `ci-reuse-checks.yml` — SPDX/REUSE compliance; `ci-commitlint.yml` — conventional commits.
 - `release-version.yml`, `repo-*` — release and repository housekeeping.

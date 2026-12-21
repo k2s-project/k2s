@@ -246,7 +246,7 @@ Run the Linux binary with elevated privileges:
 sudo ./k2s install --linux-only --proxy http://proxy.example:8080 --no-proxy localhost,127.0.0.1
 
 # Install the native control plane and a managed Windows worker from a prepared QCOW2 image.
-sudo ./k2s install --worker-cpus 4 --worker-memory 8GB --worker-disk 64GB --windows-qcow2-path /path/to/WindowsWorker-Base.qcow2
+sudo ./k2s install --worker-cpus 4 --worker-memory 8GB --worker-disk 64GB --worker-image /path/to/WindowsWorker-Base.qcow2
 ```
 
 The installer requires `ssh` and `ssh-keygen` (Debian package `openssh-client`) and fails
@@ -284,7 +284,7 @@ allocation is 4 CPUs, 8GB RAM, and a 64GB disk. K2s owns the domain, disk,
 network, and lifecycle; `k2s uninstall` removes these K2s-managed resources.
 
 For the first installation, supply a prepared Windows worker image with
-`--windows-qcow2-path`. K2s validates the QCOW2 format, imports it into the
+`--worker-image`. K2s validates the QCOW2 format, imports it into the
 managed base-image cache at `/var/lib/libvirt/images/k2s/WindowsWorker-Base.qcow2`,
 and creates a disposable QCOW2 overlay from that cache for the worker. For
 repeatable offline use, preserve the cached image under
@@ -307,9 +307,9 @@ The following options are intentionally unavailable on a native Linux host:
 - `--force-online-installation`, offline artifact cleanup, and `--k8s-bins`
 
 Native Linux exposes `--worker-cpus`, `--worker-memory`, `--worker-disk`, and
-`--windows-qcow2-path`; Windows hosts do not expose these options. In an install
+`--worker-image`; Windows hosts do not expose these options. In an install
 configuration, the corresponding resource fields belong to the `worker` node
-entry and `windowsQCOW2Path` supplies the prepared image location.
+entry and `workerImagePath` supplies the prepared image location.
 
 The administrator invoking `sudo` receives the generated kubeconfig at
 `~/.kube/config` after a successful installation.

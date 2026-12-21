@@ -76,6 +76,8 @@ k2s system package --delta-package `
     -w mycertpassword
 ```
 
+On Linux, system and node deltas can use `--certificate` and `--password` to sign included Windows and Linux files. The ZIP and checksum manifest are not signed; see [Linux package signing](code-signing.md#sign-a-linux-system-delta) for verification and trust requirements. Linux host system upgrade remains unsupported.
+
 ## Delta Package Contents
 
 After creation, the delta package contains:
@@ -200,6 +202,8 @@ k2s system package --node-package --os debian12 `
 
 A node delta package contains only the Debian packages and container images that changed between two node package versions — significantly reducing transfer size for incremental upgrades.
 
+On a Linux host, an image counts as changed when the OCI manifest digest in its archive differs, not when the archive bytes differ, because exporting the same image twice yields different archive files. An archive without a readable manifest digest is compared by its SHA-256 file hash.
+
 ```console
 k2s system package --node-package --delta-package `
   --package-version-from C:\packages\debian13-node-v1.7.0.zip `
@@ -209,6 +213,8 @@ k2s system package --node-package --delta-package `
 ```
 
 The `--os` flag is optional in delta mode — the OS folder is auto-detected from the ZIP structure. Specify it explicitly only when both input ZIPs contain multiple OS directories.
+
+On a Linux host, use Linux paths and omit PowerShell line-continuation characters. Linux-created node deltas do not include the optional `Apply-Delta.ps1` wrapper; apply them with `k2s system upgrade --node` from a supported Windows host.
 
 #### Node Delta Package Parameters
 

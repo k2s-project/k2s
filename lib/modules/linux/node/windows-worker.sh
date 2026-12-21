@@ -109,7 +109,7 @@ k2s_windows_worker_preflight_host() {
   available_gb=$(df -BG --output=avail "$disk_check_dir" | tail -1 | tr -dc '0-9')
   (( available_gb - disk_gb >= 20 )) || { k2s_log_prereq_failure "Windows worker needs ${disk_gb} GB plus 20 GB headroom for the host, but only ${available_gb} GB of disk space is available in '${disk_check_dir}'. Free up disk space or lower --worker-disk."; return 3; }
   if k2s_windows_worker_image_needed; then
-    [[ -f "$K2S_WINDOWS_QCOW2_PATH" ]] || { k2s_log_prereq_failure 'A cached Windows worker base image or --windows-qcow2-path is required.'; return 2; }
+    [[ -f "$K2S_WORKER_IMAGE_PATH" ]] || { k2s_log_prereq_failure 'A cached Windows worker base image or --worker-image is required.'; return 2; }
   fi
 }
 
@@ -124,7 +124,7 @@ k2s_windows_worker_preflight_tools() {
   getent passwd dnsmasq >/dev/null || { k2s_log_prereq_failure 'The dnsmasq service account is missing. Install dnsmasq-base.'; return 3; }
   k2s_windows_worker_start_libvirt || { k2s_log_prereq_failure 'libvirt is not available.'; return 3; }
   if k2s_windows_worker_image_needed; then
-    source_format=$(qemu-img info --output=json "$K2S_WINDOWS_QCOW2_PATH" | jq -r '.format') || return 1
+    source_format=$(qemu-img info --output=json "$K2S_WORKER_IMAGE_PATH" | jq -r '.format') || return 1
     [[ "$source_format" == 'qcow2' ]] || { k2s_log_prereq_failure "Windows worker image must use QCOW2 format, found: $source_format"; return 2; }
   fi
 }
@@ -196,8 +196,8 @@ k2s_windows_worker_import_qcow2() {
   local cache="$1" temporary_cache
   temporary_cache="$cache.tmp"
   rm -f "$temporary_cache"
-  k2s_log INFO "Importing prepared Windows worker QCOW2 image: $K2S_WINDOWS_QCOW2_PATH"
-  qemu-img convert -f qcow2 -O qcow2 -o compat=1.1 "$K2S_WINDOWS_QCOW2_PATH" "$temporary_cache" || return 1
+  k2s_log INFO "Importing prepared Windows worker QCOW2 image: $K2S_WORKER_IMAGE_PATH"
+  qemu-img convert -f qcow2 -O qcow2 -o compat=1.1 "$K2S_WORKER_IMAGE_PATH" "$temporary_cache" || return 1
   qemu-img check "$temporary_cache" || { rm -f "$temporary_cache"; return 1; }
   chmod 0644 "$temporary_cache" || { rm -f "$temporary_cache"; return 1; }
   mv "$temporary_cache" "$cache"

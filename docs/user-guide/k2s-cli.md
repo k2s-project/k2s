@@ -42,7 +42,7 @@ k2s install [flags]
 | `--worker-cpus` | | Number of CPUs allocated to the managed Windows worker VM (Linux host) |
 | `--worker-memory` | | RAM for the managed Windows worker VM (minimum 2 GB, format `<number>GB`) (Linux host) |
 | `--worker-disk` | | Disk size for the managed Windows worker VM (minimum 20 GB, format `<number>GB`) (Linux host) |
-| `--windows-qcow2-path` | | Path to a prepared Windows QCOW2 image for the managed Windows worker VM (Linux host) |
+| `--worker-image` | `-i` | Path to a prepared Windows QCOW2 image for the managed Windows worker VM (Linux host) |
 | `--proxy` | `-p` | HTTP proxy |
 | `--no-proxy` | | No-proxy hosts/domains (comma-separated) |
 | `--config` | `-c` | Path to config file |

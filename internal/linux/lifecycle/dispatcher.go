@@ -31,7 +31,7 @@ type Operation struct {
 	WorkerCPUCount       string   `json:"workerCPUCount"`
 	WorkerMemory         string   `json:"workerMemory"`
 	WorkerDiskSize       string   `json:"workerDiskSize"`
-	WindowsQCOW2Path     string   `json:"windowsQCOW2Path"`
+	WorkerImagePath      string   `json:"workerImagePath"`
 }
 
 // Execute invokes the native Linux lifecycle script. A nil writer discards the script output.

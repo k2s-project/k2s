@@ -17,6 +17,7 @@ import (
 
 	"github.com/k2s-project/k2s/internal/cli"
 	"github.com/k2s-project/k2s/test/framework"
+	"github.com/k2s-project/k2s/test/framework/dsl"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -645,6 +646,16 @@ var _ = Describe("'k2s system restore' - Linux host capabilities", Label("linux-
 	})
 
 	It("backs up and restores user workload container images without --skip-images", func(ctx context.Context) {
+		// 'k2s image pull' always asks the registry, so the pull is skipped when the image is already on the host
+		// (offline hosts get it from the pre-imported test images).
+		const baseImage = "docker.io/library/busybox:1.36"
+		if dsl.NewK2s(suite).IsImageNotAvailableOnAnyNode(ctx, baseImage) {
+			if suite.IsOfflineMode() {
+				Skip("Offline-Mode: " + baseImage + " is not available on the host")
+			}
+			suite.K2sCli().MustExec(ctx, "image", "pull", baseImage)
+		}
+
 		testNamespace := fmt.Sprintf("test-linux-img-%s", randomSeed)
 		deploymentName := "test-linux-img-deploy"
 		backupFile := filepath.Join(testTempDir, fmt.Sprintf("backup-linux-img-%s.zip", randomSeed))
@@ -658,8 +669,7 @@ var _ = Describe("'k2s system restore' - Linux host capabilities", Label("linux-
 			suite.K2sCli().Exec(ctx, "image", "rm", "-n", testImage, "-f")
 		})
 
-		suite.K2sCli().MustExec(ctx, "image", "pull", "docker.io/library/busybox:1.36")
-		suite.K2sCli().MustExec(ctx, "image", "tag", "-n", "docker.io/library/busybox:1.36", "-t", testImage)
+		suite.K2sCli().MustExec(ctx, "image", "tag", "-n", baseImage, "-t", testImage)
 
 		deployYaml := fmt.Sprintf(`
 apiVersion: apps/v1

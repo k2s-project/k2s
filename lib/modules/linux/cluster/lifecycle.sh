@@ -43,8 +43,8 @@ k2s_load_operation() {
   K2S_WORKER_CPU_COUNT=${K2S_WORKER_CPU_COUNT:-4}
   K2S_WORKER_MEMORY=${K2S_WORKER_MEMORY:-8GB}
   K2S_WORKER_DISK_SIZE=${K2S_WORKER_DISK_SIZE:-64GB}
-  K2S_WINDOWS_QCOW2_PATH=$(jq -r '.windowsQCOW2Path // empty' "$2") || return 2
-  export K2S_INSTALL_DIR K2S_CONFIG_DIR K2S_VERSION K2S_CLUSTER_NAME K2S_CONTROL_PLANE_HOSTNAME K2S_PROXY K2S_NO_PROXY K2S_SKIP_START K2S_SKIP_PURGE K2S_NO_RESTART K2S_STOP_AUTHORIZED K2S_LINUX_ONLY K2S_WORKER_CPU_COUNT K2S_WORKER_MEMORY K2S_WORKER_DISK_SIZE K2S_WINDOWS_QCOW2_PATH
+  K2S_WORKER_IMAGE_PATH=$(jq -r '.workerImagePath // empty' "$2") || return 2
+  export K2S_INSTALL_DIR K2S_CONFIG_DIR K2S_VERSION K2S_CLUSTER_NAME K2S_CONTROL_PLANE_HOSTNAME K2S_PROXY K2S_NO_PROXY K2S_SKIP_START K2S_SKIP_PURGE K2S_NO_RESTART K2S_STOP_AUTHORIZED K2S_LINUX_ONLY K2S_WORKER_CPU_COUNT K2S_WORKER_MEMORY K2S_WORKER_DISK_SIZE K2S_WORKER_IMAGE_PATH
 }
 
 k2s_lock_and_run() {
@@ -234,6 +234,7 @@ k2s_install_cluster() {
   k2s_log INFO 'Validating native Debian 13 host prerequisites.'
   k2s_require_host || return $?
   k2s_merge_no_proxy || return $?
+  k2s_linux_artifacts_extract || return $?
   if [[ "$K2S_LINUX_ONLY" != true ]]; then
     k2s_log INFO 'Preflighting managed KVM Windows worker.'
     k2s_windows_worker_preflight_host || return $?
@@ -251,6 +252,7 @@ k2s_install_cluster() {
   k2s_log INFO 'Provisioning Kubernetes and CRI-O packages.'
   k2s_packages_install || return $?
   k2s_crio_configure_mirror_registries || return $?
+  k2s_crio_import_offline_images "${K2S_LINUX_ARTIFACTS_DIR:+$K2S_LINUX_ARTIFACTS_DIR/images}" || return $?
   k2s_log INFO 'Initializing the Kubernetes control plane.'
   k2s_control_plane_install || return $?
   k2s_log INFO 'Binding kube-proxy to the configured KubeSwitch IPv4 address.'
@@ -271,6 +273,7 @@ k2s_install_cluster() {
   k2s_deploy_clusterip_webhook || return $?
   k2s_log INFO 'Installing bundled Linux control-plane tools.'
   k2s_install_control_plane_tools || return $?
+  k2s_linux_artifacts_cleanup
   k2s_kubectl taint nodes --all node-role.kubernetes.io/control-plane- || true
   k2s_log INFO 'Configuring K2s host DNS proxy.'
   k2s_save_resolver || return 1

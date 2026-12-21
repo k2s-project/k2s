@@ -38,6 +38,8 @@ provider/
 ├── registry_linux.go       # Build-tagged factory → Linux providers (prints experimental warning)
 ├── cluster_windows.go      # Windows: delegates to PowerShell scripts
 ├── cluster_linux.go        # Linux: lifecycle → Bash via internal/linux/lifecycle; Status native Go (kubectl)
+├── cluster_status_linux.go # Linux: status running state (host units, API server, worker VM and services)
+├── host_probes_linux.go    # Linux: systemd unit and libvirt domain probes shared by status and system check
 ├── image_windows.go        # Windows: delegates to PowerShell scripts
 ├── image_linux.go          # Linux: Bash image scripts + crictl/nerdctl/ctr/buildah
 ├── kubectl_linux.go        # Linux: kubectl helpers
@@ -67,7 +69,7 @@ provider/
 
 ## Experimental Status
 
-> **Linux host support is experimental.** The Linux providers cover cluster lifecycle (install, start, stop, uninstall, reset), status, image management, addon enable/disable/list/status, node add (online or from an offline node package), removal, start and stop, system dump, proxy settings (`k2s system proxy`), backup, restore, certificate operations, health checks, and compaction of the managed Windows worker disk on mixed-OS setups. Not yet available on Linux: system upgrade, compaction on Linux-only setups, full offline packaging, node delta packages, addon export/import, node rename, node upgrade, and image repair. These return an unsupported or not-implemented error. A runtime warning is printed to stderr on every CLI invocation on Linux.
+> **Linux host support is experimental.** The Linux providers cover cluster lifecycle (install, start, stop, uninstall, reset), status, image management, addon enable/disable/list/status, node add (online or from an offline node package), removal, start and stop, system dump, proxy settings (`k2s system proxy`), backup, restore, certificate operations, health checks, and compaction of the managed Windows worker disk on mixed-OS setups. Not yet available on Linux: system upgrade, compaction on Linux-only setups,  addon export/import, node rename, node upgrade, and image repair. These return an unsupported or not-implemented error. A runtime warning is printed to stderr on every CLI invocation on Linux.
 
 ## How It Works
 

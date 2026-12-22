@@ -4446,6 +4446,8 @@ SPDX-License-Identifier: Apache-2.0
 <p>Starts a previously installed <em>K2s</em> cluster.</p>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="go">k2s start [flags]</span>
 </code></pre></div>
+<p>The command waits until the control-plane pods (etcd, kube-apiserver, kube-controller-manager, kube-scheduler) are Ready and fails if they are not Ready within 300 seconds. On a <em>Linux</em> host with a managed Windows worker, it also waits up to 300 seconds for the Windows node to become Ready. These limits apply to each wait, not to the whole command. On a timeout, the error and pod or node diagnostics are written to the log.</p>
+<p><code>--ignore-if-running</code> skips the start only if <code>k2s status</code> reports the system as running.</p>
 <table>
 <thead>
 <tr>

@@ -18,14 +18,16 @@ kubectl_calls="$scratch/kubectl.calls"
 missing_pods=0
 not_ready_pod=''
 node_ready=true
+expire_on_lookup=false
 
 sleep() { :; }
 k2s_windows_worker_node_name() { printf '%s' 'win-node'; }
 k2s_kubectl() {
   printf '%s\n' "$*" >> "$kubectl_calls"
   case "$1 $2" in
-    'get pod')
+    'get pod'|'get node')
       (( missing_pods == 0 )) || { missing_pods=$((missing_pods - 1)); return 1; }
+      [[ "$expire_on_lookup" != true ]] || SECONDS=$((SECONDS + 100000))
       ;;
     'wait --timeout='*)
       [[ "$*" != *"pod/$not_ready_pod"* || -z "$not_ready_pod" ]] || { echo 'timed out waiting for the condition'; return 1; }
@@ -38,7 +40,7 @@ k2s_kubectl() {
 }
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
-reset() { : > "$kubectl_calls"; missing_pods=0; not_ready_pod=''; node_ready=true; : > "$K2S_LOG_FILE"; }
+reset() { : > "$kubectl_calls"; missing_pods=0; not_ready_pod=''; node_ready=true; expire_on_lookup=false; : > "$K2S_LOG_FILE"; }
 called() { grep -qF -- "$1" "$kubectl_calls"; }
 
 K2S_CONTROL_PLANE_HOSTNAME='Debian-Dev'
@@ -49,6 +51,12 @@ k2s_wait_for_control_plane_pods 300 || fail 'control-plane wait failed although 
 for pod in etcd kube-apiserver kube-controller-manager kube-scheduler; do
   called "-n kube-system pod/$pod-debian-dev" || fail "pod $pod-debian-dev was not awaited"
 done
+called 'get pod -n kube-system etcd-debian-dev --request-timeout=10s' || fail 'pod lookup is not bounded by a request timeout'
+
+reset
+expire_on_lookup=true
+if k2s_wait_for_control_plane_pods 300; then fail 'control-plane wait succeeded after the deadline was used up'; fi
+called 'wait --timeout=' && fail 'control-plane wait started kubectl wait without time left'
 
 reset
 not_ready_pod='kube-scheduler-debian-dev'
@@ -68,6 +76,15 @@ called 'wait --for=condition=Ready node/win-node --timeout=300s' || called 'wait
 reset
 k2s_windows_worker_wait_for_node >/dev/null || fail 'install wait failed although the node is Ready'
 called 'wait --for=condition=Ready node/win-node --timeout=600s' || fail 'install wait does not keep its 10 minute Ready timeout'
+
+reset
+k2s_windows_worker_wait_for_node 300 >/dev/null || fail 'worker node wait failed although the node is Ready'
+called 'get node win-node --request-timeout=10s' || fail 'node lookup is not bounded by a request timeout'
+
+reset
+expire_on_lookup=true
+if k2s_windows_worker_wait_for_node 300 >/dev/null; then fail 'worker node wait succeeded after the deadline was used up'; fi
+called 'wait --for=condition=Ready' && fail 'worker node wait started kubectl wait without time left'
 
 reset
 node_ready=false

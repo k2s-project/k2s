@@ -60,6 +60,16 @@ k2s_lock_and_run() {
 k2s_cfg() { jq -er "$1" "$K2S_INSTALL_DIR/cfg/config.json"; }
 k2s_kubectl() { kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
 
+readonly K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS=10
+
+# Prints the kubectl request timeout for a poll: the time left until the deadline, at most the default.
+k2s_kubectl_poll_timeout() {
+  local remaining=$(($1 - SECONDS))
+  (( remaining < K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS )) || remaining=$K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS
+  (( remaining > 0 )) || remaining=1
+  printf '%ss' "$remaining"
+}
+
 k2s_merge_no_proxy() {
   local pod_cidr service_cidr
   pod_cidr=$(k2s_cfg '.smallsetup.podNetworkCIDR') || return 1
@@ -304,7 +314,7 @@ k2s_start_cluster() {
 k2s_wait_for_api_server() {
   local timeout_seconds=60 deadline
   deadline=$((SECONDS + timeout_seconds))
-  until k2s_kubectl cluster-info >/dev/null 2>&1; do
+  until k2s_kubectl cluster-info --request-timeout="$(k2s_kubectl_poll_timeout "$deadline")" >/dev/null 2>&1; do
     if (( SECONDS >= deadline )); then
       k2s_log ERROR "[ControlPlane] Kubernetes API server is not reachable after ${timeout_seconds}s. Check 'systemctl status kubelet' and 'journalctl -u kubelet'."
       return 1
@@ -322,20 +332,23 @@ k2s_wait_for_control_plane_pods() {
   for component in etcd kube-apiserver kube-controller-manager kube-scheduler; do
     pod="$component-$node_name"
     # kubectl wait fails at once while the kubelet has not registered the mirror pod yet.
-    until k2s_kubectl get pod -n kube-system "$pod" >/dev/null 2>&1; do
+    until k2s_kubectl get pod -n kube-system "$pod" --request-timeout="$(k2s_kubectl_poll_timeout "$deadline")" >/dev/null 2>&1; do
       if (( SECONDS >= deadline )); then
         k2s_log ERROR "[ControlPlane] Control-plane pod '$pod' was not found within ${timeout_seconds}s."
-        k2s_kubectl get pods -n kube-system -o wide 2>&1 | k2s_log_output || true
+        k2s_kubectl get pods -n kube-system -o wide --request-timeout="${K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS}s" 2>&1 | k2s_log_output || true
         return 1
       fi
       sleep 3
     done
     remaining=$((deadline - SECONDS))
-    (( remaining > 0 )) || remaining=1
+    if (( remaining <= 0 )); then
+      k2s_log ERROR "[ControlPlane] Control-plane pod '$pod' did not become Ready within ${timeout_seconds}s."
+      return 1
+    fi
     k2s_log INFO "[ControlPlane] Waiting for pod '$pod' to be Ready (${remaining}s remaining)."
     if ! output=$(k2s_kubectl wait --timeout="${remaining}s" --for=condition=Ready -n kube-system "pod/$pod" 2>&1); then
       k2s_log ERROR "[ControlPlane] Control-plane pod '$pod' did not become Ready within ${timeout_seconds}s: $output"
-      k2s_kubectl describe pod -n kube-system "$pod" 2>&1 | k2s_log_output || true
+      k2s_kubectl describe pod -n kube-system "$pod" --request-timeout="${K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS}s" 2>&1 | k2s_log_output || true
       return 1
     fi
   done

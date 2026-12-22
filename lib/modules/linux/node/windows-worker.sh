@@ -426,9 +426,10 @@ k2s_windows_worker_diagnose_node() {
   local node_name
   node_name=$(k2s_windows_worker_node_name)
   printf '===== Windows worker node diagnostics =====\n'
-  k2s_kubectl get nodes -o wide || true
-  [[ -z "$node_name" ]] || k2s_kubectl describe "node/$node_name" || true
-  k2s_kubectl -n kube-flannel get pods -o wide || true
+  local request_timeout="--request-timeout=${K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS}s"
+  k2s_kubectl get nodes -o wide "$request_timeout" || true
+  [[ -z "$node_name" ]] || k2s_kubectl describe "node/$node_name" "$request_timeout" || true
+  k2s_kubectl -n kube-flannel get pods -o wide "$request_timeout" || true
   k2s_windows_worker_ssh 'powershell.exe -NoProfile -Command "Get-Service containerd,kubelet,kubeproxy,flanneld,httpproxy -ErrorAction SilentlyContinue | Format-Table Name,Status,StartType -AutoSize | Out-String"' || true
   printf '===== end of Windows worker node diagnostics =====\n'
 }
@@ -697,13 +698,16 @@ k2s_windows_worker_wait_for_node() {
   [[ -n "$node_name" ]] || { k2s_log ERROR 'Could not determine the Windows worker computer name.'; return 1; }
   k2s_log INFO "Waiting for the Windows worker to register as Kubernetes node '$node_name'."
   deadline=$((SECONDS + ${timeout_seconds:-1200}))
-  while ! k2s_kubectl get node "$node_name" >/dev/null 2>&1; do
+  while ! k2s_kubectl get node "$node_name" --request-timeout="$(k2s_kubectl_poll_timeout "$deadline")" >/dev/null 2>&1; do
     (( SECONDS < deadline )) || { k2s_log ERROR "Timed out waiting for the Windows worker Kubernetes node '$node_name'."; return 1; }
     sleep 10
   done
   if [[ -n "$timeout_seconds" ]]; then
     ready_seconds=$((deadline - SECONDS))
-    (( ready_seconds > 0 )) || ready_seconds=1
+    if (( ready_seconds <= 0 )); then
+      k2s_log ERROR "Timed out waiting for Kubernetes node '$node_name' to be Ready."
+      return 1
+    fi
   fi
   k2s_log INFO "Waiting for Kubernetes node '$node_name' to be Ready (${ready_seconds}s remaining)."
   k2s_kubectl wait --for=condition=Ready "node/$node_name" --timeout="${ready_seconds}s"

@@ -426,9 +426,10 @@ k2s_windows_worker_diagnose_node() {
   local node_name
   node_name=$(k2s_windows_worker_node_name)
   printf '===== Windows worker node diagnostics =====\n'
-  k2s_kubectl get nodes -o wide || true
-  [[ -z "$node_name" ]] || k2s_kubectl describe "node/$node_name" || true
-  k2s_kubectl -n kube-flannel get pods -o wide || true
+  local request_timeout="--request-timeout=${K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS}s"
+  k2s_kubectl get nodes -o wide "$request_timeout" || true
+  [[ -z "$node_name" ]] || k2s_kubectl describe "node/$node_name" "$request_timeout" || true
+  k2s_kubectl -n kube-flannel get pods -o wide "$request_timeout" || true
   k2s_windows_worker_ssh 'powershell.exe -NoProfile -Command "Get-Service containerd,kubelet,kubeproxy,flanneld,httpproxy -ErrorAction SilentlyContinue | Format-Table Name,Status,StartType -AutoSize | Out-String"' || true
   printf '===== end of Windows worker node diagnostics =====\n'
 }
@@ -689,17 +690,27 @@ k2s_windows_worker_wait_for_start_result() {
   done
 }
 
+# Without an argument, install timeouts apply (20 min to register, 10 min to become Ready).
+# With a timeout in seconds, one deadline covers both.
 k2s_windows_worker_wait_for_node() {
-  local node_name deadline
+  local timeout_seconds="${1:-}" node_name deadline ready_seconds=600
   node_name=$(k2s_windows_worker_node_name) || return 1
   [[ -n "$node_name" ]] || { k2s_log ERROR 'Could not determine the Windows worker computer name.'; return 1; }
   k2s_log INFO "Waiting for the Windows worker to register as Kubernetes node '$node_name'."
-  deadline=$((SECONDS + 1200))
-  while ! k2s_kubectl get node "$node_name" >/dev/null 2>&1; do
+  deadline=$((SECONDS + ${timeout_seconds:-1200}))
+  while ! k2s_kubectl get node "$node_name" --request-timeout="$(k2s_kubectl_poll_timeout "$deadline")" >/dev/null 2>&1; do
     (( SECONDS < deadline )) || { k2s_log ERROR "Timed out waiting for the Windows worker Kubernetes node '$node_name'."; return 1; }
     sleep 10
   done
-  k2s_kubectl wait --for=condition=Ready "node/$node_name" --timeout=10m
+  if [[ -n "$timeout_seconds" ]]; then
+    ready_seconds=$((deadline - SECONDS))
+    if (( ready_seconds <= 0 )); then
+      k2s_log ERROR "Timed out waiting for Kubernetes node '$node_name' to be Ready."
+      return 1
+    fi
+  fi
+  k2s_log INFO "Waiting for Kubernetes node '$node_name' to be Ready (${ready_seconds}s remaining)."
+  k2s_kubectl_within "$ready_seconds" wait --for=condition=Ready "node/$node_name" --timeout="${ready_seconds}s"
 }
 
 k2s_windows_worker_define() {
@@ -818,7 +829,13 @@ k2s_windows_worker_start() {
   k2s_windows_worker_sync_clock || return $?
   # Applies proxy override changes made while the worker was stopped.
   k2s_windows_worker_update_no_proxy "$(k2s_proxy_config_no_proxy)" || k2s_log WARN '[Proxy] Could not update the no-proxy list of the Windows worker.'
-  k2s_windows_worker_start_node
+  k2s_windows_worker_start_node || return $?
+  local ready_timeout_seconds=300
+  if ! k2s_windows_worker_wait_for_node "$ready_timeout_seconds"; then
+    k2s_log ERROR "The Windows worker node did not become Ready within ${ready_timeout_seconds}s."
+    k2s_windows_worker_diagnose_node
+    return 1
+  fi
 }
 k2s_windows_worker_stop() {
   local deadline=$((SECONDS + 120)) state

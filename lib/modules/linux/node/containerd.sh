@@ -204,13 +204,18 @@ k2s_containerd_list_registries() {
 }
 
 # Writes hosts.toml and BuildKit mirror entries for every mirror registry configured in cfg/config.json.
+# BuildKit gets the mirror of a registry in the entry of the registry, and the setting of the mirror host in an entry of
+# that host: a host has one table in the configuration, also when several registries use it as their mirror.
 k2s_containerd_configure_mirror_registries() {
-  local mirrors registry mirror server pattern directory
+  local mirrors registry mirror server pattern directory mirror_host mirror_pattern
   mirrors=$(jq -r '.smallsetup.mirrorRegistries // [] | .[] | "\(.registry) \(.mirror)"' "$K2S_INSTALL_DIR/cfg/config.json") || return 1
   [[ -n $mirrors ]] || return 0
   while read -r registry mirror; do
     [[ -n $registry && -n $mirror ]] || continue
     pattern="$(k2s_containerd_registry_pattern "$registry")" || return 1
+    # a mirror can serve its images below a path; the BuildKit entry of the mirror is that of its host
+    mirror_host="${mirror%%/*}"
+    mirror_pattern="$(k2s_containerd_registry_pattern "$mirror_host")" || return 1
     server="https://$registry"
     [[ "$registry" == 'docker.io' ]] && server='https://registry-1.docker.io'
     directory="$K2S_CONTAINERD_REGISTRIES_DIR/$registry"
@@ -229,8 +234,10 @@ EOF
     chmod 644 "$directory/hosts.toml" || return 1
     if [[ -f "$K2S_BUILDKIT_CONFIG_FILE" ]]; then
       k2s_containerd_replace_block "$K2S_BUILDKIT_CONFIG_FILE" "$K2S_BUILDKIT_REGISTRY_MARKER" "$registry" "$pattern" \
-        "[registry.\"$registry\"]" "  mirrors = [\"$mirror\"]" \
-        "[registry.\"$mirror\"]" "  insecure = true" || return 1
+        "[registry.\"$registry\"]" "  mirrors = [\"$mirror\"]" || return 1
+      # the entry of the mirror host stays when the registry is removed: another registry can use the same mirror
+      k2s_containerd_replace_block "$K2S_BUILDKIT_CONFIG_FILE" "$K2S_BUILDKIT_REGISTRY_MARKER" "$mirror_host" "$mirror_pattern" \
+        "[registry.\"$mirror_host\"]" "  insecure = true" || return 1
     fi
   done <<< "$mirrors"
   systemctl try-restart buildkit 2>/dev/null || true
@@ -252,14 +259,17 @@ k2s_containerd_import_offline_images() {
   k2s_log INFO "[Images] Imported $count offline images."
 }
 
-# Removes the containerd and BuildKit mirror entries configured by k2s_containerd_configure_mirror_registries.
+# Removes the containerd and BuildKit mirror entries configured by k2s_containerd_configure_mirror_registries,
+# with the entries of the mirror hosts: all mirror registries go, so no registry uses them any more.
 k2s_containerd_remove_mirror_registries() {
   k2s_runtime_containerd_is_managed || return 0
-  local registry pattern
-  while read -r registry _; do
+  local registry mirror pattern
+  while read -r registry mirror; do
     [[ -n $registry ]] || continue
     pattern="$(k2s_containerd_registry_pattern "$registry" 2>/dev/null)" || continue
     rm -rf "${K2S_CONTAINERD_REGISTRIES_DIR:?}/$registry"
+    k2s_containerd_remove_block "$K2S_BUILDKIT_CONFIG_FILE" "$K2S_BUILDKIT_REGISTRY_MARKER" "$pattern" || true
+    pattern="$(k2s_containerd_registry_pattern "${mirror%%/*}" 2>/dev/null)" || continue
     k2s_containerd_remove_block "$K2S_BUILDKIT_CONFIG_FILE" "$K2S_BUILDKIT_REGISTRY_MARKER" "$pattern" || true
   done < <(jq -r '.smallsetup.mirrorRegistries // [] | .[] | "\(.registry) \(.mirror)"' "$K2S_INSTALL_DIR/cfg/config.json" 2>/dev/null)
   return 0

@@ -310,8 +310,20 @@ if grep -Fq 'crio' "$CALLS"; then exit 1; fi
 k2s_remove_mirror_registries
 [[ ! -e "$K2S_CONTAINERD_REGISTRIES_DIR/docker.io" ]]
 if grep -Fq 'mirror.example' "$K2S_BUILDKIT_CONFIG_FILE"; then exit 1; fi
+# two registries with one mirror, which serves below a path: BuildKit gets one table of the mirror host
+jq() { printf 'docker.io mirror.example:5000/proxy\nquay.io mirror.example:5000/proxy\n'; }
+k2s_configure_mirror_registries
+[[ "$(grep -Fxc '[registry."mirror.example:5000"]' "$K2S_BUILDKIT_CONFIG_FILE")" -eq 1 ]]
+grep -Fxq '  mirrors = ["mirror.example:5000/proxy"]' "$K2S_BUILDKIT_CONFIG_FILE"
+if grep -Fq '[registry."mirror.example:5000/proxy"]' "$K2S_BUILDKIT_CONFIG_FILE"; then exit 1; fi
+# removing one of the registries keeps the table of the mirror host, which the other registry uses
+k2s_containerd_remove_registry docker.io
+grep -Fxq '[registry."mirror.example:5000"]' "$K2S_BUILDKIT_CONFIG_FILE"
+grep -Fxq '[registry."quay.io"]' "$K2S_BUILDKIT_CONFIG_FILE"
+k2s_remove_mirror_registries
+if grep -Fq 'mirror.example' "$K2S_BUILDKIT_CONFIG_FILE"; then exit 1; fi
 unset -f jq
-pass 'configures and removes containerd mirror registries on native Linux without touching CRI-O'
+pass 'configures and removes containerd mirror registries on native Linux without touching CRI-O, one BuildKit table per mirror host'
 unset -f k2s_dns_stop ss
 
 # --- node/worker-node.module.sh -----------------------------------------------------------------

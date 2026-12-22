@@ -740,9 +740,11 @@ EOF
   local result=$?; rm -f "$stop_script"; (( result == 0 )) || return "$result"
   k2s_windows_worker_ssh_within "$step_timeout_seconds" "powershell.exe -NoProfile -Command \"if (Test-Path '$result_file') { Remove-Item -Path '$result_file' -Force -ErrorAction Stop }\"" || return 1
   k2s_log INFO 'Stopping Kubernetes services on the Windows worker.'
-  # The steps above are bounded well below the deadline, so time is left for the script.
+  # The steps above are bounded well below the deadline. The script leaves time for one result
+  # check (its timeout plus the 5s kill delay), so an OK written before a hung session is still read.
   # 255 (dropped connection) and 124 (time limit) are ambiguous; the result file decides.
-  k2s_windows_worker_run_script StopWorker.ps1 $((deadline - SECONDS))
+  local result_check_reserve_seconds=$((step_timeout_seconds + 5))
+  k2s_windows_worker_run_script StopWorker.ps1 $((deadline - SECONDS - result_check_reserve_seconds))
   result=$?
   if (( result != 0 && result != 124 && result != 255 )); then
     k2s_log ERROR "Windows worker stop script exited with status $result."

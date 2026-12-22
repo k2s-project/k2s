@@ -57,7 +57,8 @@ k2s_windows_worker_stop_gracefully > "$scratch/out" 2>/dev/null || fail 'gracefu
 grep -qxF "[windows-worker] Stopping service 'kubelet'" "$scratch/out" || fail 'worker output is not marked as worker output'
 called 'ssh -o LogLevel=ERROR' || fail 'the SSH keepalive notice is not hidden for the stop script'
 called 'scp remote@172.19.1.101:C:/ProgramData/K2s/StopWorker.ps1' || fail 'stop script was not copied'
-called 'timeout 300' || called 'timeout 299' || fail 'stop script is not bounded by the stop timeout'
+script_timeout=$(grep -B1 -F -- '-File C:\ProgramData\K2s\StopWorker.ps1' "$calls" | sed -n 's/^timeout //p' | head -1)
+(( script_timeout > 0 && script_timeout <= 300 - 35 )) || fail "stop script timeout ${script_timeout}s leaves no time for a result check"
 logged 'Kubernetes services stopped on the Windows worker.' || fail 'missing stop confirmation'
 (( $(line_of 'StopWorker.ps1') < $(line_of 'shutdown.exe') )) || fail 'VM was shut down before the K2s services were stopped'
 called 'virsh destroy' && fail 'VM was destroyed although it shut down'
@@ -83,6 +84,12 @@ k2s_windows_worker_stop_gracefully 2>/dev/null || fail 'graceful stop failed whe
 logged 'Timed out waiting for the Windows worker to report the result of its stop.' || fail 'missing timeout error'
 logged 'shutting the VM down anyway' || fail 'missing warning after a hanging stop script'
 [[ "$vm_state" == 'shut off' ]] || fail 'VM was not shut down after a hanging stop script'
+
+reset
+script_exit=124
+k2s_windows_worker_stop_gracefully 2>/dev/null || fail 'graceful stop failed when the stop script timed out after finishing'
+logged 'Kubernetes services stopped on the Windows worker.' || fail 'result was not read after the stop script timed out'
+logged 'WARN' && fail 'a timed-out stop script that reported OK was treated as a failure'
 
 reset
 script_exit=1

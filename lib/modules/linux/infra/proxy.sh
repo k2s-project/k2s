@@ -128,9 +128,10 @@ k2s_proxy_runtime_dropins_write() {
       "Environment='NO_PROXY=$crio_no_proxy'" \
       "Environment='no_proxy=$crio_no_proxy'" > "$crio_dropin" || return 1
   fi
-  # containerd and BuildKit get the same drop-in as CRI-O on a cluster installed with containerd
+  # containerd and BuildKit get the same drop-in as CRI-O on a cluster installed with containerd; the drop-ins of a
+  # containerd that K2s did not install, e.g. of Docker, are left alone
   for runtime_dropin in "$K2S_ETC_DIR/systemd/system/containerd.service.d/http-proxy.conf" "$K2S_ETC_DIR/systemd/system/buildkit.service.d/http-proxy.conf"; do
-    [[ -f $runtime_dropin ]] || continue
+    [[ -f $runtime_dropin ]] && k2s_runtime_containerd_is_managed || continue
     printf '%s\n' '[Service]' \
       "Environment='HTTP_PROXY=$local_proxy'" \
       "Environment='HTTPS_PROXY=$local_proxy'" \
@@ -162,10 +163,12 @@ k2s_proxy_apply_files() {
     "$K2S_ETC_DIR/containers/containers.conf.d/20-k2s-proxy.conf"
 }
 
-# Restarts the container runtime services that run, so that they use the rewritten drop-ins.
+# Restarts the container runtime services that run, so that they use the rewritten drop-ins. A containerd that
+# K2s did not install keeps running as it is.
 k2s_proxy_runtime_restart() {
   local service
   systemctl try-restart crio || return 1
+  k2s_runtime_containerd_is_managed || return 0
   for service in containerd buildkit; do
     [[ -f "$K2S_ETC_DIR/systemd/system/$service.service.d/http-proxy.conf" ]] || continue
     systemctl try-restart "$service" || return 1

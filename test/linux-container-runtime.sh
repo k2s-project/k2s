@@ -448,6 +448,16 @@ for service in containerd buildkit; do
     mkdir -p "$K2S_ETC_DIR/systemd/system/$service.service.d"
     printf '[Service]\nEnvironment=old\n' > "$K2S_ETC_DIR/systemd/system/$service.service.d/http-proxy.conf"
 done
+# a containerd that K2s did not install, e.g. of Docker, keeps its drop-ins and keeps running
+printf 'version = 2\n' > "$K2S_CONTAINERD_CONFIG_FILE"
+K2S_NO_PROXY='localhost,.local' k2s_proxy_runtime_dropins_write
+for service in containerd buildkit; do
+    grep -Fxq 'Environment=old' "$K2S_ETC_DIR/systemd/system/$service.service.d/http-proxy.conf"
+done
+: > "$CALLS"
+k2s_proxy_runtime_restart
+expect_calls 'systemctl try-restart crio'
+mark_containerd_as_managed
 K2S_NO_PROXY='localhost,.local' k2s_proxy_runtime_dropins_write
 for service in containerd buildkit; do
     grep -Fxq "Environment='HTTPS_PROXY=http://172.19.1.1:8181'" "$K2S_ETC_DIR/systemd/system/$service.service.d/http-proxy.conf"
@@ -460,7 +470,7 @@ rm -rf "$K2S_ETC_DIR/systemd/system/containerd.service.d" "$K2S_ETC_DIR/systemd/
 : > "$CALLS"
 k2s_proxy_runtime_restart
 expect_calls 'systemctl try-restart crio'
-pass 'a proxy change rewrites the containerd and BuildKit drop-ins and restarts them only where they exist'
+pass 'a proxy change rewrites the containerd and BuildKit drop-ins and restarts them only where they exist and K2s installed containerd'
 
 # --- invariants of the script files -------------------------------------------------------------
 add_script="$REPO_ROOT/lib/scripts/linux/debian/worker/bare-metal/Add.sh"

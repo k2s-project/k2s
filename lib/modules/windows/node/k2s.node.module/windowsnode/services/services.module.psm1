@@ -251,7 +251,10 @@ function Install-NodeReconcilerService {
     $hnsModulePath = Join-Path $kubePath 'lib\modules\windows\node\k2s.node.module\windowsnode\network\hns.module.psm1'
 
     $appParams = "--kubeconfig=`"$kubeConfigPath`" --vfprules=`"$vfpRulesPath`" --vfprules-exe=`"$vfpRulesExe`" --vfp-gateway=`"$cbr0Gateway`" --config-dir=`"$configDir`" --loopback-adapter=`"$loopbackName`" --hns-module=`"$hnsModulePath`""
-    & "$nssmPath" set nodereconciler AppParameters $appParams | Out-Null
+    # Written directly to the registry: Windows PowerShell 5.1 does not escape embedded quotes when passing
+    # a value with spaces to a native command, so 'nssm set AppParameters' mangles paths like 'C:\Program Files\K2s'.
+    $parametersKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\nodereconciler\Parameters'
+    Set-ItemProperty -Path $parametersKey -Name 'AppParameters' -Value $appParams -ErrorAction Stop
     & "$nssmPath" set nodereconciler AppDirectory "$kubePath" | Out-Null
 
     $logDir = Join-Path -Path (Get-ConfiguredLogDirectory) -ChildPath 'nodereconciler'

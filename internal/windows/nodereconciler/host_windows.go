@@ -106,8 +106,22 @@ func (w *WindowsHostNetworking) DeleteStaticRoute(podCIDR string) error {
 	if err != nil || parsedNet.IP.To4() == nil {
 		return fmt.Errorf("invalid IPv4 pod CIDR %q", podCIDR)
 	}
-	_ = exec.Command("route", "delete", parsedNet.String()).Run()
-	return nil
+	out, deleteErr := exec.Command("route", "delete", parsedNet.String()).CombinedOutput()
+	if deleteErr == nil {
+		return nil
+	}
+
+	// "route delete" also fails when the route is already gone, and its message is localized,
+	// so confirm the route is absent instead of parsing the output.
+	checkPS := fmt.Sprintf(
+		`if (Get-NetRoute -DestinationPrefix '%s' -AddressFamily IPv4 -ErrorAction SilentlyContinue) { 'PRESENT' }`,
+		parsedNet.String(),
+	)
+	checkOut, checkErr := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", checkPS).Output()
+	if checkErr == nil && strings.TrimSpace(string(checkOut)) != "PRESENT" {
+		return nil
+	}
+	return fmt.Errorf("route delete %s: %w (%s)", parsedNet.String(), deleteErr, strings.TrimSpace(string(out)))
 }
 
 func (w *WindowsHostNetworking) listCbr0HnsEndpoints() ([]string, error) {

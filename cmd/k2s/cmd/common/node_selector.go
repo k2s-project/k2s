@@ -6,6 +6,7 @@ package common
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,8 +17,10 @@ import (
 	"github.com/k2s-project/k2s/cmd/k2s/utils"
 	contracts "github.com/k2s-project/k2s/internal/contracts/config"
 	"github.com/k2s-project/k2s/internal/core/clusterconfig"
+	"github.com/k2s-project/k2s/internal/core/config"
 	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/internal/host"
+	"github.com/k2s-project/k2s/internal/providers/kubeconfig"
 )
 
 // resolveLocalKubeconfigPath prefers the root-owned kubeadm admin kubeconfig of a native Linux
@@ -32,16 +35,54 @@ func resolveLocalKubeconfigPath(configuredPath string) string {
 		if candidate == "" {
 			continue
 		}
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() && isReadable(candidate) {
 			return candidate
 		}
 	}
 	return configuredPath
 }
 
+func isReadable(path string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	_ = file.Close()
+	return true
+}
+
+// resolveK2sKubeconfigPath returns the kubeconfig to use for node discovery, or an empty path
+// when the kubeconfig's current context does not belong to the local K2s cluster, so that no
+// other cluster's nodes are discovered or cached. The kubeadm admin kubeconfig always belongs
+// to the local cluster.
+func resolveK2sKubeconfigPath(configuredPath, clusterName string) string {
+	path := resolveLocalKubeconfigPath(configuredPath)
+	if path == "" || path == linuxAdminKubeconfigPath {
+		return path
+	}
+	kubeConfig, err := kubeconfig.FromFile(path)
+	if err != nil {
+		return ""
+	}
+	for _, name := range []string{clusterName, definitions.LegacyClusterName} {
+		if name == "" {
+			continue
+		}
+		if k2sContext, findErr := kubeConfig.FindContextByCluster(name); findErr == nil && k2sContext.Name == kubeConfig.CurrentContext {
+			return path
+		}
+	}
+	slog.Debug("Current kubeconfig context is not the local K2s context; skipping API node discovery", "path", path)
+	return ""
+}
+
 func ReadClusterConfig(cmdCtx *CmdContext) (*clusterconfig.Cluster, error) {
 	configured := filepath.Join(cmdCtx.Config().Host().KubeConfig().CurrentDir(), definitions.KubeconfigName)
-	kubeconfigPath := resolveLocalKubeconfigPath(configured)
+	clusterName := ""
+	if runtimeConfig, err := config.ReadRuntimeConfig(cmdCtx.Config().Host().K2sSetupConfigDir()); err == nil && runtimeConfig.ClusterConfig() != nil {
+		clusterName = runtimeConfig.ClusterConfig().Name()
+	}
+	kubeconfigPath := resolveK2sKubeconfigPath(configured, clusterName)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	return clusterconfig.ReadFromKubeconfigOrCache(ctx, kubeconfigPath, cmdCtx.Config().Host().K2sSetupConfigDir())
@@ -94,7 +135,11 @@ func ValidateNodeSelector(nodeSelector string, runtimeConfig *contracts.K2sRunti
 	if homeDir, err := os.UserHomeDir(); err == nil {
 		configured = filepath.Join(homeDir, ".kube", definitions.KubeconfigName)
 	}
-	kubeconfigPath := resolveLocalKubeconfigPath(configured)
+	clusterName := ""
+	if runtimeConfig != nil && runtimeConfig.ClusterConfig() != nil {
+		clusterName = runtimeConfig.ClusterConfig().Name()
+	}
+	kubeconfigPath := resolveK2sKubeconfigPath(configured, clusterName)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	clusterCfg, _ := clusterconfig.ReadFromKubeconfigOrCache(ctx, kubeconfigPath, host.K2sConfigDir())

@@ -58,7 +58,7 @@ read -r cfg_ip cfg_user <<< "$entry"
 ip_address="${ip_address:-${cfg_ip:-}}"
 user_name="${user_name:-${cfg_user:-}}"
 
-if [[ $ownership == 'NotFound' && -z $ip_address && -z $user_name ]]; then
+if [[ $ownership == 'NotFound' && ( -z $ip_address || -z $user_name ) ]]; then
   k2s_log ERROR "Node $node_name was not found in the cluster API or $cluster_config."
   exit "$K2S_NODE_EXIT_NOT_FOUND"
 fi

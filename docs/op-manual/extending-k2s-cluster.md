@@ -484,7 +484,7 @@ nodeRegistration:
 
 On a Windows K2s host (both standard and `--linux-only` setups), IPv4 forwarding is enabled proactively on physical interfaces and the `nodereconciler` service watches `Node` objects labeled `k2s.io/managed=true`, automatically programming Windows host routes, VFP rules (including active `cbr0` endpoints), and refreshing the `cluster.json` cache without running any `k2s` command.
 
-SSH credentials (`k2s.io/ssh-user`) are optional: pod networking, `k2s status`, Windows host route start/stop, and cluster-side removal work without SSH. Remote operations on the worker (`k2s start`/`k2s stop` stopping or starting `kubelet`, `k2s image --node`, `k2s system dump`/`upgrade`, SSH-based addon storage placement, and remote `kubeadm reset` during removal) require `k2s.io/ssh-user` and an authorized K2s SSH key.
+SSH credentials (`k2s.io/ssh-user`) are optional: pod networking, `k2s status`, Windows host route start/stop, and cluster-side removal work without SSH. Remote operations on the worker (`k2s start`/`k2s stop` stopping or starting `kubelet`, `k2s image --node`, `k2s system dump`/`upgrade`, SSH-based addon storage placement, and remote `kubeadm reset` during removal) require `k2s.io/ssh-user` and an authorized K2s SSH key. On a Linux K2s host, self-join does not enroll the worker's SSH host key, so its host key must additionally be trusted on the control plane through a secure channel (for example, `ssh-keyscan <WorkerIP>` with the fingerprint verified out of band, added to `known_hosts`); with strict host-key checking, start/stop fail and remote `kubeadm reset` during removal is skipped otherwise.
 
 To remove a self-joined node later (or an orphaned node whose Kubernetes `Node` object was already deleted), run:
 

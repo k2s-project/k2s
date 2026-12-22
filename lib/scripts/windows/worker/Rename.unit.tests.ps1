@@ -20,7 +20,7 @@ BeforeAll {
     function Get-ClusterDescriptorFilePath {}
     function Get-AllNodeConfigs { param([switch] $SkipCacheSync) return @() }
     function Update-NodeConfig { param($Name, $Updates) }
-    function Remove-CachedNodeConfigEntry { param($Name) }
+    function Remove-CachedNodeConfigEntry { param($Name, $Uid) }
     function Get-NodeConfig { param($NodeName) }
     function Start-LinuxWorkerNode { param($NodeName, $IpAddress) }
     function Stop-LinuxWorkerNode { param($NodeName) }

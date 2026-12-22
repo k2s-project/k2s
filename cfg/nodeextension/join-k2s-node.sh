@@ -680,7 +680,16 @@ EOF
 
   if [[ ${#annotate_args[@]} -gt 0 && -f /etc/kubernetes/kubelet.conf ]] && command -v kubectl >/dev/null 2>&1; then
     log "Applying K2s node annotations to '${node_name}'..."
-    kubectl --kubeconfig=/etc/kubernetes/kubelet.conf annotate node "$node_name" "${annotate_args[@]}" --overwrite || \
+    # kubeadm join can return before the kubelet has registered its Node, so retry for a bounded time.
+    local annotated=false attempt
+    for attempt in $(seq 1 30); do
+      if kubectl --kubeconfig=/etc/kubernetes/kubelet.conf annotate node "$node_name" "${annotate_args[@]}" --overwrite >/dev/null 2>&1; then
+        annotated=true
+        break
+      fi
+      sleep 2
+    done
+    [[ $annotated == true ]] || \
       log "WARNING: Could not apply optional annotations via kubelet.conf; node is still joined."
   fi
 

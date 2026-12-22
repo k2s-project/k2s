@@ -4,7 +4,9 @@
 package clusterconfig
 
 import (
+	"bytes"
 	"context"
+	stdjson "encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -64,10 +66,20 @@ func ConfigPath(configDir string) string {
 	return filepath.Join(configDir, ConfigFileName)
 }
 
+var utf8Bom = []byte{0xEF, 0xBB, 0xBF}
+
+func readRaw(configPath string) ([]byte, error) {
+	data, err := os.ReadFile(configPath)
+	if err != nil {
+		return nil, err
+	}
+	return bytes.TrimPrefix(data, utf8Bom), nil
+}
+
 func Read(configDir string) (*Cluster, error) {
 	configPath := ConfigPath(configDir)
 
-	config, err := json.FromFile[Cluster](configPath)
+	data, err := readRaw(configPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			slog.Info("Cluster config file not found, assuming no additional nodes present", "path", configPath)
@@ -75,6 +87,11 @@ func Read(configDir string) (*Cluster, error) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("error occurred while loading cluster config file: %w", err)
+	}
+
+	var config *Cluster
+	if err := stdjson.Unmarshal(data, &config); err != nil {
+		return nil, fmt.Errorf("error occurred while loading cluster config file: could not unmarshall file '%s' to json: %w", configPath, err)
 	}
 
 	return config, nil
@@ -102,17 +119,19 @@ func MergeIntoCache(configDir string, apiNodes []Node) error {
 	if configDir == "" || len(apiNodes) == 0 {
 		return nil
 	}
-	return kos.WithFileLock(ConfigPath(configDir), func() error {
+	configPath := ConfigPath(configDir)
+	return kos.WithFileLock(configPath, func() error {
 		existing, err := Read(configDir)
 		if err != nil {
-			slog.Warn("[ClusterConfig] Replacing unreadable cluster.json cache", "err", err)
-			existing = nil
+			return fmt.Errorf("keeping unreadable cluster.json cache untouched: %w", err)
 		}
+		topLevel, rawNodes := readRawProperties(configPath)
+
 		byName := make(map[string]Node, len(apiNodes))
 		var removedUids []string
 		if existing != nil {
 			for _, n := range existing.Nodes {
-				byName[n.Name] = n
+				byName[strings.ToLower(strings.TrimSpace(n.Name))] = n
 			}
 			removedUids = existing.RemovedUids
 		}
@@ -125,15 +144,16 @@ func MergeIntoCache(configDir string, apiNodes []Node) error {
 			if n.Uid != "" && removed[n.Uid] {
 				continue
 			}
+			key := strings.ToLower(strings.TrimSpace(n.Name))
 			n.VmName = ""
-			cached, ok := byName[n.Name]
+			cached, ok := byName[key]
 			if ok && IsSameNode(cached, n) {
 				n.VmName = cached.VmName
 			}
 			if !ok || cached != n {
 				changed = true
 			}
-			byName[n.Name] = n
+			byName[key] = n
 		}
 		if !changed {
 			return nil
@@ -145,8 +165,91 @@ func MergeIntoCache(configDir string, apiNodes []Node) error {
 		sort.Slice(merged, func(i, j int) bool {
 			return merged[i].Name < merged[j].Name
 		})
-		return WriteCache(configDir, &Cluster{Nodes: merged, RemovedUids: removedUids})
+		return writeMerged(configDir, topLevel, rawNodes, merged, removedUids)
 	})
+}
+
+// readRawProperties returns the top-level properties and the per-node properties (keyed by lower-case
+// node name) of an existing cluster.json, so that properties unknown to this version are preserved.
+func readRawProperties(configPath string) (map[string]stdjson.RawMessage, map[string]map[string]stdjson.RawMessage) {
+	rawNodes := map[string]map[string]stdjson.RawMessage{}
+	data, err := readRaw(configPath)
+	if err != nil {
+		return nil, rawNodes
+	}
+	var topLevel map[string]stdjson.RawMessage
+	if err := stdjson.Unmarshal(data, &topLevel); err != nil {
+		return nil, rawNodes
+	}
+	var nodes []map[string]stdjson.RawMessage
+	if raw, ok := topLevel["nodes"]; ok {
+		_ = stdjson.Unmarshal(raw, &nodes)
+	}
+	for _, node := range nodes {
+		var name string
+		if raw, ok := node["Name"]; ok {
+			_ = stdjson.Unmarshal(raw, &name)
+		}
+		if key := strings.ToLower(strings.TrimSpace(name)); key != "" {
+			rawNodes[key] = node
+		}
+	}
+	return topLevel, rawNodes
+}
+
+// writeMerged writes the merged nodes, overlaying only the typed (known) properties onto the
+// previously stored JSON objects so that unknown top-level and per-node properties survive.
+func writeMerged(configDir string, topLevel map[string]stdjson.RawMessage, rawNodes map[string]map[string]stdjson.RawMessage, nodes []Node, removedUids []string) error {
+	if topLevel == nil {
+		topLevel = map[string]stdjson.RawMessage{}
+	}
+	mergedNodes := make([]map[string]stdjson.RawMessage, 0, len(nodes))
+	for _, n := range nodes {
+		typed, err := stdjson.Marshal(n)
+		if err != nil {
+			return fmt.Errorf("marshal cluster cache node: %w", err)
+		}
+		var known map[string]stdjson.RawMessage
+		if err := stdjson.Unmarshal(typed, &known); err != nil {
+			return fmt.Errorf("marshal cluster cache node: %w", err)
+		}
+		entry := rawNodes[strings.ToLower(strings.TrimSpace(n.Name))]
+		if entry == nil {
+			entry = map[string]stdjson.RawMessage{}
+		}
+		for _, field := range []string{"Uid", "VmName"} {
+			delete(entry, field)
+		}
+		for k, v := range known {
+			entry[k] = v
+		}
+		mergedNodes = append(mergedNodes, entry)
+	}
+	nodesRaw, err := stdjson.Marshal(mergedNodes)
+	if err != nil {
+		return fmt.Errorf("marshal cluster cache: %w", err)
+	}
+	for key := range topLevel {
+		if strings.EqualFold(key, "nodes") || strings.EqualFold(key, "removedUids") {
+			delete(topLevel, key)
+		}
+	}
+	topLevel["nodes"] = nodesRaw
+	if len(removedUids) > 0 {
+		removedRaw, err := stdjson.Marshal(removedUids)
+		if err != nil {
+			return fmt.Errorf("marshal cluster cache: %w", err)
+		}
+		topLevel["removedUids"] = removedRaw
+	} else {
+		delete(topLevel, "removedUids")
+	}
+
+	data, err := json.MarshalIndent(topLevel)
+	if err != nil {
+		return fmt.Errorf("marshal cluster cache: %w", err)
+	}
+	return kos.WriteFileAtomic(ConfigPath(configDir), data)
 }
 
 // IsSameNode reports whether a cached entry describes the same Kubernetes Node object as current,

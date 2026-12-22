@@ -166,8 +166,9 @@ func (r *Reconciler) ReconcileNode(k8sNode *corev1.Node) error {
 		if prev.node != mapped {
 			prev.node = mapped
 			r.nodes[mapped.Name] = prev
-			r.syncNodeCacheLocked(mapped)
 		}
+		// Retried on every resync because an earlier cache write may have failed; MergeIntoCache skips unchanged content.
+		r.syncNodeCacheLocked(mapped)
 		return nil
 	}
 

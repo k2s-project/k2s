@@ -310,6 +310,42 @@ var _ = Describe("MergeIntoCache", func() {
 		Expect(afterBytes).To(Equal(originalBytes))
 	})
 
+	It("reads a BOM-prefixed cache, retains its VmName and unknown properties, and matches names case-insensitively", func() {
+		cachePath := filepath.Join(configDir, clusterconfig.ConfigFileName)
+		content := "\xEF\xBB\xBF" + `{"custom":1,"nodes":[{"Name":"Worker-1","VmName":"vm-1","Extra":"keep","IpAddress":"10.0.0.1"},{"Name":"other","Note":"n"}]}`
+		Expect(os.WriteFile(cachePath, []byte(content), 0644)).To(Succeed())
+
+		err := clusterconfig.MergeIntoCache(configDir, []clusterconfig.Node{
+			{Name: "worker-1", Uid: "uid-1", IpAddress: "10.0.0.2"},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		cached, readErr := clusterconfig.Read(configDir)
+		Expect(readErr).NotTo(HaveOccurred())
+		Expect(cached.Nodes).To(HaveLen(2))
+		Expect(cached.Nodes[0].Name).To(Equal("other"))
+		Expect(cached.Nodes[1].Name).To(Equal("worker-1"))
+		Expect(cached.Nodes[1].VmName).To(Equal("vm-1"))
+		Expect(cached.Nodes[1].IpAddress).To(Equal("10.0.0.2"))
+
+		raw, rawErr := os.ReadFile(cachePath)
+		Expect(rawErr).NotTo(HaveOccurred())
+		Expect(string(raw)).To(ContainSubstring(`"custom": 1`))
+		Expect(string(raw)).To(ContainSubstring(`"Extra": "keep"`))
+		Expect(string(raw)).To(ContainSubstring(`"Note": "n"`))
+	})
+
+	It("keeps an undecodable cache untouched", func() {
+		cachePath := filepath.Join(configDir, clusterconfig.ConfigFileName)
+		Expect(os.WriteFile(cachePath, []byte("{not-json"), 0644)).To(Succeed())
+
+		err := clusterconfig.MergeIntoCache(configDir, []clusterconfig.Node{{Name: "a", Uid: "u"}})
+
+		Expect(err).To(HaveOccurred())
+		raw, _ := os.ReadFile(cachePath)
+		Expect(string(raw)).To(Equal("{not-json"))
+	})
+
 	It("serializes concurrent writers so no update is lost", func() {
 		const writers = 10
 		done := make(chan error, writers)

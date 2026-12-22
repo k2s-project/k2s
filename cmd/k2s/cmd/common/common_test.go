@@ -101,6 +101,24 @@ var _ = Describe("common", func() {
 			Expect(os.WriteFile(linuxAdminKubeconfigPath, []byte("admin"), 0o600)).To(Succeed())
 			Expect(resolveLocalKubeconfigPath(userKubeconfig)).To(Equal(linuxAdminKubeconfigPath))
 		})
+
+		It("uses a user kubeconfig only when its current context belongs to the local K2s cluster", func() {
+			dir := GinkgoT().TempDir()
+			originalAdminPath := linuxAdminKubeconfigPath
+			linuxAdminKubeconfigPath = filepath.Join(dir, "missing-admin.conf")
+			DeferCleanup(func() { linuxAdminKubeconfigPath = originalAdminPath })
+
+			kubeconfigContent := func(current string) []byte {
+				return []byte("current-context: " + current + "\ncontexts:\n- name: k2s-ctx\n  context:\n    cluster: k2s-cluster\n    user: u\n- name: other-ctx\n  context:\n    cluster: other-cluster\n    user: u\n")
+			}
+			userKubeconfig := filepath.Join(dir, "config")
+
+			Expect(os.WriteFile(userKubeconfig, kubeconfigContent("k2s-ctx"), 0o600)).To(Succeed())
+			Expect(resolveK2sKubeconfigPath(userKubeconfig, "k2s-cluster")).To(Equal(userKubeconfig))
+
+			Expect(os.WriteFile(userKubeconfig, kubeconfigContent("other-ctx"), 0o600)).To(Succeed())
+			Expect(resolveK2sKubeconfigPath(userKubeconfig, "k2s-cluster")).To(BeEmpty())
+		})
 	})
 
 	Describe("CmdFailure", Label("unit"), func() {

@@ -549,6 +549,7 @@ func (c *winWorkerClient) scpFromLinuxNode(ctx context.Context, node clusterNode
 
 type setupNodeEntry struct {
 	Name      string `json:"Name"`
+	Uid       string `json:"Uid"`
 	IpAddress string `json:"IpAddress"`
 	Username  string `json:"Username"`
 	OS        string `json:"OS"`
@@ -571,6 +572,7 @@ func readSetupNodes(configDir string) map[string]setupNodeEntry {
 	var parsed struct {
 		Nodes []setupNodeEntry `json:"nodes"`
 	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return result
 	}
@@ -586,6 +588,7 @@ type kubectlNodeList struct {
 	Items []struct {
 		Metadata struct {
 			Name        string            `json:"name"`
+			UID         string            `json:"uid"`
 			Labels      map[string]string `json:"labels"`
 			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
@@ -675,8 +678,11 @@ func (c *winWorkerClient) discoverClusterNodes(ctx context.Context) ([]clusterNo
 				sshUser = rawUser
 			}
 		}
-		if sn, ok := setupNodes[strings.ToLower(strings.TrimSpace(item.Metadata.Name))]; ok {
-			if sshUser == "" {
+		// Cached credentials are only trusted for the same Node object (matching or not yet recorded UID).
+		// Annotations of managed nodes are authoritative, so a removed annotation is not backfilled.
+		if sn, ok := setupNodes[strings.ToLower(strings.TrimSpace(item.Metadata.Name))]; ok &&
+			(sn.Uid == "" || strings.TrimSpace(item.Metadata.UID) == "" || sn.Uid == strings.TrimSpace(item.Metadata.UID)) {
+			if sshUser == "" && !isManaged {
 				sshUser = strings.TrimSpace(sn.Username)
 			}
 			if ip == "" {

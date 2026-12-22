@@ -46,7 +46,7 @@ if ($null -ne $node) {
     }
 }
 
-if ($ownership -eq 'NotFound' -and [string]::IsNullOrWhiteSpace($UserName) -and [string]::IsNullOrWhiteSpace($IpAddress)) {
+if ($ownership -eq 'NotFound' -and ([string]::IsNullOrWhiteSpace($UserName) -or [string]::IsNullOrWhiteSpace($IpAddress))) {
     throw "Node '$k8sFormattedNodeName' was not found in the Kubernetes API or cluster.json. Pass --ip-addr and --username to clean up an orphaned node."
 }
 

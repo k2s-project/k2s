@@ -65,7 +65,8 @@ function Invoke-K2sClusterConfigKubectl {
         return $null
     }
     try {
-        $output = & $kubectlExe @Params 2>$null
+        # bounded so an unresponsive API server permits the cluster.json fallback instead of hanging
+        $output = & $kubectlExe '--request-timeout=15s' @Params 2>$null
         if ($LASTEXITCODE -ne 0) {
             return $null
         }
@@ -242,13 +243,19 @@ function Set-K8sNodeStoppedAnnotation {
         [string] $Name,
         [switch] $Stopped
     )
-    if ([string]::IsNullOrWhiteSpace($Name)) { return }
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $false }
     $k8sName = $Name.ToLower()
-    if ($Stopped) {
-        [void](Invoke-K2sClusterConfigKubectl -Params @('annotate', 'node', $k8sName, "$($script:K2sAnnotationStopped)=true", '--overwrite'))
+    $result = if ($Stopped) {
+        Invoke-K2sClusterConfigKubectl -Params @('annotate', 'node', $k8sName, "$($script:K2sAnnotationStopped)=true", '--overwrite')
     } else {
-        [void](Invoke-K2sClusterConfigKubectl -Params @('annotate', 'node', $k8sName, "$($script:K2sAnnotationStopped)-"))
+        Invoke-K2sClusterConfigKubectl -Params @('annotate', 'node', $k8sName, "$($script:K2sAnnotationStopped)-")
     }
+    if ($null -eq $result) {
+        $state = if ($Stopped) { 'set' } else { 'clear' }
+        Write-Log "[ClusterConfig] [WARN] Could not $state the '$($script:K2sAnnotationStopped)' annotation on node '$k8sName'; the node reconciler may restore or remove its host routes until the annotation is persisted." -Console
+        return $false
+    }
+    return $true
 }
 
 function Get-NodeOwnershipState {
@@ -310,6 +317,30 @@ function Test-NodeConfigEqual {
     return $true
 }
 
+function Copy-UnknownNodeProperties {
+    param ($Cached, $Entry)
+    if ($null -eq $Cached -or $null -eq $Entry) { return }
+    $known = @('Name', 'Uid', 'IpAddress', 'Username', 'NodeType', 'Role', 'OS', 'Proxy', 'PodCIDR', 'VmName')
+    foreach ($prop in @($Cached.PSObject.Properties)) {
+        if ($known -contains $prop.Name -or $Entry.PSObject.Properties[$prop.Name]) { continue }
+        $Entry | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value
+    }
+}
+
+function New-ClusterDescriptorPayload {
+    param ($Existing, [array] $Nodes, [array] $RemovedUids)
+    $payload = [ordered]@{}
+    if ($null -ne $Existing) {
+        foreach ($prop in @($Existing.PSObject.Properties)) {
+            if ($prop.Name -in @('nodes', 'removedUids')) { continue }
+            $payload[$prop.Name] = $prop.Value
+        }
+    }
+    $payload['nodes'] = @($Nodes)
+    if ($RemovedUids.Count -gt 0) { $payload['removedUids'] = @($RemovedUids) }
+    return $payload
+}
+
 function Sync-NodeConfigCache {
     param (
         [array] $Nodes
@@ -337,14 +368,14 @@ function Sync-NodeConfigCache {
                 $entry = $node | Select-Object -Property * -ExcludeProperty VmName
                 $cached = $byName[$key]
                 Copy-HostRecordedVmName -Cached $cached -Current $entry
+                Copy-UnknownNodeProperties -Cached $cached -Entry $entry
                 if (-not (Test-NodeConfigEqual -A $cached -B $entry)) {
                     $changed = $true
                 }
                 $byName[$key] = $entry
             }
             if (-not $changed) { return }
-            $payload = [ordered]@{ nodes = @($byName.Values) }
-            if ($removedUids.Count -gt 0) { $payload['removedUids'] = $removedUids }
+            $payload = New-ClusterDescriptorPayload -Existing $existing -Nodes @($byName.Values) -RemovedUids $removedUids
             Save-JsonContent -JsonObject $payload -FilePath $clusterFilePath
         }
     }
@@ -630,8 +661,7 @@ function Remove-NodeConfig {
         }
         while ($removedUids.Count -gt 50) { $removedUids.RemoveAt(0) }
 
-        $payload = [ordered]@{ nodes = @($nodes | Where-Object { $_.Name -ne $Name }) }
-        if ($removedUids.Count -gt 0) { $payload['removedUids'] = @($removedUids) }
+        $payload = New-ClusterDescriptorPayload -Existing $json -Nodes @($nodes | Where-Object { $_.Name -ne $Name }) -RemovedUids @($removedUids)
         Save-JsonContent -JsonObject $payload -FilePath $clusterFilePath
         return ($null -ne $nodeToRemove)
     }
@@ -746,18 +776,28 @@ function Update-NodeConfig {
 function Remove-CachedNodeConfigEntry {
     param (
         [Parameter(Mandatory = $true)]
-        [string] $Name
+        [string] $Name,
+        # Captured live UID of the retired Node; tombstoned so a racing cache refresh cannot reinsert it
+        [string] $Uid = ''
     )
     if ([string]::IsNullOrWhiteSpace($Name)) { return }
     $clusterFilePath = Get-ClusterDescriptorFilePath
     Invoke-WithFileLock -FilePath $clusterFilePath -ScriptBlock {
         $json = Get-JsonContent -FilePath $clusterFilePath
-        if (-Not $json -or -Not $json.nodes) { return }
-        $nodes = @($json.nodes)
+        if (-Not $json -and [string]::IsNullOrWhiteSpace($Uid)) { return }
+        $nodes = if ($json -and $json.nodes) { @($json.nodes) } else { @() }
         $remaining = @($nodes | Where-Object { $_.Name -ine $Name })
-        if ($remaining.Count -eq $nodes.Count) { return }
-        $json.nodes = $remaining
-        Save-JsonContent -JsonObject $json -FilePath $clusterFilePath
+
+        $removedUids = [System.Collections.Generic.List[string]]::new()
+        foreach ($existingUid in @(Get-RemovedNodeUids -ClusterJson $json)) { $removedUids.Add($existingUid) }
+        $entry = $nodes | Where-Object { $_.Name -ieq $Name } | Select-Object -First 1
+        foreach ($retiredUid in @($Uid, (Get-NodeConfigUid -Node $entry))) {
+            if (-not [string]::IsNullOrWhiteSpace($retiredUid) -and -not $removedUids.Contains($retiredUid)) { $removedUids.Add($retiredUid) }
+        }
+        if ($remaining.Count -eq $nodes.Count -and $removedUids.Count -eq @(Get-RemovedNodeUids -ClusterJson $json).Count) { return }
+        while ($removedUids.Count -gt 50) { $removedUids.RemoveAt(0) }
+        $payload = New-ClusterDescriptorPayload -Existing $json -Nodes $remaining -RemovedUids @($removedUids)
+        Save-JsonContent -JsonObject $payload -FilePath $clusterFilePath
     }
 }
 

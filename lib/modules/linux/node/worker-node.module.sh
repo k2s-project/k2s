@@ -368,19 +368,24 @@ k2s_node_migrate_legacy_config() {
 # Removes the node's entry and tombstones its UIDs (the optional live UID captured before the node
 # was deleted, and the cached one) in removedUids, so a racing cache refresh cannot reinsert it.
 k2s_node_config_remove() {
-  [[ -f $1 ]] || return 0
+  # Without a descriptor there is nothing to remove, but a captured live UID is still tombstoned so a
+  # cache created later from a pre-deletion API snapshot cannot contain the removed node.
+  if [[ ! -f $1 ]] && { [[ -z ${3:-} ]] || [[ ! -d $(dirname "$1") ]]; }; then
+    return 0
+  fi
   k2s_node_with_config_lock "$1" k2s_node_config_remove_locked "$@"
 }
 
 k2s_node_config_remove_locked() {
   local cluster_config="$1" node_name="$2" live_uid="${3:-}" temp_file
   temp_file=$(mktemp "$cluster_config.XXXXXX") || return 1
-  if ! jq --arg name "$node_name" --arg uid "$live_uid" '
+  if ! { if [[ -f $cluster_config ]]; then cat "$cluster_config"; else printf '{}'; fi; } \
+    | jq --arg name "$node_name" --arg uid "$live_uid" '
     ([(.nodes // [])[] | select((.Name // "" | ascii_downcase) == $name) | .Uid // empty] + [$uid]) as $uids
     | .removedUids = (((.removedUids // []) + [$uids[] | select(. != "")]) | reduce .[] as $u ([]; if index([$u]) then . else . + [$u] end) | .[-50:])
     | if (.removedUids | length) == 0 then del(.removedUids) else . end
     | .nodes = [(.nodes // [])[] | select((.Name // "" | ascii_downcase) != $name)]' \
-    "$cluster_config" > "$temp_file"; then
+    > "$temp_file"; then
     rm -f "$temp_file"
     k2s_log ERROR "Could not remove node $node_name from $cluster_config."
     return 1

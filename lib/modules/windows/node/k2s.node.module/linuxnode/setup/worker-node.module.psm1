@@ -377,7 +377,9 @@ function Add-LinuxWorkerNode {
         $k8sFormattedNodeName = $NodeName.ToLower()
         Join-LinuxNode -NodeName $k8sFormattedNodeName.ToLower() -NodeUserName $UserName -NodeIpAddress $IpAddress -PreStepHook $doBeforeJoining
 
-        [void](Set-K8sNodeMetadata -Name $k8sFormattedNodeName -NodeType $NodeType -Username $UserName -VmName $VmName -Proxy $Proxy)
+        if (-not (Set-K8sNodeMetadata -Name $k8sFormattedNodeName -NodeType $NodeType -Username $UserName -VmName $VmName -Proxy $Proxy)) {
+            Write-Log "[WARN] Could not apply the K2s managed label and metadata to node '$k8sFormattedNodeName'. The node reconciler ignores it until the metadata is applied again (it is retried on the next start)." -Console
+        }
 
         # For bare-metal (HOST) nodes, create persistent routes so they survive reboots
         if ($NodeType -eq 'HOST') {
@@ -504,7 +506,7 @@ function Start-LinuxWorkerNode {
         }
     }
 
-    Set-K8sNodeStoppedAnnotation -Name $NodeName -Stopped:$false
+    [void](Set-K8sNodeStoppedAnnotation -Name $NodeName -Stopped:$false)
     $clusterCIDRWorker = Get-ClusterCIDRWorker -NodeName $NodeName -ObtainCIDR:$ObtainCIDR
     Add-RouteToLinuxWorkerNode -NodeName $NodeName -IpAddress $IpAddress -ClusterCIDRWorker $clusterCIDRWorker
     Add-WorkerVFPRoute -NodeName $NodeName -ClusterCIDRWorker $clusterCIDRWorker
@@ -531,7 +533,7 @@ function Stop-LinuxWorkerNode {
 
     )
 
-    Set-K8sNodeStoppedAnnotation -Name $NodeName -Stopped:$true
+    [void](Set-K8sNodeStoppedAnnotation -Name $NodeName -Stopped:$true)
     $clusterCIDRWorker = Get-ClusterCIDRWorker -NodeName $NodeName
     Remove-RouteToLinuxWorkerNode -NodeName $NodeName -ClusterCIDRWorker $clusterCIDRWorker
     Remove-VfpRoute -Name $NodeName

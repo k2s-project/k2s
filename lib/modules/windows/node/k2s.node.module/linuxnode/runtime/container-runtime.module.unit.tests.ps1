@@ -256,9 +256,9 @@ Describe 'Linux node services' -Tag 'unit', 'ci', 'container-runtime' {
             Should -BeExactly 'sudo systemctl start crio 2>/dev/null || true; sudo systemctl start kubelet'
     }
 
-    It 'keeps the CRI-O stop command as it was before the runtime selection' {
+    It 'stops only CRI-O on a CRI-O node and leaves a containerd of the machine running' {
         Get-LinuxNodeServicesStopCommand -Runtime 'crio' |
-            Should -BeExactly 'sudo systemctl stop kubelet; sudo systemctl stop crio || true; sudo systemctl stop containerd || true'
+            Should -BeExactly 'sudo systemctl stop kubelet; sudo systemctl stop crio || true'
     }
 }
 

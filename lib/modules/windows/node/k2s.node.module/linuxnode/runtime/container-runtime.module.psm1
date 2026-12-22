@@ -191,7 +191,8 @@ function Get-LinuxNodeServicesStopCommand {
         $stopPods = "for pod in `$($crictl pods -q 2>/dev/null); do $crictl stopp `$pod >/dev/null 2>&1 || true; done"
         return "sudo systemctl stop kubelet; $stopContainers; $stopPods; sudo systemctl stop buildkit 2>/dev/null || true; sudo systemctl stop containerd || true"
     }
-    return 'sudo systemctl stop kubelet; sudo systemctl stop crio || true; sudo systemctl stop containerd || true'
+    # a containerd that the node has beside CRI-O, e.g. of Docker, is not stopped
+    return 'sudo systemctl stop kubelet; sudo systemctl stop crio || true'
 }
 
 <#

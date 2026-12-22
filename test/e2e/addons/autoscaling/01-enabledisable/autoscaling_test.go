@@ -30,7 +30,7 @@ var (
 
 func TestAutoscaling(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "autoscaling Addon Acceptance Tests", Label("addon", "addon-ilities", "acceptance", "setup-required", "invasive", "autoscaling", "system-running"))
+	RunSpecs(t, "autoscaling Addon Acceptance Tests", Label("addon", "addon-ilities", "acceptance", "setup-required", "invasive", "autoscaling", "system-running", "linux-host"))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

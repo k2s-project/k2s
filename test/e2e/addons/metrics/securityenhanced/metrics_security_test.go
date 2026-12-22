@@ -22,7 +22,8 @@ var testFailed = false
 
 func TestMetricsSecurity(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "Metrics and Security (Enhanced) Addon Acceptance Tests", Label("addon", "addon-security-enhanced-3", "acceptance", "setup-required", "invasive", "metrics", "system-running"))
+	// TODO: uncomment "linux-host" and test this suite on a Linux host once the security addon is available there.
+	RunSpecs(t, "Metrics and Security (Enhanced) Addon Acceptance Tests", Label("addon", "addon-security-enhanced-3", "acceptance", "setup-required", "invasive", "metrics", "system-running" /*, "linux-host" */))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

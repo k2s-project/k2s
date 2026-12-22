@@ -31,7 +31,7 @@ var (
 
 func TestRegistry(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "registry Addon Acceptance Tests", Label("addon", "addon-diverse", "acceptance", "internet-required", "setup-required", "registry", "system-running"))
+	RunSpecs(t, "registry Addon Acceptance Tests", Label("addon", "addon-diverse", "acceptance", "internet-required", "setup-required", "registry", "system-running", "linux-host"))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

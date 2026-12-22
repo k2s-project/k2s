@@ -35,7 +35,8 @@ var (
 
 func TestAutoscalingExportImport(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "autoscaling Addon Export/Import Tests", Label("addon", "addon-ilities", "acceptance", "internet-required", "setup-required", "invasive", "autoscaling", "export-import", "air-gapped", "system-running"))
+	// TODO: uncomment "linux-host" once this suite has been tested on a Linux host.
+	RunSpecs(t, "autoscaling Addon Export/Import Tests", Label("addon", "addon-ilities", "acceptance", "internet-required", "setup-required", "invasive", "autoscaling", "export-import", "air-gapped", "system-running" /*, "linux-host" */))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

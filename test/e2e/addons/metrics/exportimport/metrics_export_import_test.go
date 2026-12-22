@@ -35,7 +35,8 @@ var (
 
 func TestMetricsExportImport(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "metrics Addon Export/Import Tests", Label("addon", "addon-ilities", "acceptance", "internet-required", "setup-required", "invasive", "metrics", "export-import", "air-gapped", "system-running"))
+	// TODO: uncomment "linux-host" once this suite has been tested on a Linux host.
+	RunSpecs(t, "metrics Addon Export/Import Tests", Label("addon", "addon-ilities", "acceptance", "internet-required", "setup-required", "invasive", "metrics", "export-import", "air-gapped", "system-running" /*, "linux-host" */))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

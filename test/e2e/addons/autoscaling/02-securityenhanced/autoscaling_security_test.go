@@ -24,7 +24,8 @@ var (
 
 func TestAutoscalingSecurity(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "Autoscaling and Security (Enhanced) Addon Acceptance Tests", Label("addon", "addon-security-enhanced-1", "acceptance", "setup-required", "invasive", "autoscaling", "system-running"))
+	// TODO: uncomment "linux-host" and test this suite on a Linux host once the security addon is available there.
+	RunSpecs(t, "Autoscaling and Security (Enhanced) Addon Acceptance Tests", Label("addon", "addon-security-enhanced-1", "acceptance", "setup-required", "invasive", "autoscaling", "system-running" /*, "linux-host" */))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

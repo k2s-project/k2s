@@ -114,7 +114,7 @@ Use `--worker-cpus`, `--worker-memory` and `--worker-disk` to change the worker'
 
 ## Next Steps
 - [*k2s* CLI](../user-guide/k2s-cli.md) and [Image Commands](../dev-guide/hosting-variants-features-matrix.md#image-commands) on *Linux* hosts
-- [*K2s* Addons](../user-guide/addons.md): on *Linux* hosts, `registry` and `ingress` (`nginx`, `traefik`, `nginx-gw`) have native implementations
+- [*K2s* Addons](../user-guide/addons.md): on *Linux* hosts, `registry`, `ingress` (`nginx`, `traefik`, `nginx-gw`), `autoscaling` and `metrics` have native implementations
 - [Native Linux Host DNS](../op-manual/native-linux-host-dns.md)
 
 !!! note

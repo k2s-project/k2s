@@ -35,7 +35,8 @@ var (
 
 func TestRegistryExportImport(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "registry Addon Export/Import Tests", Label("addon", "addon-diverse", "acceptance", "internet-required", "setup-required", "invasive", "registry", "export-import", "air-gapped", "system-running"))
+	// TODO: uncomment "linux-host" once this suite has been tested on a Linux host.
+	RunSpecs(t, "registry Addon Export/Import Tests", Label("addon", "addon-diverse", "acceptance", "internet-required", "setup-required", "invasive", "registry", "export-import", "air-gapped", "system-running" /*, "linux-host" */))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

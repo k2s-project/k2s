@@ -30,7 +30,7 @@ var (
 
 func TestTraefik(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "metrics Addon Acceptance Tests", Label("addon", "addon-ilities", "acceptance", "setup-required", "invasive", "metrics", "system-running"))
+	RunSpecs(t, "metrics Addon Acceptance Tests", Label("addon", "addon-ilities", "acceptance", "setup-required", "invasive", "metrics", "system-running", "linux-host"))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

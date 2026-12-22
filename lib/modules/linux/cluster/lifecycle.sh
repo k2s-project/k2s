@@ -59,6 +59,8 @@ k2s_lock_and_run() {
 }
 k2s_cfg() { jq -er "$1" "$K2S_INSTALL_DIR/cfg/config.json"; }
 k2s_kubectl() { kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
+# kubectl --timeout does not limit the requests before a wait starts, so bound the whole invocation.
+k2s_kubectl_within() { local seconds="$1"; shift; timeout --kill-after=5 "$seconds" kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
 
 readonly K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS=10
 
@@ -346,8 +348,8 @@ k2s_wait_for_control_plane_pods() {
       return 1
     fi
     k2s_log INFO "[ControlPlane] Waiting for pod '$pod' to be Ready (${remaining}s remaining)."
-    if ! output=$(k2s_kubectl wait --timeout="${remaining}s" --for=condition=Ready -n kube-system "pod/$pod" 2>&1); then
-      k2s_log ERROR "[ControlPlane] Control-plane pod '$pod' did not become Ready within ${timeout_seconds}s: $output"
+    if ! output=$(k2s_kubectl_within "$remaining" wait --timeout="${remaining}s" --for=condition=Ready -n kube-system "pod/$pod" 2>&1); then
+      k2s_log ERROR "[ControlPlane] Control-plane pod '$pod' did not become Ready within ${timeout_seconds}s: ${output:-kubectl wait did not finish in time}"
       k2s_kubectl describe pod -n kube-system "$pod" --request-timeout="${K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS}s" 2>&1 | k2s_log_output || true
       return 1
     fi

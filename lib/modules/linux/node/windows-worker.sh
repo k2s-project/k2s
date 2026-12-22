@@ -710,7 +710,7 @@ k2s_windows_worker_wait_for_node() {
     fi
   fi
   k2s_log INFO "Waiting for Kubernetes node '$node_name' to be Ready (${ready_seconds}s remaining)."
-  k2s_kubectl wait --for=condition=Ready "node/$node_name" --timeout="${ready_seconds}s"
+  k2s_kubectl_within "$ready_seconds" wait --for=condition=Ready "node/$node_name" --timeout="${ready_seconds}s"
 }
 
 k2s_windows_worker_define() {

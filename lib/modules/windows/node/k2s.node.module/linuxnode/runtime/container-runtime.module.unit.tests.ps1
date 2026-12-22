@@ -332,6 +332,20 @@ Describe 'Image archives of a Linux node' -Tag 'unit', 'ci', 'container-runtime'
         $calls[1] | Should -BeExactly '[ImageContent] The content of registry.example/app:1 is not complete'
     }
 
+    It 'fetches the content of an image that is named by a digest, or by a registry port without a tag, from its repository' {
+        foreach ($case in @(
+                @{ Image = 'registry.example/app@sha256:old'; Pull = 'registry.example/app@sha256:abc' },
+                @{ Image = 'registry.example:5000/app'; Pull = 'registry.example:5000/app@sha256:abc' },
+                @{ Image = 'registry.example:5000/team/app:1'; Pull = 'registry.example:5000/team/app@sha256:abc' })) {
+            $command = Get-ContainerdImageContentCompletionCommand -Image $case.Image
+
+            $calls = @(& $bashPath -c "INCOMPLETE_IMAGE=$($case.Image); FETCH_RESULT=0; $contentStandIns; $command")
+
+            $LASTEXITCODE | Should -Be 0
+            $calls | Should -Be @("nerdctl -n k8s.io pull --unpack=false -q $($case.Pull)")
+        }
+    }
+
     It 'keeps the Buildah commands for CRI-O' {
         Get-LinuxContainerRuntimeImageExportCommand -Runtime 'crio' -Image 'registry.k8s.io/pause:3.10' -ArchivePath '/tmp/pause.tar' |
             Should -BeExactly 'sudo buildah push registry.k8s.io/pause:3.10 oci-archive:/tmp/pause.tar:registry.k8s.io/pause:3.10 2>&1'

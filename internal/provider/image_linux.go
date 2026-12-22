@@ -1427,7 +1427,7 @@ func (p *linuxImageProvider) importRemoteLinuxImage(ctx context.Context, node cl
 				)
 			}
 			cmd = fmt.Sprintf(
-				`before=$(sudo ctr -n k8s.io images ls -q 2>/dev/null || true); if ! sudo ctr -n k8s.io images import --local --sync-fs %s; then %s; exit 1; fi && sudo sync`,
+				`before=$(sudo ctr -n k8s.io images ls -q) || { echo 'The images of the node cannot be listed; the archive is not imported' >&2; exit 1; }; if ! sudo ctr -n k8s.io images import --local --sync-fs %s; then %s; exit 1; fi && sudo sync`,
 				shSingleQuote(remoteTar), rollback,
 			)
 		} else {
@@ -1483,7 +1483,7 @@ func (p *linuxImageProvider) exportRemoteLinuxImage(ctx context.Context, node cl
 			exportRef = ref
 		}
 		cmd = fmt.Sprintf(
-			`img=%s; if ! sudo ctr -n k8s.io images check "name==$img" 2>/dev/null | grep -q '[[:space:]]complete[[:space:]]'; then digest=$(sudo ctr -n k8s.io images ls "name==$img" 2>/dev/null | awk 'NR==2 { print $3 }'); [ -n "$digest" ] && sudo DOCKER_CONFIG=%s nerdctl -n k8s.io pull --unpack=false -q "${img%%:*}@$digest" >/dev/null 2>&1 || true; fi; sudo ctr -n k8s.io images export --platform "linux/$(dpkg --print-architecture)" %s "$img" && sudo chmod 644 %s`,
+			`img=%s; if ! sudo ctr -n k8s.io images check "name==$img" 2>/dev/null | grep -q '[[:space:]]complete[[:space:]]'; then digest=$(sudo ctr -n k8s.io images ls "name==$img" 2>/dev/null | awk 'NR==2 { print $3 }'); repo=${img%%%%@*}; case ${repo##*/} in *:*) repo=${repo%%:*} ;; esac; [ -n "$digest" ] && sudo DOCKER_CONFIG=%s nerdctl -n k8s.io pull --unpack=false -q "$repo@$digest" >/dev/null 2>&1 || true; fi; sudo ctr -n k8s.io images export --platform "linux/$(dpkg --print-architecture)" %s "$img" && sudo chmod 644 %s`,
 			shSingleQuote(exportRef), defaultContainersAuthDir, shSingleQuote(remoteTar), shSingleQuote(remoteTar),
 		)
 	} else {
@@ -1536,7 +1536,14 @@ func (p *linuxImageProvider) tagRemoteLinuxImage(ctx context.Context, node clust
 	}
 	var cmd string
 	if p.usesContainerd() {
-		cmd = fmt.Sprintf("sudo DOCKER_CONFIG=%s nerdctl -n k8s.io tag %s %s", defaultContainersAuthDir, shSingleQuote(ref), shSingleQuote(target))
+		source := shSingleQuote(ref)
+		if cfg.ImageId != "" {
+			// nerdctl knows an image by its names and digests, not by the ID that the image list of the node shows
+			source = `"$src"`
+			cmd = fmt.Sprintf(`id=%s; src=$(sudo crictl inspecti "$id" 2>/dev/null | jq -r '.status.repoTags[0] // .status.repoDigests[0] // empty'); [ -n "$src" ] || { echo "No image with ID $id was found on the node" >&2; exit 1; }; `,
+				shSingleQuote(cfg.ImageId))
+		}
+		cmd += fmt.Sprintf("sudo DOCKER_CONFIG=%s nerdctl -n k8s.io tag %s %s", defaultContainersAuthDir, source, shSingleQuote(target))
 	} else {
 		cmd = fmt.Sprintf("sudo buildah tag %s %s", shSingleQuote(ref), shSingleQuote(target))
 	}

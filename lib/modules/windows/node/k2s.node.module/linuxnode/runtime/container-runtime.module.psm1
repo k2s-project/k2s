@@ -509,7 +509,9 @@ function Get-ContainerdImageContentCompletionCommand {
     )
     $images = "sudo ctr -n $containerdKubernetesNamespace images"
     $isComplete = "$images check name==`$image 2>/dev/null | grep '[[:space:]]complete[[:space:]]' >/dev/null"
-    $fetch = "digest=`$($images ls name==`$image 2>/dev/null | awk 'NR==2 { print `$3 }'); [ x`$digest != x ] && sudo ${EnvironmentPrefix}$nerdctlCommandWithCredentials pull --unpack=false -q `${image%:*}@`$digest >/dev/null 2>&1"
+    # the repository of the image is its name without a digest and without the tag of its last path component
+    $repository = "repository=`${image%%@*}; case `${repository##*/} in *:*) repository=`${repository%:*} ;; esac"
+    $fetch = "digest=`$($images ls name==`$image 2>/dev/null | awk 'NR==2 { print `$3 }'); $repository; [ x`$digest != x ] && sudo ${EnvironmentPrefix}$nerdctlCommandWithCredentials pull --unpack=false -q `$repository@`$digest >/dev/null 2>&1"
     $completeContent = "{ $isComplete || { $fetch; $isComplete; }; }"
     if ([string]::IsNullOrWhiteSpace($Image)) {
         # the names by digest and by ID that containerd keeps for an image address the same content

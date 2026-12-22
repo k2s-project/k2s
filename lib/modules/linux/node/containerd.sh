@@ -57,14 +57,17 @@ k2s_containerd_image_content_is_complete() {
 # The content is fetched by the digest of the image, so that a tag that moved in the registry does not
 # change the image of the node. Succeeds if the content is complete afterwards.
 k2s_containerd_complete_image_content() {
-  local image="$1" digest
+  local image="$1" digest repository
   if k2s_containerd_image_content_is_complete "$image"; then
     return 0
   fi
   digest="$(ctr -n "$K2S_CONTAINERD_NAMESPACE" images ls "name==$image" 2>/dev/null | awk 'NR==2 { print $3 }')" || return 1
   [[ -n "$digest" ]] || return 1
+  # the repository of the image is its name without a digest and without the tag of its last path component
+  repository="${image%%@*}"
+  [[ "${repository##*/}" != *:* ]] || repository="${repository%:*}"
   k2s_log INFO "Fetching the content that image $image lacks on this node"
-  k2s_containerd_nerdctl pull --unpack=false -q "${image%:*}@$digest" >/dev/null 2>&1 || true
+  k2s_containerd_nerdctl pull --unpack=false -q "$repository@$digest" >/dev/null 2>&1 || true
   k2s_containerd_image_content_is_complete "$image"
 }
 

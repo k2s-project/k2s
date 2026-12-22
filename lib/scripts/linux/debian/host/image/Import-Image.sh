@@ -173,9 +173,13 @@ import_single_tar() {
     # containerd imports all images of a Docker or OCI archive in one operation. An unusable Docker
     # manifest is rejected first, because the import could skip images of the archive and still succeed.
     docker_archive_entry_count "$file" >/dev/null || return 1
-    # Record existing image names so a failing '--local' unpack can remove only records this import added.
+    # Record existing image names so a failing '--local' unpack can remove only records this import added. Without
+    # them a name of the archive that the node had before would look added, so there is no import.
     local names_before=""
-    names_before="$(ctr -n "$K2S_CONTAINERD_NAMESPACE" images ls -q 2>/dev/null || true)"
+    if ! names_before="$(ctr -n "$K2S_CONTAINERD_NAMESPACE" images ls -q)"; then
+      k2s_log ERROR "The images of this node cannot be listed; $file is not imported"
+      return 1
+    fi
     # the options keep a power loss during the import from leaving a layer without files, see k2s_runtime_image_import_command
     if ! k2s_run ctr -n "$K2S_CONTAINERD_NAMESPACE" images import --local --sync-fs "$file"; then
       local names_after="" added=() kept=() name="" patterns="" pattern="" own=false

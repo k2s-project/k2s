@@ -2110,6 +2110,9 @@ func TestLinuxImageProvider_ContainerdMultiNode(t *testing.T) {
 	if err := p.Tag(ImageTagConfig{ImageName: "myrepo/worker-app:v1", TargetImageName: "myrepo/worker-app:v2"}); err != nil {
 		t.Fatalf("Tag(remote containerd) failed: %v", err)
 	}
+	if err := p.Tag(ImageTagConfig{ImageId: "111122223333", TargetImageName: "myrepo/worker-app:v3", Nodes: "debian-worker-01"}); err != nil {
+		t.Fatalf("Tag(remote containerd, by ID) failed: %v", err)
+	}
 	if err := p.Push(ImagePushConfig{ImageName: "myrepo/worker-app:v1"}); err != nil {
 		t.Fatalf("Push(remote containerd) failed: %v", err)
 	}
@@ -2146,8 +2149,15 @@ func TestLinuxImageProvider_ContainerdMultiNode(t *testing.T) {
 	allRemote := strings.Join(remoteSSHCommands, "\n")
 	for _, want := range []string{
 		"ctr -n k8s.io images import --local --sync-fs '/tmp/k2s-test-dir/image.tar'",
+		// without the image names of the node a failed import could not tell its own names from those of the node
+		"before=$(sudo ctr -n k8s.io images ls -q) || {",
 		"ctr -n k8s.io images export --platform",
+		// the content that an image lacks is fetched from its repository, also for a name with a digest or a registry port
+		`repo=${img%%@*}; case ${repo##*/} in *:*) repo=${repo%:*} ;; esac`,
 		"nerdctl -n k8s.io tag 'myrepo/worker-app:v1' 'myrepo/worker-app:v2'",
+		// nerdctl knows an image by its names, not by the ID of the image list
+		`id='111122223333'; src=$(sudo crictl inspecti "$id"`,
+		`nerdctl -n k8s.io tag "$src" 'myrepo/worker-app:v3'`,
 		"nerdctl -n k8s.io push -q 'myrepo/worker-app:v1'",
 		"/etc/containerd/certs.d/remote.reg:5000/hosts.toml",
 		"nerdctl -n k8s.io ${flag:+$flag} login",

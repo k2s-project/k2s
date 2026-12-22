@@ -60,6 +60,15 @@ k2s_runtime_load || exit 1
 
 k2s_log INFO "Tagging container image $source_ref as $target_name"
 if [[ "$(k2s_runtime_name)" == containerd ]]; then
+  if [[ -n "$source_id" ]]; then
+    # nerdctl knows an image by its names and digests, not by the ID that the image list of the node shows
+    resolved_ref="$(crictl inspecti "$source_id" 2>/dev/null | jq -r '.status.repoTags[0] // .status.repoDigests[0] // empty' || true)"
+    if [[ -z "$resolved_ref" ]]; then
+      k2s_log ERROR "No image with ID $source_id was found on this node"
+      exit 1
+    fi
+    source_ref="$resolved_ref"
+  fi
   # the image store of containerd that the kubelet reads; Buildah works on the store of CRI-O
   k2s_run k2s_containerd_nerdctl tag "$source_ref" "$target_name"
 elif command -v buildah >/dev/null 2>&1; then

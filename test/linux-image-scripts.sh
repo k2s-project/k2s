@@ -61,6 +61,7 @@ ctr() {
                 printf 'REF TYPE DIGEST STATUS SIZE UNPACKED\n%s index sha256:feed complete (2/2) 2.0 MiB/2.0 MiB true\n' "$image"
             fi ;;
         *' images ls -q '*)
+            [[ "${ctr_list_result:-0}" -eq 0 ]] || return 1
             if [[ -e "$CALLS.imported" ]]; then
                 [[ -z "$ctr_images_after" ]] || printf '%s\n' $ctr_images_after
             else
@@ -213,6 +214,17 @@ run_script containerd Tag-Image.sh -n app:1 -t k2s.registry.local/app:1
 expect_calls "nerdctl -n k8s.io tag app:1 k2s.registry.local/app:1$with_credentials"
 pass 'pushes and tags the images of containerd with nerdctl, although Buildah is installed'
 
+# nerdctl knows an image by its names, not by the ID that the image list of the node shows
+image_tags='docker.io/library/app:1 k2s.registry.local/app:1'
+run_script containerd Tag-Image.sh -i 0123456789ab -t app:2
+expect_calls 'crictl inspecti 0123456789ab' "nerdctl -n k8s.io tag docker.io/library/app:1 app:2$with_credentials"
+image_tags=''
+: > "$CALLS"
+must_fail env K2S_LINUX_RUNTIME=containerd bash "$IMAGE_DIR/Tag-Image.sh" -i 0123456789ab -t app:2
+grep -Fq 'No image with ID 0123456789ab was found on this node' "$TEST_DIR/output"
+expect_calls 'crictl inspecti 0123456789ab'
+pass 'tags a containerd image given by its ID under its first name, and reports an unknown ID'
+
 context="$TEST_DIR/context"
 mkdir -p "$context"
 printf 'FROM scratch\n' > "$context/Dockerfile"
@@ -274,6 +286,16 @@ grep -Fq 'The content of image registry.example:5000/team/app:1 is not complete 
 nerdctl_result=0 image_tags='' incomplete_images=''
 pass 'fetches the content that a containerd image lacks by its digest before the export, and names the image when that fails'
 
+# an image named by a digest is fetched from its repository, without the digest of its name
+rm -f "$CALLS.fetched"
+image_tags='registry.example:5000/team/app@sha256:0ld'
+incomplete_images='registry.example:5000/team/app@sha256:0ld'
+run_script containerd Export-Image.sh -n registry.example:5000/team/app@sha256:0ld -t "$archive"
+grep -Fxq "nerdctl -n k8s.io pull --unpack=false -q registry.example:5000/team/app@sha256:feed$with_credentials" "$CALLS"
+rm -f "$CALLS.fetched"
+image_tags='' incomplete_images=''
+pass 'fetches the content of a containerd image named by a digest from its repository'
+
 printf 'layer' > "$TEST_DIR/blob"
 printf '{}' > "$TEST_DIR/index.json"
 tar -cf "$TEST_DIR/oci.tar" -C "$TEST_DIR" blob index.json
@@ -290,6 +312,12 @@ expect_calls 'ctr -n k8s.io images ls -q' "ctr -n k8s.io images import --local -
 grep -Fq 'Keeping 1 image record(s) that were added during the failed import but are not named by' "$TEST_DIR/output" "$K2S_LOG_FILE"
 ctr_import_result=0 ctr_images_before='' ctr_images_after='' archive_image_names=''
 rm -f "$TEST_DIR/index.json"
+# without the image names of the node a failed import could not tell the names of the archive from those of the node
+rm -f "$CALLS.imported"
+: > "$CALLS"
+must_fail env K2S_LINUX_RUNTIME=containerd ctr_list_result=1 bash "$IMAGE_DIR/Import-Image.sh" -t "$TEST_DIR/oci.tar"
+grep -Fq 'The images of this node cannot be listed' "$TEST_DIR/output"
+expect_calls 'ctr -n k8s.io images ls -q'
 rm -f "$CALLS.imported"
 printf 'no archive' > "$TEST_DIR/broken.tar"
 : > "$CALLS"

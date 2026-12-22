@@ -45,11 +45,15 @@ func (p *linuxAddonProvider) windowsExporterManifests() string {
 // enableMetrics installs the metrics server and the Windows Exporter, the counterpart of
 // addons/metrics/Enable.ps1.
 func (p *linuxAddonProvider) enableMetrics(cfg AddonEnableConfig) error {
+	if err := p.requireRunningSystem(cfg.ShowOutput); err != nil {
+		return err
+	}
 	selector := cfg.Params[infraNodeSelectorParam]
 	if p.isAddonEnabledInConfig(metricsAddonName) {
 		return p.metricsAlreadyEnabledError(selector)
 	}
 
+	p.console(cfg.ShowOutput, "Installing Kubernetes Metrics Server")
 	manifest := p.metricsManifest()
 	hasMatchingNodes := true
 	if selector != "" {
@@ -86,9 +90,10 @@ func (p *linuxAddonProvider) enableMetrics(cfg AddonEnableConfig) error {
 		}
 	}
 	if !hasMatchingNodes {
-		p.writeStdOut(fmt.Sprintf("[Placement] Addon 'metrics' was enabled with selector '%s'; no nodes currently match, so its Pods will remain Pending until a matching node is available.", selector))
+		p.console(cfg.ShowOutput, fmt.Sprintf("[Placement] Addon 'metrics' was enabled with selector '%s'; no nodes currently match, so its Pods will remain Pending until a matching node is available.", selector))
 	}
 	slog.Info("[Addon] Addon enabled", "name", metricsAddonName, "infraNodeSelector", selector)
+	p.console(cfg.ShowOutput, "Installation of Kubernetes Metrics Server finished.")
 	return nil
 }
 
@@ -100,6 +105,7 @@ func (p *linuxAddonProvider) installMetricsServer(manifest string, waitForReadin
 	// The exporter is a DaemonSet for Windows nodes that is shared with the monitoring addon. As on
 	// a Windows host its result does not fail the addon: the ServiceMonitor of the exporter needs
 	// the CRDs of the monitoring addon.
+	p.console(showOutput, "Deploying Windows Exporter for Windows node metrics")
 	if _, err := p.addonKubectl(addonApplyTimeout, showOutput, "apply", "-k", p.windowsExporterManifests()); err != nil {
 		slog.Warn("[Addon] Deploying the Windows Exporter reported errors", "error", err)
 	}
@@ -107,7 +113,11 @@ func (p *linuxAddonProvider) installMetricsServer(manifest string, waitForReadin
 	if !waitForReadiness {
 		return nil
 	}
-	return p.waitForAddonDeployments(metricsNamespace, metricsReadyTimeout, showOutput, metricsDeployment)
+	if err := p.waitForAddonDeployments(metricsNamespace, metricsReadyTimeout, showOutput, metricsDeployment); err != nil {
+		return err
+	}
+	p.console(showOutput, "All metric server pods are up and ready.")
+	return nil
 }
 
 // metricsAlreadyEnabledError explains that placement is not changed in place, as
@@ -126,10 +136,14 @@ func (p *linuxAddonProvider) metricsAlreadyEnabledError(requestedSelector string
 }
 
 func (p *linuxAddonProvider) disableMetrics(cfg AddonDisableConfig) error {
+	if err := p.requireRunningSystem(cfg.ShowOutput); err != nil {
+		return err
+	}
 	if !p.isAddonEnabledInConfig(metricsAddonName) && !p.addonNamespaceHasPods(metricsNamespace) {
 		return errors.New("addon 'metrics' is already disabled, nothing to do")
 	}
 
+	p.console(cfg.ShowOutput, "Uninstalling Kubernetes Metrics Server")
 	if _, err := p.addonKubectl(addonDeleteTimeout, cfg.ShowOutput, "delete", "-f", p.metricsManifest(), "--ignore-not-found"); err != nil {
 		return fmt.Errorf("removing the metrics-server manifests failed: %w", err)
 	}
@@ -139,12 +153,16 @@ func (p *linuxAddonProvider) disableMetrics(cfg AddonDisableConfig) error {
 
 	// The monitoring addon is not recorded in setup.json while it is deployed by the generic manifest apply.
 	if p.isAddonEnabledInConfig(monitoringAddonName) || p.addonNamespaceHasPods(monitoringNamespace) {
-		slog.Info("[Addon] Windows Exporter kept, it is still needed by the monitoring addon")
-	} else if _, err := p.addonKubectl(addonDeleteTimeout, cfg.ShowOutput, "delete", "-k", p.windowsExporterManifests(), "--ignore-not-found"); err != nil {
-		slog.Warn("[Addon] Removing the Windows Exporter reported errors", "error", err)
+		p.console(cfg.ShowOutput, "Windows Exporter kept (still needed by monitoring addon)")
+	} else {
+		p.console(cfg.ShowOutput, "Removing Windows Exporter (no longer needed by any addon)")
+		if _, err := p.addonKubectl(addonDeleteTimeout, cfg.ShowOutput, "delete", "-k", p.windowsExporterManifests(), "--ignore-not-found"); err != nil {
+			slog.Warn("[Addon] Removing the Windows Exporter reported errors", "error", err)
+		}
 	}
 
 	slog.Info("[Addon] Addon disabled", "name", metricsAddonName)
+	p.console(cfg.ShowOutput, "Uninstallation of Kubernetes Metrics Server finished")
 	return nil
 }
 

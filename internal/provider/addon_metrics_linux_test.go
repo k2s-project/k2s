@@ -29,6 +29,44 @@ spec:
 `
 
 var _ = Describe("Linux metrics addon", func() {
+	BeforeEach(func() { stubSystemRunning(true) })
+
+	It("refuses to change the addon while the system is not running", func() {
+		stubSystemRunning(false)
+		t := newAddonBackupTestT()
+		p := newBackupTestProvider(t, map[string]string{"Name": "metrics", "Implementation": ""})
+		kubectl := stubAddonCommands(t, nil)
+
+		expectSystemNotRunning(p.Enable(AddonEnableConfig{Name: "metrics"}))
+		expectSystemNotRunning(p.Disable(AddonDisableConfig{Name: "metrics"}))
+
+		Expect(kubectl.calls).To(BeEmpty())
+		Expect(enabledAddonEntries(p)).To(HaveLen(1))
+	})
+
+	It("reports its progress on the console as on a Windows host", func() {
+		t := newAddonBackupTestT()
+		p := newBackupTestProvider(t)
+		console := &recordingWriter{}
+		p.stdWriter = console
+		stubAddonCommands(t, func([]string) ([]byte, error) { return nil, nil })
+
+		Expect(p.Enable(AddonEnableConfig{Name: "metrics"})).To(Succeed())
+		Expect(p.Disable(AddonDisableConfig{Name: "metrics"})).To(Succeed())
+
+		Expect(console.stdOut).To(Equal([]string{
+			"Checking cluster status",
+			"Installing Kubernetes Metrics Server",
+			"Deploying Windows Exporter for Windows node metrics",
+			"All metric server pods are up and ready.",
+			"Installation of Kubernetes Metrics Server finished.",
+			"Checking cluster status",
+			"Uninstalling Kubernetes Metrics Server",
+			"Removing Windows Exporter (no longer needed by any addon)",
+			"Uninstallation of Kubernetes Metrics Server finished",
+		}))
+	})
+
 	Describe("enable", func() {
 		It("applies the metrics server and the Windows Exporter and records the addon", func() {
 			t := newAddonBackupTestT()

@@ -27,10 +27,14 @@ func (p *linuxAddonProvider) autoscalingManifest() string {
 
 // enableAutoscaling installs KEDA, the counterpart of addons/autoscaling/Enable.ps1.
 func (p *linuxAddonProvider) enableAutoscaling(cfg AddonEnableConfig) error {
+	if err := p.requireRunningSystem(cfg.ShowOutput); err != nil {
+		return err
+	}
 	if p.isAddonEnabledInConfig(autoscalingAddonName) {
 		return errors.New("addon 'autoscaling' is already enabled, nothing to do")
 	}
 
+	p.console(cfg.ShowOutput, "Installing KEDA")
 	// The KEDA CRDs exceed the size limit of the last-applied annotation of a client-side apply.
 	if _, err := p.addonKubectl(addonApplyTimeout, cfg.ShowOutput, "apply", "--server-side", "-f", p.autoscalingManifest()); err != nil {
 		return fmt.Errorf("applying the KEDA manifests failed: %w", err)
@@ -43,14 +47,19 @@ func (p *linuxAddonProvider) enableAutoscaling(cfg AddonEnableConfig) error {
 		return fmt.Errorf("recording addon 'autoscaling' as enabled: %w", err)
 	}
 	slog.Info("[Addon] Addon enabled", "name", autoscalingAddonName)
+	p.console(cfg.ShowOutput, "Installation of autoscaling addon finished.")
 	return nil
 }
 
 func (p *linuxAddonProvider) disableAutoscaling(cfg AddonDisableConfig) error {
+	if err := p.requireRunningSystem(cfg.ShowOutput); err != nil {
+		return err
+	}
 	if !p.isAddonEnabledInConfig(autoscalingAddonName) && !p.addonNamespaceHasPods(autoscalingNamespace) {
 		return errors.New("addon 'autoscaling' is already disabled, nothing to do")
 	}
 
+	p.console(cfg.ShowOutput, "Uninstalling KEDA")
 	if _, err := p.addonKubectl(addonDeleteTimeout, cfg.ShowOutput, "delete", "-f", p.autoscalingManifest(), "--ignore-not-found"); err != nil {
 		return fmt.Errorf("removing the KEDA manifests failed: %w", err)
 	}
@@ -59,6 +68,7 @@ func (p *linuxAddonProvider) disableAutoscaling(cfg AddonDisableConfig) error {
 		return fmt.Errorf("recording addon 'autoscaling' as disabled: %w", err)
 	}
 	slog.Info("[Addon] Addon disabled", "name", autoscalingAddonName)
+	p.console(cfg.ShowOutput, "Uninstallation of autoscaling addon finished")
 	return nil
 }
 

@@ -502,6 +502,35 @@ const (
 	addonWaitGrace = 15 * time.Second
 )
 
+// linuxAddonSystemRunning reports whether the system runs, as 'k2s status' determines it. Tests
+// replace it.
+var linuxAddonSystemRunning = func(p *linuxAddonProvider) bool {
+	state := loadLinuxRunningState(newLinuxRunningStateProbes(p.installDir, p.configDir, p.stdWriter))
+	if !state.isRunning {
+		slog.Warn("[Addon] The system is not running", "issues", state.issues)
+	}
+	return state.isRunning
+}
+
+// requireRunningSystem refuses to change an addon while the system is not running, as
+// Test-SystemAvailability does on a Windows host.
+func (p *linuxAddonProvider) requireRunningSystem(showOutput bool) error {
+	p.console(showOutput, "Checking cluster status")
+	if !linuxAddonSystemRunning(p) {
+		return &ProviderFailure{Severity: SeverityWarning, Code: "system-not-running", Message: "K2s is not running. To interact with the system, please start K2s first."}
+	}
+	return nil
+}
+
+// console reports the progress of an addon operation on the console and in the log. With shown
+// logs the log entry is already printed.
+func (p *linuxAddonProvider) console(showOutput bool, message string) {
+	slog.Info("[Addon] " + message)
+	if !showOutput {
+		p.writeStdOut(message)
+	}
+}
+
 // addonKubectl runs kubectl for the implementation of an addon and returns its standard output;
 // standard error is part of the returned error.
 func (p *linuxAddonProvider) addonKubectl(timeout time.Duration, showOutput bool, args ...string) (string, error) {

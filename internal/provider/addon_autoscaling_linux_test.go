@@ -18,6 +18,8 @@ import (
 )
 
 var _ = Describe("Linux autoscaling addon", func() {
+	BeforeEach(func() { stubSystemRunning(true) })
+
 	It("applies KEDA server-side, waits for its deployments and records the addon", func() {
 		t := newAddonBackupTestT()
 		p := newBackupTestProvider(t)
@@ -43,6 +45,19 @@ var _ = Describe("Linux autoscaling addon", func() {
 
 		Expect(err).To(MatchError(ContainSubstring("already enabled")))
 		Expect(kubectl.calls).To(BeEmpty())
+	})
+
+	It("refuses to change the addon while the system is not running", func() {
+		stubSystemRunning(false)
+		t := newAddonBackupTestT()
+		p := newBackupTestProvider(t, map[string]string{"Name": "autoscaling", "Implementation": ""})
+		kubectl := stubAddonCommands(t, nil)
+
+		expectSystemNotRunning(p.Enable(AddonEnableConfig{Name: "autoscaling"}))
+		expectSystemNotRunning(p.Disable(AddonDisableConfig{Name: "autoscaling"}))
+
+		Expect(kubectl.calls).To(BeEmpty())
+		Expect(enabledAddonEntries(p)).To(HaveLen(1))
 	})
 
 	It("does not record the addon if KEDA does not become ready", func() {
@@ -125,6 +140,22 @@ var _ = Describe("Linux autoscaling addon", func() {
 })
 
 var readinessTimeoutPattern = regexp.MustCompile(`--timeout=\d+s`)
+
+// stubSystemRunning replaces the running-state check of addon operations for a spec.
+func stubSystemRunning(running bool) {
+	original := linuxAddonSystemRunning
+	linuxAddonSystemRunning = func(*linuxAddonProvider) bool { return running }
+	DeferCleanup(func() { linuxAddonSystemRunning = original })
+}
+
+func expectSystemNotRunning(err error) {
+	GinkgoHelper()
+	var failure *ProviderFailure
+	Expect(errors.As(err, &failure)).To(BeTrue(), "expected a provider failure, got: %v", err)
+	Expect(failure.Severity).To(Equal(SeverityWarning))
+	Expect(failure.Code).To(Equal("system-not-running"))
+	Expect(failure.Message).To(ContainSubstring("not running"))
+}
 
 // nativeAddonKubectlCalls returns the kubectl calls without the time that is left for readiness waits.
 func nativeAddonKubectlCalls(commands *fakeAddonCommands) []string {

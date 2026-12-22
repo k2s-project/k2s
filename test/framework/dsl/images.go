@@ -243,7 +243,8 @@ func (k2s *K2s) getImagesFromLinuxNode() (images []string) {
 	var output []byte
 	var err error
 
-	if k2s.isLinuxOnly() || runtime.GOOS == "linux" {
+	// the tests query the node locally only on a Linux host; on a Windows host the control plane is a VM, also with --linux-only
+	if runtime.GOOS == "linux" {
 		output, err = exec.Command("sudo", "buildah", "images", "--json").Output()
 		if err != nil {
 			output, err = exec.Command("sudo", "crictl", "images", "-o", "json").Output()
@@ -289,7 +290,8 @@ func (k2s *K2s) getImagesFromContainerdLinuxNode() (images []string) {
 	var output []byte
 	var err error
 
-	if k2s.isLinuxOnly() || runtime.GOOS == "linux" {
+	// the tests query the node locally only on a Linux host; on a Windows host the control plane is a VM, also with --linux-only
+	if runtime.GOOS == "linux" {
 		output, err = exec.Command("sudo", "crictl", "images", "-o", "json").Output()
 	} else {
 		buf := new(bytes.Buffer)

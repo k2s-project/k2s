@@ -54,6 +54,10 @@ provider/
 ├── system_check_*.go       # Read-only health checks (k2s system check)
 ├── addon_windows.go        # Windows: delegates to PowerShell scripts
 ├── addon_linux.go          # Linux: native kubectl
+├── addon_registry_linux.go # Linux: registry addon
+├── addon_ingress_linux.go  # Linux: ingress addon (nginx, traefik, nginx-gw)
+├── addon_autoscaling_linux.go # Linux: autoscaling addon (KEDA)
+├── addon_metrics_linux.go  # Linux: metrics addon (metrics-server, Windows Exporter, --infra-node-selector)
 ├── addon_gpu_node_linux.go # Linux: gpu-node addon (Enable-GpuNode.sh / Disable-GpuNode.sh)
 ├── proxy_windows.go        # Windows: delegates to PowerShell scripts
 ├── proxy_linux.go          # Linux: reads proxy.conf in Go; changes via Bash (host/system/proxy/Update-Proxy.sh)

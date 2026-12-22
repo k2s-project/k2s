@@ -27,13 +27,13 @@ import (
 func TestRunCommand_RejectsInfraNodeSelectorWithoutSideEffects(t *testing.T) {
 	p := &linuxAddonProvider{installDir: t.TempDir()}
 	for name, cfg := range map[string]AddonRunCommandConfig{
-		"script param":    {AddonName: "metrics", CommandName: "enable", Params: []string{" -InfraNodeSelector 'kubernetes.io/hostname=infra-1'"}},
-		"parameter value": {AddonName: "metrics", CommandName: "enable", ParameterValues: map[string]string{"InfraNodeSelector": "kubernetes.io/hostname=infra-1"}},
+		"script param":    {AddonName: "monitoring", CommandName: "enable", Params: []string{" -InfraNodeSelector 'kubernetes.io/hostname=infra-1'"}},
+		"parameter value": {AddonName: "monitoring", CommandName: "enable", ParameterValues: map[string]string{"InfraNodeSelector": "kubernetes.io/hostname=infra-1"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := p.RunCommand(cfg)
-			if !errors.Is(err, ErrNotSupported) || !strings.Contains(err.Error(), "Windows-hosted") {
-				t.Fatalf("expected NotSupportedError mentioning Windows-hosted clusters, got: %v", err)
+			if !errors.Is(err, ErrNotSupported) || !strings.Contains(err.Error(), "addon 'monitoring' is not available on Linux hosts yet") {
+				t.Fatalf("expected NotSupportedError mentioning the addon without Linux placement, got: %v", err)
 			}
 		})
 	}
@@ -44,6 +44,23 @@ func TestRunCommand_WithoutSelectorIsUnaffected(t *testing.T) {
 	err := p.RunCommand(AddonRunCommandConfig{AddonName: "metrics", CommandName: "update", Params: []string{"-OmitGrafana"}})
 	if !errors.Is(err, ErrNotSupported) || strings.Contains(err.Error(), "infra-node-selector") {
 		t.Fatalf("expected the regular unsupported-command error, got: %v", err)
+	}
+}
+
+func TestStatus_DisabledRegistryAndIngressReportNoProperties(t *testing.T) {
+	original := registryKubectlArgs
+	registryKubectlArgs = func() ([]string, error) { return nil, errors.New("no cluster in this test") }
+	t.Cleanup(func() { registryKubectlArgs = original })
+	p := &linuxAddonProvider{installDir: t.TempDir(), configDir: t.TempDir()}
+
+	for _, name := range []string{"registry", "ingress"} {
+		status, err := p.Status(AddonStatusConfig{Name: name})
+		if err != nil {
+			t.Fatalf("status of %s failed: %v", name, err)
+		}
+		if len(status.Addons) != 1 || status.Addons[0].Name != name || status.Addons[0].Enabled || status.Addons[0].Props != nil {
+			t.Fatalf("expected only the disabled addon %s, got: %+v", name, status.Addons)
+		}
 	}
 }
 

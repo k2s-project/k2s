@@ -7,11 +7,10 @@ package provider
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,10 +47,45 @@ type addonManifest struct {
 	} `yaml:"metadata"`
 }
 
-const (
-	addRegistryScript    = "Add-Registry.sh"
-	removeRegistryScript = "Remove-Registry.sh"
-)
+// linuxAddon is the implementation of an addon on a Linux host.
+type linuxAddon struct {
+	enable  func(p *linuxAddonProvider, cfg AddonEnableConfig) error
+	disable func(p *linuxAddonProvider, cfg AddonDisableConfig) error
+	// status is nil for an addon that reports only whether it is deployed.
+	status func(p *linuxAddonProvider, cfg AddonStatusConfig) AddonStatusInfo
+	// infraNodeSelector is set if enable honours --infra-node-selector.
+	infraNodeSelector bool
+}
+
+// linuxAddons lists the addons that have their own implementation on a Linux host. All other
+// addons use the generic manifest apply of Enable and Disable.
+var linuxAddons = map[string]linuxAddon{
+	"registry": {
+		enable:  (*linuxAddonProvider).enableRegistry,
+		disable: (*linuxAddonProvider).disableRegistry,
+		status:  (*linuxAddonProvider).registryStatus,
+	},
+	"ingress": {
+		enable:  (*linuxAddonProvider).enableIngress,
+		disable: (*linuxAddonProvider).disableIngress,
+		status:  (*linuxAddonProvider).ingressStatus,
+	},
+	gpuNodeAddonName: {
+		enable:  (*linuxAddonProvider).enableGpuNode,
+		disable: (*linuxAddonProvider).disableGpuNode,
+	},
+	autoscalingAddonName: {
+		enable:  (*linuxAddonProvider).enableAutoscaling,
+		disable: (*linuxAddonProvider).disableAutoscaling,
+		status:  statusWhileEnabled(autoscalingAddonName, (*linuxAddonProvider).autoscalingStatus),
+	},
+	metricsAddonName: {
+		enable:            (*linuxAddonProvider).enableMetrics,
+		disable:           (*linuxAddonProvider).disableMetrics,
+		status:            statusWhileEnabled(metricsAddonName, (*linuxAddonProvider).metricsStatus),
+		infraNodeSelector: true,
+	},
+}
 
 func init() {
 	if os.Getenv("KUBECONFIG") == "" {
@@ -77,23 +111,12 @@ func (p *linuxAddonProvider) loadManifest(addonName string) (*addonManifest, err
 func (p *linuxAddonProvider) Enable(cfg AddonEnableConfig) error {
 	slog.Info("[Addon] Enabling addon", "name", cfg.Name, "implementation", cfg.Implementation)
 
-	if err := rejectInfraNodeSelector(cfg.Params, nil); err != nil {
+	if err := rejectInfraNodeSelector(cfg.Name, cfg.Params, nil); err != nil {
 		return err
 	}
 
-	if cfg.Name == "registry" {
-		unlock, err := lockRegistryAddonOperation()
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		return p.enableRegistry(cfg)
-	}
-	if cfg.Name == "ingress" {
-		return p.enableIngress(cfg)
-	}
-	if cfg.Name == gpuNodeAddonName {
-		return p.enableGpuNode(cfg)
+	if addon, ok := linuxAddons[cfg.Name]; ok {
+		return addon.enable(p, cfg)
 	}
 
 	manifestsDir := filepath.Join(p.installDir, "addons", cfg.Name, "manifests")
@@ -136,330 +159,11 @@ func (p *linuxAddonProvider) Enable(cfg AddonEnableConfig) error {
 	return nil
 }
 
-func (p *linuxAddonProvider) enableRegistry(cfg AddonEnableConfig) error {
-	return p.enableRegistryWithOptionsContext(context.Background(), cfg, false)
-}
-
-func (p *linuxAddonProvider) enableRegistryForRestore(ctx context.Context, cfg AddonEnableConfig) error {
-	return p.enableRegistryWithOptionsContext(ctx, cfg, true)
-}
-
-func (p *linuxAddonProvider) enableRegistryWithOptionsContext(ctx context.Context, cfg AddonEnableConfig, deferRollout bool) error {
-	if p.isAddonEnabledInConfig("registry") {
-		return fmt.Errorf("addon 'registry' is already enabled, nothing to do")
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	ingressType := cfg.Params["ingress"]
-	if ingressType != "" && ingressType != "none" {
-		if ingressType != "nginx" && ingressType != "traefik" && ingressType != "nginx-gw" {
-			return fmt.Errorf("ingress implementation '%s' is not supported", ingressType)
-		}
-		if !p.isAddonEnabledInConfig("ingress", ingressType) {
-			if err := p.enableIngressLocked(AddonEnableConfig{Name: "ingress", Implementation: ingressType, ShowOutput: cfg.ShowOutput}); err != nil {
-				return fmt.Errorf("auto-enabling ingress %s for registry failed: %w", ingressType, err)
-			}
-		}
-	}
-
-	// 1. Create storage directory on host
-	if err := runLinuxAddonProcess(ctx, cfg.ShowOutput, "sudo", "mkdir", "-p", "/registry", "/registry/auth", "/registry/repository"); err != nil {
-		return fmt.Errorf("creating registry storage directory failed: %w", err)
-	}
-
-	// 2. Create registry namespace
-	_ = runLinuxAddonProcess(ctx, cfg.ShowOutput, "kubectl", "create", "namespace", "registry")
-
-	// 3. Render registry manifests to a temporary directory without modifying installDir
-	registryManifestsDir := filepath.Join(p.installDir, "addons", "registry", "manifests", "registry")
-	tmpManifestsDir, err := os.MkdirTemp("", "k2s-registry-manifests-*")
-	if err != nil {
-		return fmt.Errorf("creating temp directory for registry manifests: %w", err)
-	}
-	defer os.RemoveAll(tmpManifestsDir)
-
-	entries, err := os.ReadDir(registryManifestsDir)
-	if err != nil {
-		return fmt.Errorf("reading registry manifests dir: %w", err)
-	}
-	storageNode := getNodeName()
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		srcPath := filepath.Join(registryManifestsDir, entry.Name())
-		dstPath := filepath.Join(tmpManifestsDir, entry.Name())
-		data, err := os.ReadFile(srcPath)
-		if err != nil {
-			return fmt.Errorf("reading %s: %w", entry.Name(), err)
-		}
-		if entry.Name() == "persistent-volume.yaml" {
-			data = []byte(strings.Replace(string(data), "__STORAGE_NODE__", storageNode, 1))
-		}
-		if deferRollout && entry.Name() == "statefulset.yaml" {
-			data = []byte(strings.Replace(string(data), "replicas: 1", "replicas: 0", 1))
-		}
-		if err := os.WriteFile(dstPath, data, 0o644); err != nil {
-			return fmt.Errorf("writing rendered %s: %w", entry.Name(), err)
-		}
-	}
-
-	// 4. Apply registry kustomize manifests from temp directory
-	if err := runLinuxAddonProcess(ctx, cfg.ShowOutput, "kubectl", "apply", "-k", tmpManifestsDir); err != nil {
-		return fmt.Errorf("kubectl apply -k registry failed: %w", err)
-	}
-
-	if !deferRollout {
-		// 5. Wait for registry statefulset rollout
-		if err := runLinuxAddonProcess(ctx, cfg.ShowOutput, "kubectl", "rollout", "status", "statefulset/registry", "-n", "registry", "--timeout=180s"); err != nil {
-			return fmt.Errorf("registry rollout failed: %w", err)
-		}
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	// 6. Ensure /etc/hosts has k2s.registry.local pointing to node IP
-	nodeIP := getNodeIPContext(ctx)
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if nodeIP != "" && nodeIP != "127.0.0.1" {
-		setHostEntryContext(ctx, "k2s.registry.local", nodeIP)
-	} else {
-		setHostEntryContext(ctx, "k2s.registry.local", "127.0.0.1")
-	}
-
-	// 7. Update setup.json and configure ingress / nodeport
-	_ = p.addAddonToConfig("registry", "")
-	if err := p.updateRegistryIngressContext(ctx); err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func (p *linuxAddonProvider) enableIngress(cfg AddonEnableConfig) error {
-	unlock, err := lockRegistryAddonOperation()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	return p.enableIngressLocked(cfg)
-}
-
-func (p *linuxAddonProvider) enableIngressLocked(cfg AddonEnableConfig) error {
-	impl := cfg.Implementation
-	if impl == "" {
-		impl = "nginx"
-	}
-
-	// 1. Conflict checks
-	if p.isAddonEnabledInConfig("ingress", impl) {
-		return fmt.Errorf("addon 'ingress %s' is already enabled, nothing to do", impl)
-	}
-	for _, other := range []string{"nginx", "traefik", "nginx-gw"} {
-		if other != impl && p.isAddonEnabledInConfig("ingress", other) {
-			return fmt.Errorf("addon 'ingress %s' is enabled. Disable it first to avoid port conflicts", other)
-		}
-	}
-	if p.isAddonEnabledInConfig("gateway-api") {
-		return fmt.Errorf("addon 'gateway-api' is enabled. Disable it first to avoid port conflicts")
-	}
-
-	omitCertMgr := cfg.Params != nil && (cfg.Params["omitcertmgr"] == "true" || cfg.Params["omit-cert-mgr"] == "true")
-	if !omitCertMgr {
-		_ = p.enableCertManager(cfg.ShowOutput)
-	} else {
-		if impl == "nginx-gw" {
-			fmt.Println("[ingress nginx-gw] WARNING: cert-manager omitted. TLS certificates must be provided manually for HTTPS to function.")
-		} else {
-			fmt.Printf("[ingress %s] Skipping cert-manager installation (--omitCertMgr)\n", impl)
-		}
-	}
-
-	nodeIP := getNodeIP()
-	if nodeIP == "" {
-		nodeIP = "127.0.0.1"
-	}
-
-	switch impl {
-	case "nginx":
-		_ = exec.Command("kubectl", "create", "namespace", "ingress-nginx").Run()
-		manifestFile := filepath.Join(p.installDir, "addons", "ingress", "nginx", "manifests", "ingress-nginx.yaml")
-		cmd := exec.Command("kubectl", "apply", "-f", manifestFile)
-		if cfg.ShowOutput {
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-		}
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("kubectl apply ingress-nginx failed: %w", err)
-		}
-
-		if nodeIP != "127.0.0.1" {
-			patchJson := fmt.Sprintf(`{"spec":{"externalIPs":["%s"]}}`, nodeIP)
-			_ = exec.Command("kubectl", "patch", "svc", "ingress-nginx-controller", "-n", "ingress-nginx", "-p", patchJson).Run()
-		}
-
-		rolloutCmd := exec.Command("kubectl", "rollout", "status", "deployment/ingress-nginx-controller", "-n", "ingress-nginx", "--timeout=180s")
-		if cfg.ShowOutput {
-			rolloutCmd.Stdout = os.Stdout
-			rolloutCmd.Stderr = os.Stderr
-		}
-		if err := rolloutCmd.Run(); err != nil {
-			return fmt.Errorf("ingress controller rollout failed: %w", err)
-		}
-
-		clusterLocal := filepath.Join(p.installDir, "addons", "ingress", "nginx", "manifests", "cluster-local-ingress.yaml")
-		if _, err := os.Stat(clusterLocal); err == nil {
-			_ = exec.Command("kubectl", "apply", "-f", clusterLocal).Run()
-		}
-
-	case "traefik":
-		if err := p.ensureGatewayApiCrds(); err != nil {
-			slog.Warn("[Addon] ensuring gateway-api crds returned error", "error", err)
-		}
-
-		_ = exec.Command("kubectl", "create", "namespace", "ingress-traefik").Run()
-
-		traefikManifestsDir := filepath.Join(p.installDir, "addons", "ingress", "traefik", "manifests")
-		cmd := exec.Command("kubectl", "apply", "-k", traefikManifestsDir)
-		if cfg.ShowOutput {
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-		}
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("kubectl apply traefik manifests failed: %w", err)
-		}
-
-		if nodeIP != "127.0.0.1" {
-			patchSvcJson := fmt.Sprintf(`{"spec":{"externalIPs":["%s"]}}`, nodeIP)
-			_ = exec.Command("kubectl", "patch", "svc", "traefik", "-n", "ingress-traefik", "-p", patchSvcJson).Run()
-
-			patchDepJson := fmt.Sprintf(`[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--providers.kubernetesIngress.ingressEndpoint"},{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--providers.kubernetesIngress.ingressEndpoint.ip=%s"}]`, nodeIP)
-			_ = exec.Command("kubectl", "patch", "deployment", "traefik", "-n", "ingress-traefik", "--type=json", "-p", patchDepJson).Run()
-		}
-
-		rolloutCmd := exec.Command("kubectl", "rollout", "status", "deployment/traefik", "-n", "ingress-traefik", "--timeout=180s")
-		if cfg.ShowOutput {
-			rolloutCmd.Stdout = os.Stdout
-			rolloutCmd.Stderr = os.Stderr
-		}
-		if err := rolloutCmd.Run(); err != nil {
-			return fmt.Errorf("traefik rollout failed: %w", err)
-		}
-
-		clusterLocal := filepath.Join(p.installDir, "addons", "ingress", "traefik", "manifests", "cluster-local-ingress.yaml")
-		if _, err := os.Stat(clusterLocal); err == nil {
-			_ = exec.Command("kubectl", "apply", "-f", clusterLocal).Run()
-		}
-
-	case "nginx-gw":
-		if err := p.ensureGatewayApiCrds(); err != nil {
-			slog.Warn("[Addon] ensuring gateway-api crds returned error", "error", err)
-		}
-
-		ngfCrdsDir := filepath.Join(p.installDir, "addons", "ingress", "nginx-gw", "manifests", "crds")
-		var crdErr error
-		for attempt := 0; attempt < 3; attempt++ {
-			cmdCrds := exec.Command("kubectl", "apply", "--server-side", "--force-conflicts", "--request-timeout=30s", "-f", ngfCrdsDir)
-			if cfg.ShowOutput {
-				cmdCrds.Stdout = os.Stdout
-				cmdCrds.Stderr = os.Stderr
-			}
-			if err := cmdCrds.Run(); err == nil {
-				crdErr = nil
-				break
-			} else {
-				crdErr = err
-				time.Sleep(2 * time.Second)
-			}
-		}
-		if crdErr != nil {
-			return fmt.Errorf("applying nginx-gw crds failed: %w", crdErr)
-		}
-		_ = exec.Command("kubectl", "wait", "--for=condition=Established", "crd/nginxproxies.gateway.nginx.org", "--timeout=60s").Run()
-
-		_ = exec.Command("kubectl", "create", "namespace", "nginx-gw").Run()
-
-		ngfManifestsDir := filepath.Join(p.installDir, "addons", "ingress", "nginx-gw", "manifests")
-		cmd := exec.Command("kubectl", "apply", "-k", ngfManifestsDir)
-		if cfg.ShowOutput {
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-		}
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("kubectl apply nginx-gw manifests failed: %w", err)
-		}
-
-		proxyTmpl := filepath.Join(p.installDir, "addons", "ingress", "nginx-gw", "manifests", "nginxproxy.yaml")
-		proxyBytes, err := os.ReadFile(proxyTmpl)
-		if err == nil {
-			renderedProxy := strings.ReplaceAll(string(proxyBytes), "__CONTROL_PLANE_IP__", nodeIP)
-			applyProxyCmd := exec.Command("kubectl", "apply", "--server-side", "--force-conflicts", "-f", "-")
-			applyProxyCmd.Stdin = strings.NewReader(renderedProxy)
-			if err := applyProxyCmd.Run(); err != nil {
-				slog.Warn("[Addon] applying nginxproxy.yaml returned error", "error", err)
-			}
-		}
-
-		rolloutCmd := exec.Command("kubectl", "rollout", "status", "deployment/nginx-gw-controller", "-n", "nginx-gw", "--timeout=180s")
-		if cfg.ShowOutput {
-			rolloutCmd.Stdout = os.Stdout
-			rolloutCmd.Stderr = os.Stderr
-		}
-		if err := rolloutCmd.Run(); err != nil {
-			return fmt.Errorf("nginx-gw rollout failed: %w", err)
-		}
-
-		_ = ensureTlsSecret("nginx-gw", "k2s-cluster-local-tls", "k2s.cluster.local")
-		_ = ensureTlsSecret("nginx-gw", "k2s-registry-local-tls", "k2s.registry.local")
-
-		if !omitCertMgr {
-			certFile := filepath.Join(p.installDir, "addons", "ingress", "nginx-gw", "manifests", "k2s-cluster-local-tls-certificate.yaml")
-			_ = exec.Command("kubectl", "apply", "-f", certFile).Run()
-		}
-
-		clusterLocal := filepath.Join(p.installDir, "addons", "ingress", "nginx-gw", "manifests", "cluster-local-nginx-gw.yaml")
-		if _, err := os.Stat(clusterLocal); err == nil {
-			_ = exec.Command("kubectl", "apply", "--server-side", "--force-conflicts", "-f", clusterLocal).Run()
-		}
-
-	default:
-		return fmt.Errorf("ingress implementation '%s' is not supported", impl)
-	}
-
-	setHostEntry("k2s.cluster.local", nodeIP)
-	configureClusterLocalDns()
-	if err := p.addAddonToConfig("ingress", impl); err != nil {
-		return err
-	}
-	if err := p.setAddonOptionInConfig("ingress", impl, "OmitCertMgr", omitCertMgr); err != nil {
-		return err
-	}
-	_ = p.updateRegistryIngress()
-
-	return nil
-}
-
 func (p *linuxAddonProvider) Disable(cfg AddonDisableConfig) error {
 	slog.Info("[Addon] Disabling addon", "name", cfg.Name, "implementation", cfg.Implementation)
 
-	if cfg.Name == "registry" {
-		unlock, err := lockRegistryAddonOperation()
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		return p.disableRegistryLocked(cfg)
-	}
-	if cfg.Name == "ingress" {
-		return p.disableIngress(cfg)
-	}
-	if cfg.Name == gpuNodeAddonName {
-		return p.disableGpuNode(cfg)
+	if addon, ok := linuxAddons[cfg.Name]; ok {
+		return addon.disable(p, cfg)
 	}
 
 	manifestsDir := filepath.Join(p.installDir, "addons", cfg.Name, "manifests")
@@ -473,195 +177,6 @@ func (p *linuxAddonProvider) Disable(cfg AddonDisableConfig) error {
 
 	slog.Info("[Addon] Addon disabled", "name", cfg.Name)
 	return nil
-}
-
-func (p *linuxAddonProvider) disableRegistryLocked(cfg AddonDisableConfig) error {
-	if !p.isAddonEnabledInConfig("registry") && !isAddonDeployed("registry") {
-		return fmt.Errorf("addon 'registry' is already disabled, nothing to do")
-	}
-
-	// Delete ingress manifests for all 3 controllers + nodeport
-	_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"), "--ignore-not-found").Run()
-	_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"), "--ignore-not-found").Run()
-	_ = exec.Command("kubectl", "delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"), "--ignore-not-found").Run()
-	_ = exec.Command("kubectl", "delete", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"), "--ignore-not-found").Run()
-
-	registryManifestsDir := filepath.Join(p.installDir, "addons", "registry", "manifests", "registry")
-	_ = exec.Command("kubectl", "delete", "-k", registryManifestsDir, "--ignore-not-found").Run()
-	_ = exec.Command("kubectl", "delete", "namespace", "registry", "--ignore-not-found").Run()
-
-	if cfg.Params != nil && (cfg.Params["deleteimages"] == "true" || cfg.Params["delete-images"] == "true" || cfg.Params["d"] == "true") {
-		_ = exec.Command("sudo", "rm", "-rf", "/registry").Run()
-	}
-
-	// Remove host entry from /etc/hosts
-	removeHostEntry("k2s.registry.local")
-
-	// Remove registries via Remove-Registry.sh
-	if _, err := os.Stat(p.registryScript(removeRegistryScript)); err == nil {
-		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local:30500")
-		p.runRegistryScript(removeRegistryScript, "--registry", "k2s.registry.local")
-	}
-
-	// Update setup.json
-	_ = p.removeAddonFromConfig("registry", "")
-	_ = p.removeRegistryFromConfig("k2s.registry.local:30500")
-	_ = p.removeRegistryFromConfig("k2s.registry.local")
-
-	return nil
-}
-
-func (p *linuxAddonProvider) disableIngress(cfg AddonDisableConfig) error {
-	unlock, err := lockRegistryAddonOperation()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	return p.disableIngressLocked(cfg)
-}
-
-func (p *linuxAddonProvider) disableIngressLocked(cfg AddonDisableConfig) error {
-	impl := cfg.Implementation
-	if impl == "" {
-		impl = "nginx"
-	}
-
-	nsName := "ingress-nginx"
-	switch impl {
-	case "traefik":
-		nsName = "ingress-traefik"
-	case "nginx-gw":
-		nsName = "nginx-gw"
-	}
-
-	if !p.isAddonEnabledInConfig("ingress", impl) && !isAddonDeployed(nsName) {
-		return fmt.Errorf("addon 'ingress %s' is already disabled, nothing to do", impl)
-	}
-
-	removeHostEntry("k2s.cluster.local")
-
-	switch impl {
-	case "nginx":
-		clusterLocal := filepath.Join(p.installDir, "addons", "ingress", "nginx", "manifests", "cluster-local-ingress.yaml")
-		_ = exec.Command("kubectl", "delete", "-f", clusterLocal, "--ignore-not-found").Run()
-		manifestFile := filepath.Join(p.installDir, "addons", "ingress", "nginx", "manifests", "ingress-nginx.yaml")
-		_ = exec.Command("kubectl", "delete", "-f", manifestFile, "--ignore-not-found").Run()
-		_ = exec.Command("kubectl", "delete", "namespace", "ingress-nginx", "--ignore-not-found").Run()
-
-	case "traefik":
-		clusterLocal := filepath.Join(p.installDir, "addons", "ingress", "traefik", "manifests", "cluster-local-ingress.yaml")
-		_ = exec.Command("kubectl", "delete", "-f", clusterLocal, "--ignore-not-found").Run()
-		traefikManifestsDir := filepath.Join(p.installDir, "addons", "ingress", "traefik", "manifests")
-		_ = exec.Command("kubectl", "delete", "-k", traefikManifestsDir, "--ignore-not-found").Run()
-		_ = exec.Command("kubectl", "delete", "namespace", "ingress-traefik", "--ignore-not-found").Run()
-		_ = p.deleteGatewayApiCrds()
-
-	case "nginx-gw":
-		clusterLocal := filepath.Join(p.installDir, "addons", "ingress", "nginx-gw", "manifests", "cluster-local-nginx-gw.yaml")
-		_ = exec.Command("kubectl", "delete", "-f", clusterLocal, "--ignore-not-found").Run()
-		certFile := filepath.Join(p.installDir, "addons", "ingress", "nginx-gw", "manifests", "k2s-cluster-local-tls-certificate.yaml")
-		_ = exec.Command("kubectl", "delete", "-f", certFile, "--ignore-not-found").Run()
-		ngfManifestsDir := filepath.Join(p.installDir, "addons", "ingress", "nginx-gw", "manifests")
-		_ = exec.Command("kubectl", "delete", "-k", ngfManifestsDir, "--ignore-not-found").Run()
-		ngfCrdsDir := filepath.Join(p.installDir, "addons", "ingress", "nginx-gw", "manifests", "crds")
-		_ = exec.Command("kubectl", "delete", "-f", ngfCrdsDir, "--ignore-not-found").Run()
-		_ = exec.Command("kubectl", "delete", "namespace", "nginx-gw", "--ignore-not-found").Run()
-		_ = p.deleteGatewayApiCrds()
-	}
-
-	_ = p.removeAddonFromConfig("ingress", impl)
-	_ = p.disableCertManager()
-	_ = p.updateRegistryIngress()
-
-	return nil
-}
-
-func (p *linuxAddonProvider) registryScript(name string) string {
-	return filepath.Join(p.installDir, "lib", "scripts", "linux", "debian", "host", "image", "registry", name)
-}
-
-// runRegistryScript is best-effort: the script logs to the K2s log file itself, so only the failure is noted here.
-func (p *linuxAddonProvider) runRegistryScript(name string, args ...string) {
-	if err := bash.NewScript(p.registryScript(name)).WithArgs(args...).Exec(); err != nil {
-		slog.Warn("[Addon] Registry script failed", "script", name, "error", err)
-	}
-}
-
-func (p *linuxAddonProvider) updateRegistryIngress() error {
-	return p.updateRegistryIngressContext(context.Background())
-}
-
-func (p *linuxAddonProvider) updateRegistryIngressContext(ctx context.Context) error {
-	if !p.isAddonEnabledInConfig("registry") && !isAddonDeployed("registry") {
-		return nil
-	}
-	run := func(args ...string) error {
-		return runLinuxAddonProcess(ctx, false, "kubectl", args...)
-	}
-	script := func(name string, args ...string) error {
-		err := runLinuxAddonProcess(ctx, false, "bash", append([]string{p.registryScript(name)}, args...)...)
-		if err != nil {
-			slog.Warn("[Addon] Registry script failed", "script", name, "error", err)
-		}
-		return err
-	}
-
-	if p.isAddonEnabledInConfig("ingress", "nginx") {
-		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"), "--ignore-not-found")
-		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"), "--ignore-not-found")
-		_ = run("delete", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"), "--ignore-not-found")
-
-		_ = run("apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"))
-
-		_ = script(removeRegistryScript, "--registry", "k2s.registry.local:30500")
-		_ = script(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
-
-		_ = p.removeRegistryFromConfig("k2s.registry.local:30500")
-		_ = p.addRegistryToConfig("k2s.registry.local")
-	} else if p.isAddonEnabledInConfig("ingress", "traefik") {
-		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"), "--ignore-not-found")
-		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"), "--ignore-not-found")
-		_ = run("delete", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"), "--ignore-not-found")
-
-		_ = run("apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"))
-
-		_ = script(removeRegistryScript, "--registry", "k2s.registry.local:30500")
-		_ = script(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
-
-		_ = p.removeRegistryFromConfig("k2s.registry.local:30500")
-		_ = p.addRegistryToConfig("k2s.registry.local")
-	} else if p.isAddonEnabledInConfig("ingress", "nginx-gw") {
-		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"), "--ignore-not-found")
-		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"), "--ignore-not-found")
-		_ = run("delete", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"), "--ignore-not-found")
-
-		_ = ensureTlsSecretContext(ctx, "nginx-gw", "k2s-registry-local-tls", "k2s.registry.local")
-		certFile := filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw", "k2s-registry-local-tls-certificate.yaml")
-		if isCertManagerReadyContext(ctx) {
-			_ = run("apply", "-f", certFile)
-		}
-
-		_ = run("apply", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"))
-
-		_ = script(removeRegistryScript, "--registry", "k2s.registry.local:30500")
-		_ = script(addRegistryScript, "--registry", "k2s.registry.local", "--plain-http")
-
-		_ = p.removeRegistryFromConfig("k2s.registry.local:30500")
-		_ = p.addRegistryToConfig("k2s.registry.local")
-	} else {
-		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx"), "--ignore-not-found")
-		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-traefik"), "--ignore-not-found")
-		_ = run("delete", "-k", filepath.Join(p.installDir, "addons", "registry", "manifests", "ingress-nginx-gw"), "--ignore-not-found")
-
-		_ = run("apply", "-f", filepath.Join(p.installDir, "addons", "registry", "manifests", "registry", "service-nodeport.yaml"))
-
-		_ = script(removeRegistryScript, "--registry", "k2s.registry.local")
-		_ = script(addRegistryScript, "--registry", "k2s.registry.local:30500", "--plain-http")
-
-		_ = p.removeRegistryFromConfig("k2s.registry.local")
-		_ = p.addRegistryToConfig("k2s.registry.local:30500")
-	}
-	return ctx.Err()
 }
 
 func ensureTlsSecret(namespace, secretName, commonName string) error {
@@ -709,38 +224,6 @@ func ensureTlsSecretContext(ctx context.Context, namespace, secretName, commonNa
 		fmt.Sprintf("--cert=%s", certPath),
 		fmt.Sprintf("--key=%s", keyPath),
 	)...)
-}
-
-func (p *linuxAddonProvider) ensureGatewayApiCrds() error {
-	crdFile := filepath.Join(p.installDir, "addons", "common", "manifests", "crds", "gateway-crds", "gateway-api-v1.4.1.yaml")
-	var applyErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		cmd := exec.Command("kubectl", "apply", "--server-side", "--force-conflicts", "--request-timeout=30s", "-f", crdFile)
-		if err := cmd.Run(); err == nil {
-			applyErr = nil
-			break
-		} else {
-			applyErr = err
-			time.Sleep(2 * time.Second)
-		}
-	}
-	if applyErr != nil {
-		return fmt.Errorf("applying gateway-api crds: %w", applyErr)
-	}
-	waitCmd := exec.Command("kubectl", "wait", "--for=condition=Established", "crd/gateways.gateway.networking.k8s.io", "--timeout=60s")
-	_ = waitCmd.Run()
-	return nil
-}
-
-func (p *linuxAddonProvider) deleteGatewayApiCrds() error {
-	if p.isAddonEnabledInConfig("ingress", "traefik") ||
-		p.isAddonEnabledInConfig("ingress", "nginx-gw") ||
-		p.isAddonEnabledInConfig("gateway-api") {
-		return nil
-	}
-	crdFile := filepath.Join(p.installDir, "addons", "common", "manifests", "crds", "gateway-crds", "gateway-api-v1.4.1.yaml")
-	_ = exec.Command("kubectl", "delete", "-f", crdFile, "--ignore-not-found").Run()
-	return nil
 }
 
 func (p *linuxAddonProvider) enableCertManager(showOutput bool) error {
@@ -835,13 +318,6 @@ func isCaRootSecretAvailable() bool {
 	return err == nil && len(strings.TrimSpace(string(out))) > 0
 }
 
-func configureClusterLocalDns() {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	_ = exec.CommandContext(ctx, "resolvectl", "dns", "cni0", "172.21.0.10").Run()
-	_ = exec.CommandContext(ctx, "resolvectl", "domain", "cni0", "~cluster.local").Run()
-}
-
 func (p *linuxAddonProvider) List(_ AddonListConfig) (*AddonListResult, error) {
 	slog.Debug("[Addon] Listing addons")
 
@@ -880,178 +356,12 @@ func (p *linuxAddonProvider) List(_ AddonListConfig) (*AddonListResult, error) {
 }
 
 func (p *linuxAddonProvider) Status(cfg AddonStatusConfig) (*AddonStatusResult, error) {
-	result := &AddonStatusResult{}
-	nodeIP := getNodeIP()
-
-	targetAddon := cfg.Name
-	impl := ""
-	if cfg.Directory != "" {
-		base := filepath.Base(cfg.Directory)
-		if base == "traefik" || base == "nginx" || base == "nginx-gw" {
-			impl = base
-		}
-	}
-
-	if targetAddon == "registry" {
-		enabled := p.isAddonEnabledInConfig("registry")
-		info := AddonStatusInfo{
-			Name:    "registry",
-			Enabled: enabled,
-		}
-
-		if enabled {
-			podRunning := false
-			out, err := exec.Command("kubectl", "get", "statefulset", "registry", "-n", "registry", "-o", "jsonpath={.status.readyReplicas}").Output()
-			if err == nil && strings.TrimSpace(string(out)) != "" && strings.TrimSpace(string(out)) != "0" {
-				podRunning = true
-			}
-			msgPod := "The registry pod is not working"
-			if podRunning {
-				msgPod = "The registry pod is working"
-			}
-			info.Props = append(info.Props, AddonStatusProp{
-				Name:    "IsRegistryPodRunning",
-				Value:   podRunning,
-				Okay:    &podRunning,
-				Message: &msgPod,
-			})
-
-			reachable := false
-			regHost := "k2s.registry.local:30500"
-			client := &http.Client{
-				Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
-				Timeout:   5 * time.Second,
-			}
-			for _, u := range []string{"https://k2s.registry.local/v2/", "http://k2s.registry.local:30500/v2/", "http://127.0.0.1:30500/v2/"} {
-				resp, err := client.Get(u)
-				if err == nil && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnauthorized) {
-					reachable = true
-					regHost = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSuffix(u, "/v2/"), "http://"), "https://")
-					resp.Body.Close()
-					break
-				}
-			}
-			msgReach := "The registry is not reachable"
-			if reachable {
-				msgReach = fmt.Sprintf("The registry '%s' is reachable", regHost)
-			}
-			info.Props = append(info.Props, AddonStatusProp{
-				Name:    "IsRegistryReachable",
-				Value:   reachable,
-				Okay:    &reachable,
-				Message: &msgReach,
-			})
-		}
-		result.Addons = append(result.Addons, info)
-		return result, nil
-	}
-
-	if targetAddon == "ingress" {
-		if impl == "" {
-			impl = "nginx"
-		}
-		enabled := p.isAddonEnabledInConfig("ingress", impl)
-		info := AddonStatusInfo{
-			Name:    "ingress",
-			Enabled: enabled,
-		}
-
-		if enabled {
-			controllerRunning := false
-			extIpMatches := false
-			depName := "ingress-nginx-controller"
-			depNs := "ingress-nginx"
-			svcName := "ingress-nginx-controller"
-			svcNs := "ingress-nginx"
-			propRunningName := "IsIngressNginxRunning"
-			msgRunningTrue := "The nginx ingress controller is working"
-			msgRunningFalse := "The nginx ingress controller is not working"
-			msgExtIpTrue := fmt.Sprintf("The external IP for ingress-nginx service is set to %s", nodeIP)
-			msgExtIpFalse := "The external IP for ingress-nginx service is not set properly"
-
-			switch impl {
-			case "traefik":
-				depName = "traefik"
-				depNs = "ingress-traefik"
-				svcName = "traefik"
-				svcNs = "ingress-traefik"
-				propRunningName = "IsTraefikRunning"
-				msgRunningTrue = "The traefik ingress controller is working"
-				msgRunningFalse = "The traefik ingress controller is not working"
-				msgExtIpTrue = fmt.Sprintf("The external IP for traefik service is set to %s", nodeIP)
-				msgExtIpFalse = "The external IP for traefik service is not set properly"
-			case "nginx-gw":
-				depName = "nginx-gw-controller"
-				depNs = "nginx-gw"
-				svcName = "nginx-cluster-local-nginx-gw"
-				svcNs = "nginx-gw"
-				propRunningName = "IsNginxGatewayRunning"
-				msgRunningTrue = "The nginx gateway fabric controller is working"
-				msgRunningFalse = "The nginx gateway fabric controller is not working"
-				msgExtIpTrue = fmt.Sprintf("The external IP for nginx-gw service is set to %s", nodeIP)
-				msgExtIpFalse = "The external IP for nginx-gw service is not set properly"
-			}
-
-			out, err := exec.Command("kubectl", "get", "deployment", depName, "-n", depNs, "-o", "jsonpath={.status.readyReplicas}").Output()
-			if err == nil && strings.TrimSpace(string(out)) != "" && strings.TrimSpace(string(out)) != "0" {
-				controllerRunning = true
-			}
-			msgRunning := msgRunningFalse
-			if controllerRunning {
-				msgRunning = msgRunningTrue
-			}
-			info.Props = append(info.Props, AddonStatusProp{
-				Name:    propRunningName,
-				Value:   controllerRunning,
-				Okay:    &controllerRunning,
-				Message: &msgRunning,
-			})
-
-			outSvc, err := exec.Command("kubectl", "get", "service", svcName, "-n", svcNs, "-o", "jsonpath={.spec.externalIPs[0]}").Output()
-			if err == nil && strings.Trim(strings.TrimSpace(string(outSvc)), "\"") == nodeIP {
-				extIpMatches = true
-			}
-			msgExtIp := msgExtIpFalse
-			if extIpMatches {
-				msgExtIp = msgExtIpTrue
-			}
-			info.Props = append(info.Props, AddonStatusProp{
-				Name:    "IsExternalIPSet",
-				Value:   extIpMatches,
-				Okay:    &extIpMatches,
-				Message: &msgExtIp,
-			})
-
-			cmReady := isCertManagerReady()
-			msgCm := "The cert-manager is not installed (omitted during addon enablement)."
-			if cmReady {
-				msgCm = "The cert-manager API is ready"
-			}
-			info.Props = append(info.Props, AddonStatusProp{
-				Name:    "IsCertManagerAvailable",
-				Value:   cmReady,
-				Okay:    &cmReady,
-				Message: &msgCm,
-			})
-
-			caReady := isCaRootSecretAvailable()
-			msgCa := "The CA root certificate is not available (cert-manager was omitted)."
-			if caReady {
-				msgCa = "The CA root certificate is available"
-			}
-			info.Props = append(info.Props, AddonStatusProp{
-				Name:    "IsCaRootCertificateAvailable",
-				Value:   caReady,
-				Okay:    &caReady,
-				Message: &msgCa,
-			})
-		}
-
-		result.Addons = append(result.Addons, info)
-		return result, nil
+	if addon, ok := linuxAddons[cfg.Name]; ok && addon.status != nil {
+		return &AddonStatusResult{Addons: []AddonStatusInfo{addon.status(p, cfg)}}, nil
 	}
 
 	// Fallback to List for any other addon
+	result := &AddonStatusResult{}
 	list, err := p.List(AddonListConfig{})
 	if err != nil {
 		return nil, err
@@ -1067,6 +377,17 @@ func (p *linuxAddonProvider) Status(cfg AddonStatusConfig) (*AddonStatusResult, 
 		result.Addons = append(result.Addons, info)
 	}
 	return result, nil
+}
+
+// statusWhileEnabled reports the status properties of an addon while setup.json records it as enabled.
+func statusWhileEnabled(addonName string, props func(p *linuxAddonProvider) []AddonStatusProp) func(*linuxAddonProvider, AddonStatusConfig) AddonStatusInfo {
+	return func(p *linuxAddonProvider, _ AddonStatusConfig) AddonStatusInfo {
+		info := AddonStatusInfo{Name: addonName, Enabled: p.isAddonEnabledInConfig(addonName)}
+		if info.Enabled {
+			info.Props = props(p)
+		}
+		return info
+	}
 }
 
 // Export runs Export-Addon.sh, the native Linux counterpart of addons/Export.ps1: it writes the addons
@@ -1173,10 +494,80 @@ func (p *linuxAddonProvider) setupConfigDir() string {
 	return host.K2sConfigDir()
 }
 
+const (
+	addonApplyTimeout  = 5 * time.Minute
+	addonDeleteTimeout = 5 * time.Minute
+	addonStatusTimeout = 30 * time.Second
+	// addonWaitGrace lets kubectl report its own --timeout before the call is cancelled.
+	addonWaitGrace = 15 * time.Second
+)
+
+// addonKubectl runs kubectl for the implementation of an addon and returns its standard output;
+// standard error is part of the returned error.
+func (p *linuxAddonProvider) addonKubectl(timeout time.Duration, showOutput bool, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	out, err := linuxAddonCommandOutputWithContext(ctx, "kubectl", args...)
+	if text := strings.TrimSpace(string(out)); showOutput && text != "" {
+		p.writeStdOut(text)
+	}
+	return string(out), err
+}
+
+func (p *linuxAddonProvider) writeStdOut(message string) {
+	if p.stdWriter != nil {
+		p.stdWriter.WriteStdOut(message)
+	}
+}
+
+// waitForAddonDeployments waits until the deployments are rolled out. The timeout covers all of them.
+func (p *linuxAddonProvider) waitForAddonDeployments(namespace string, timeout time.Duration, showOutput bool, deployments ...string) error {
+	deadline := time.Now().Add(timeout)
+	for _, deployment := range deployments {
+		remaining := max(time.Until(deadline), time.Second)
+		kubectlTimeout := fmt.Sprintf("--timeout=%ds", int(math.Ceil(remaining.Seconds())))
+		if _, err := p.addonKubectl(remaining+addonWaitGrace, showOutput, "rollout", "status", "deployment/"+deployment, "-n", namespace, kubectlTimeout); err != nil {
+			return fmt.Errorf("deployment '%s' in namespace '%s' did not become ready: %w", deployment, namespace, err)
+		}
+	}
+	return nil
+}
+
+// addonNamespaceHasPods reports whether an addon is deployed although setup.json does not record it,
+// e.g. after it was applied by the generic manifest apply of an earlier version.
+func (p *linuxAddonProvider) addonNamespaceHasPods(namespace string) bool {
+	out, err := p.addonKubectl(defaultKubeTimeout, false, "get", "pods", "-n", namespace, "-o", "name")
+	return err == nil && strings.TrimSpace(out) != ""
+}
+
+// writeRenderedAddonManifest writes a rendered manifest to a temporary file for kubectl. The
+// returned function removes the file.
+func writeRenderedAddonManifest(content []byte) (string, func(), error) {
+	file, err := os.CreateTemp("", "k2s-addon-*.yaml")
+	if err != nil {
+		return "", nil, err
+	}
+	remove := func() { _ = os.Remove(file.Name()) }
+	if _, err := file.Write(content); err != nil {
+		_ = file.Close()
+		remove()
+		return "", nil, err
+	}
+	if err := file.Close(); err != nil {
+		remove()
+		return "", nil, err
+	}
+	return file.Name(), remove, nil
+}
+
 func (p *linuxAddonProvider) RunCommand(cfg AddonRunCommandConfig) error {
 	params := parsePsParams(cfg.Params)
-	if err := rejectInfraNodeSelector(params, cfg.ParameterValues); err != nil {
+	if err := rejectInfraNodeSelector(cfg.AddonName, params, cfg.ParameterValues); err != nil {
 		return err
+	}
+	if selector := cfg.ParameterValues["InfraNodeSelector"]; selector != "" {
+		params[infraNodeSelectorParam] = selector
 	}
 	switch cfg.CommandName {
 	case "enable":
@@ -1199,13 +590,17 @@ func (p *linuxAddonProvider) RunCommand(cfg AddonRunCommandConfig) error {
 	}
 }
 
-// rejectInfraNodeSelector fails before any side effect because selector placement is Windows-hosted only.
-func rejectInfraNodeSelector(params, parameterValues map[string]string) error {
-	if params["infranodeselector"] == "" && parameterValues["InfraNodeSelector"] == "" {
+// rejectInfraNodeSelector fails before any side effect for addons whose Linux implementation does
+// not place its workloads yet.
+func rejectInfraNodeSelector(addonName string, params, parameterValues map[string]string) error {
+	if params[infraNodeSelectorParam] == "" && parameterValues["InfraNodeSelector"] == "" {
 		return nil
 	}
-	return NotSupportedError("infra-node-selector",
-		"infrastructure node selector placement is supported on Windows-hosted clusters only; remove --infra-node-selector")
+	if linuxAddons[addonName].infraNodeSelector {
+		return nil
+	}
+	return NotSupportedError("infra-node-selector", fmt.Sprintf(
+		"infrastructure node selector placement of addon '%s' is not available on Linux hosts yet; remove --infra-node-selector", addonName))
 }
 
 func parsePsParams(params []string) map[string]string {
@@ -1402,72 +797,6 @@ func (p *linuxAddonProvider) removeAddonFromConfig(addonName string, impl ...str
 	}
 
 	(*cfgMap)["EnabledAddons"] = addons
-	return kjson.ToFile(configPath, cfgMap)
-}
-
-func (p *linuxAddonProvider) addRegistryToConfig(registry string) error {
-	configDir := p.configDir
-	if configDir == "" {
-		configDir = host.K2sConfigDir()
-	}
-	configPath := filepath.Join(configDir, definitions.K2sRuntimeConfigFileName)
-	cfgMap, err := kjson.FromFile[map[string]any](configPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("loading setup config: %w", err)
-	}
-
-	var registries []any
-	if rawRegs, ok := (*cfgMap)["Registries"]; ok && rawRegs != nil {
-		if list, ok := rawRegs.([]any); ok {
-			registries = append(registries, list...)
-		}
-	}
-
-	exists := false
-	for _, r := range registries {
-		if s, ok := r.(string); ok && s == registry {
-			exists = true
-			break
-		}
-	}
-	if !exists {
-		registries = append(registries, registry)
-	}
-
-	(*cfgMap)["Registries"] = registries
-	return kjson.ToFile(configPath, cfgMap)
-}
-
-func (p *linuxAddonProvider) removeRegistryFromConfig(registry string) error {
-	configDir := p.configDir
-	if configDir == "" {
-		configDir = host.K2sConfigDir()
-	}
-	configPath := filepath.Join(configDir, definitions.K2sRuntimeConfigFileName)
-	cfgMap, err := kjson.FromFile[map[string]any](configPath)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("loading setup config: %w", err)
-	}
-
-	var registries []any
-	if rawRegs, ok := (*cfgMap)["Registries"]; ok && rawRegs != nil {
-		if list, ok := rawRegs.([]any); ok {
-			for _, r := range list {
-				if s, ok := r.(string); ok && s == registry {
-					continue
-				}
-				registries = append(registries, r)
-			}
-		}
-	}
-
-	(*cfgMap)["Registries"] = registries
 	return kjson.ToFile(configPath, cfgMap)
 }
 

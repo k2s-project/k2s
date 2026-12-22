@@ -225,6 +225,16 @@ grep -Fq 'No image with ID 0123456789ab was found on this node' "$TEST_DIR/outpu
 expect_calls 'crictl inspecti 0123456789ab'
 pass 'tags a containerd image given by its ID under its first name, and reports an unknown ID'
 
+image_tags='k2s.registry.local/app:1 docker.io/library/app:1'
+run_script containerd Push-Image.sh -i 0123456789ab
+expect_calls 'crictl inspecti 0123456789ab' "nerdctl -n k8s.io push k2s.registry.local/app:1$with_credentials"
+image_tags=''
+: > "$CALLS"
+must_fail env K2S_LINUX_RUNTIME=containerd bash "$IMAGE_DIR/Push-Image.sh" -i 0123456789ab
+grep -Fq 'No image with ID 0123456789ab and a name to push it to was found on this node' "$TEST_DIR/output"
+expect_calls 'crictl inspecti 0123456789ab'
+pass 'pushes a containerd image given by its ID under its first name, and reports an unknown ID'
+
 context="$TEST_DIR/context"
 mkdir -p "$context"
 printf 'FROM scratch\n' > "$context/Dockerfile"

@@ -1241,6 +1241,21 @@ func shSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// containerdNodeProxyEnv exports the proxy of the containerd service of a node. nerdctl contacts a registry from its own
+// process and reads no proxy setting of the node by itself.
+const containerdNodeProxyEnv = `if [ -r /etc/systemd/system/containerd.service.d/http-proxy.conf ]; then while IFS= read -r a; do export "$a"; done < <(sed -n "s/^Environment=.\\(.*\\).$/\\1/p" /etc/systemd/system/containerd.service.d/http-proxy.conf | grep -iE "^(https?|no)_proxy=" || true); fi; `
+
+// remoteNerdctlCommand returns the command that runs nerdctl on the image store of the kubelet of a remote containerd node,
+// with the registry credentials and the proxy of the node. Arguments that the calling shell expands can follow it.
+func remoteNerdctlCommand(args ...string) string {
+	quoted := make([]string, 0, len(args))
+	for _, arg := range args {
+		quoted = append(quoted, shSingleQuote(arg))
+	}
+	script := containerdNodeProxyEnv + "DOCKER_CONFIG=" + defaultContainersAuthDir + ` exec nerdctl -n k8s.io "$@"`
+	return "sudo bash -c " + shSingleQuote(script) + " _ " + strings.Join(quoted, " ")
+}
+
 // containerdArchiveNamePatterns returns the names that 'ctr images import' gives the images of an archive as the
 // alternatives of a shell case pattern, or "" for an archive without names. A name that is only a tag matches the
 // 'import-<date>:<tag>' that ctr stores for it.
@@ -1483,8 +1498,8 @@ func (p *linuxImageProvider) exportRemoteLinuxImage(ctx context.Context, node cl
 			exportRef = ref
 		}
 		cmd = fmt.Sprintf(
-			`img=%s; if ! sudo ctr -n k8s.io images check "name==$img" 2>/dev/null | grep -q '[[:space:]]complete[[:space:]]'; then digest=$(sudo ctr -n k8s.io images ls "name==$img" 2>/dev/null | awk 'NR==2 { print $3 }'); repo=${img%%%%@*}; case ${repo##*/} in *:*) repo=${repo%%:*} ;; esac; [ -n "$digest" ] && sudo DOCKER_CONFIG=%s nerdctl -n k8s.io pull --unpack=false -q "$repo@$digest" >/dev/null 2>&1 || true; fi; sudo ctr -n k8s.io images export --platform "linux/$(dpkg --print-architecture)" %s "$img" && sudo chmod 644 %s`,
-			shSingleQuote(exportRef), defaultContainersAuthDir, shSingleQuote(remoteTar), shSingleQuote(remoteTar),
+			`img=%s; if ! sudo ctr -n k8s.io images check "name==$img" 2>/dev/null | grep -q '[[:space:]]complete[[:space:]]'; then digest=$(sudo ctr -n k8s.io images ls "name==$img" 2>/dev/null | awk 'NR==2 { print $3 }'); repo=${img%%%%@*}; case ${repo##*/} in *:*) repo=${repo%%:*} ;; esac; [ -n "$digest" ] && %s "$repo@$digest" >/dev/null 2>&1 || true; fi; sudo ctr -n k8s.io images export --platform "linux/$(dpkg --print-architecture)" %s "$img" && sudo chmod 644 %s`,
+			shSingleQuote(exportRef), remoteNerdctlCommand("pull", "--unpack=false", "-q"), shSingleQuote(remoteTar), shSingleQuote(remoteTar),
 		)
 	} else {
 		cmd = fmt.Sprintf("sudo buildah push %s %s && sudo chmod 644 %s",
@@ -1558,7 +1573,13 @@ func (p *linuxImageProvider) pushRemoteLinuxImage(ctx context.Context, node clus
 	}
 	var cmd string
 	if p.usesContainerd() {
-		cmd = fmt.Sprintf("sudo DOCKER_CONFIG=%s nerdctl -n k8s.io push -q %s", defaultContainersAuthDir, shSingleQuote(ref))
+		if cfg.ImageName == "" {
+			// nerdctl knows an image by its names, not by the ID that the image list of the node shows; a push needs a name
+			cmd = fmt.Sprintf(`id=%s; src=$(sudo crictl inspecti "$id" 2>/dev/null | jq -r '.status.repoTags[0] // empty'); [ -n "$src" ] || { echo "No image with ID $id and a name to push it to was found on the node" >&2; exit 1; }; %s "$src"`,
+				shSingleQuote(cfg.ImageId), remoteNerdctlCommand("push", "-q"))
+		} else {
+			cmd = remoteNerdctlCommand("push", "-q", cfg.ImageName)
+		}
 	} else {
 		cmd = fmt.Sprintf("sudo buildah push %s", shSingleQuote(ref))
 	}
@@ -1675,7 +1696,7 @@ func (p *linuxImageProvider) addRemoteLinuxContainerdRegistry(ctx context.Contex
 		}
 		// Read password from stdin and pass registry/user as positional args so neither password nor shell-special chars enter the script body.
 		const authScript = `IFS= read -r pw; user=$1; reg=$2; pat=$3; flag=$4; ` +
-			`if [ -r /etc/systemd/system/containerd.service.d/http-proxy.conf ]; then while IFS= read -r a; do export "$a"; done < <(sed -n "s/^Environment=.\\(.*\\).$/\\1/p" /etc/systemd/system/containerd.service.d/http-proxy.conf | grep -iE "^(https?|no)_proxy=" || true); fi; ` +
+			containerdNodeProxyEnv +
 			`printf "%s" "$pw" | DOCKER_CONFIG=/root/.config/containers nerdctl -n k8s.io ${flag:+$flag} login -u "$user" --password-stdin "$reg"; ` +
 			`sed -i "/^# K2s registry auth ${pat} begin$/,/^# K2s registry auth ${pat} end$/d" /etc/containerd/config.toml; ` +
 			`if ! grep -q "registry[.]configs[.].${pat}.[.]auth" /etc/containerd/config.toml; then ` +
@@ -1885,8 +1906,14 @@ func listLinuxImages(nodeName string, withBuildah bool) ([]ContainerImage, error
 			crictlErr = err
 			slog.Debug("[Image] listCrictlImages failed", "error", err)
 		}
+	} else if !withBuildah {
+		crictlErr = err
 	}
 
+	// without Buildah, crictl is the only source: a node whose runtime does not answer has no empty image list
+	if !withBuildah && crictlErr != nil {
+		return nil, fmt.Errorf("listing images failed (crictl: %w)", crictlErr)
+	}
 	if len(combined) == 0 && buildahErr != nil && crictlErr != nil {
 		return nil, fmt.Errorf("listing images failed (buildah: %v, crictl: %v)", buildahErr, crictlErr)
 	}

@@ -1070,6 +1070,18 @@ func TestLinuxImageProvider_UsesBuildahOnlyOnTheImageStoreOfCrio(t *testing.T) {
 	}
 }
 
+func TestListLinuxImages_WithoutBuildahReportsAFailingCrictl(t *testing.T) {
+	stubs := t.TempDir()
+	writeExecutable(t, filepath.Join(stubs, "crictl"), "#!/bin/sh\necho 'connect: connection refused' >&2\nexit 1\n")
+	t.Setenv("PATH", stubs)
+
+	images, err := listLinuxImages("node", false)
+
+	if err == nil || !strings.Contains(err.Error(), "crictl") {
+		t.Fatalf("listLinuxImages() = %v, %v; want the crictl failure", images, err)
+	}
+}
+
 func TestFlexibleSize(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -2116,6 +2128,9 @@ func TestLinuxImageProvider_ContainerdMultiNode(t *testing.T) {
 	if err := p.Push(ImagePushConfig{ImageName: "myrepo/worker-app:v1"}); err != nil {
 		t.Fatalf("Push(remote containerd) failed: %v", err)
 	}
+	if err := p.Push(ImagePushConfig{ImageId: "111122223333", Nodes: "debian-worker-01"}); err != nil {
+		t.Fatalf("Push(remote containerd, by ID) failed: %v", err)
+	}
 	if err := p.RegistryAdd(ImageRegistryAddConfig{
 		RegistryName: "remote.reg:5000",
 		Username:     "bob",
@@ -2155,10 +2170,15 @@ func TestLinuxImageProvider_ContainerdMultiNode(t *testing.T) {
 		// the content that an image lacks is fetched from its repository, also for a name with a digest or a registry port
 		`repo=${img%%@*}; case ${repo##*/} in *:*) repo=${repo%:*} ;; esac`,
 		"nerdctl -n k8s.io tag 'myrepo/worker-app:v1' 'myrepo/worker-app:v2'",
+		// nerdctl gets the proxy of the containerd service of the node, which it does not read by itself
+		`containerd.service.d/http-proxy.conf`,
+		`exec nerdctl -n k8s.io "$@"' _ 'push' '-q' 'myrepo/worker-app:v1'`,
+		`exec nerdctl -n k8s.io "$@"' _ 'pull' '--unpack=false' '-q' "$repo@$digest"`,
 		// nerdctl knows an image by its names, not by the ID of the image list
 		`id='111122223333'; src=$(sudo crictl inspecti "$id"`,
 		`nerdctl -n k8s.io tag "$src" 'myrepo/worker-app:v3'`,
-		"nerdctl -n k8s.io push -q 'myrepo/worker-app:v1'",
+		`id='111122223333'; src=$(sudo crictl inspecti "$id" 2>/dev/null | jq -r '.status.repoTags[0] // empty')`,
+		`exec nerdctl -n k8s.io "$@"' _ 'push' '-q' "$src"`,
 		"/etc/containerd/certs.d/remote.reg:5000/hosts.toml",
 		"nerdctl -n k8s.io ${flag:+$flag} login",
 		"sudo systemctl is-active --quiet containerd",

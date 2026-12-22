@@ -358,7 +358,7 @@ k2s_wait_for_control_plane_pods() {
 }
 
 k2s_stop_cluster() {
-  [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop || true
+  [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop_gracefully || true
   k2s_dns_stop
   systemctl stop kubelet 2>/dev/null || true
   k2s_log INFO 'Stopping all pods.'

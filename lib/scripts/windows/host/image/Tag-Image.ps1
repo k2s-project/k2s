@@ -92,7 +92,9 @@ function Invoke-TagOnNode {
     )
 
     if ($NodeInfo.OS -eq 'linux') {
-        $tagCmd = Get-LinuxContainerRuntimeImageTagCommand -SourceImage $SourceImage -TargetImage $TargetImage
+        # nerdctl fetches the content that the image lacks from its registry before it tags the image
+        $proxyPrefix = if ((Get-ConfigLinuxContainerRuntime) -eq 'containerd') { Get-LinuxTransparentProxyPrefix -LogPrefix 'Tag' -NodeName $NodeInfo.Name -Reference $SourceImage } else { '' }
+        $tagCmd = Get-LinuxContainerRuntimeImageTagCommand -SourceImage $SourceImage -TargetImage $TargetImage -EnvironmentPrefix $proxyPrefix
         if ($NodeInfo.Kind -eq 'ControlPlane') {
             return (Invoke-CmdOnControlPlaneViaSSHKey $tagCmd -Retries 5).Success
         }

@@ -376,24 +376,47 @@ Describe 'Image commands of a Linux node' -Tag 'unit', 'ci', 'container-runtime'
         Get-LinuxContainerRuntimeImagePushCommand -Runtime 'containerd' -Image 'k2s.registry.local/app:1' -Insecure |
             Should -BeExactly 'sudo DOCKER_CONFIG=/root/.config/containers nerdctl -n k8s.io --insecure-registry push -q k2s.registry.local/app:1 2>&1'
         Get-LinuxContainerRuntimeImageTagCommand -Runtime 'containerd' -SourceImage 'app:1' -TargetImage 'k2s.registry.local/app:1' |
-            Should -BeExactly 'sudo nerdctl -n k8s.io tag app:1 k2s.registry.local/app:1 2>&1'
+            Should -BeExactly 'sudo DOCKER_CONFIG=/root/.config/containers nerdctl -n k8s.io tag app:1 k2s.registry.local/app:1 2>&1'
+        # nerdctl fetches the content that the image lacks from its registry before it tags the image
+        Get-LinuxContainerRuntimeImageTagCommand -Runtime 'containerd' -SourceImage 'registry.example/app:1' -TargetImage 'app:2' -EnvironmentPrefix 'HTTPS_PROXY=http://172.19.1.1:8181 ' |
+            Should -BeExactly 'sudo HTTPS_PROXY=http://172.19.1.1:8181 DOCKER_CONFIG=/root/.config/containers nerdctl -n k8s.io tag registry.example/app:1 app:2 2>&1'
     }
 
     It 'pushes a containerd image to another destination under a temporary name' {
         $command = Get-LinuxContainerRuntimeImagePushCommand -Runtime 'containerd' -Image 'k2s.registry.local/app:1' -Destination 'docker://172.19.1.100:30500/app:1' -Insecure
         $command | Should -Not -Match 'docker://'
 
-        # stand-ins: nerdctl records its arguments and whether it got the credentials of the node; the push fails when PUSH_RESULT is not 0
-        $standIns = 'nerdctl() { echo nerdctl $* ${DOCKER_CONFIG:+with credentials}; case $* in *push*) return $PUSH_RESULT;; esac; }; ' + $sudoStandIn
-        $calls = @(& $bashPath -c "PUSH_RESULT=0; $standIns; $command")
+        # stand-ins record their arguments through descriptor 3: nerdctl whether it got the credentials of the node, the push
+        # fails when PUSH_RESULT is not 0; ctr lists the destination as a name of the node when EXISTING is set
+        $standIns = 'exec 3>&1; ctr() { echo ctr $* >&3; case $* in *ls*) [ -z "$EXISTING" ] || echo $EXISTING;; esac; }; ' +
+        'nerdctl() { echo nerdctl $* ${DOCKER_CONFIG:+with credentials} >&3; case $* in *push*) return $PUSH_RESULT;; esac; }; ' + $sudoStandIn
+        $calls = @(& $bashPath -c "PUSH_RESULT=0; EXISTING=; $standIns; $command")
         $LASTEXITCODE | Should -Be 0
         $calls | Should -Be @(
-            'nerdctl -n k8s.io tag k2s.registry.local/app:1 172.19.1.100:30500/app:1',
-            'nerdctl -n k8s.io --insecure-registry push -q 172.19.1.100:30500/app:1 with credentials'
+            'ctr -n k8s.io images ls -q name==172.19.1.100:30500/app:1',
+            'nerdctl -n k8s.io tag k2s.registry.local/app:1 172.19.1.100:30500/app:1 with credentials',
+            'nerdctl -n k8s.io --insecure-registry push -q 172.19.1.100:30500/app:1 with credentials',
+            'nerdctl -n k8s.io rmi 172.19.1.100:30500/app:1'
         )
 
-        & $bashPath -c "PUSH_RESULT=7; $standIns; $command" | Out-Null
+        & $bashPath -c "PUSH_RESULT=7; EXISTING=; $standIns; $command" | Out-Null
         $LASTEXITCODE | Should -Be 7
+    }
+
+    It 'gives a name that the node had before back its image after a push to another destination, also when the push fails' {
+        $command = Get-LinuxContainerRuntimeImagePushCommand -Runtime 'containerd' -Image 'k2s.registry.local/app:1' -Destination 'docker://172.19.1.100:30500/app:1' -Insecure
+        $standIns = 'exec 3>&1; ctr() { echo ctr $* >&3; case $* in *ls*) [ -z "$EXISTING" ] || echo $EXISTING;; esac; }; ' +
+        'nerdctl() { echo nerdctl $* >&3; case $* in *push*) return $PUSH_RESULT;; esac; }; ' + $sudoStandIn
+
+        $calls = @(& $bashPath -c "PUSH_RESULT=7; EXISTING=172.19.1.100:30500/app:1; $standIns; $command")
+
+        $LASTEXITCODE | Should -Be 7
+        $calls.Count | Should -Be 6
+        $calls[1] | Should -Match '^ctr -n k8s\.io images tag --force 172\.19\.1\.100:30500/app:1 k2s\.local/push-destination:\d+$'
+        $kept = ($calls[1] -split ' ')[-1]
+        $calls[4] | Should -BeExactly "ctr -n k8s.io images tag --force $kept 172.19.1.100:30500/app:1"
+        $calls[5] | Should -BeExactly "ctr -n k8s.io images rm $kept"
+        @($calls | Where-Object { $_ -match ' rmi ' }).Count | Should -Be 0
     }
 
     It 'keeps the Buildah build of a CRI-O node as it was' {

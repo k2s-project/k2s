@@ -323,9 +323,13 @@ function Get-LinuxContainerRuntimeImagePushCommand {
         if ([string]::IsNullOrWhiteSpace($Destination)) {
             return "sudo ${EnvironmentPrefix}$nerdctlCommandWithCredentials$insecureFlag push -q $Image 2>&1"
         }
-        # nerdctl pushes an image under its own name only, so the image gets the destination as a name for the push
+        # nerdctl pushes an image under its own name only, so the image gets the destination as a name for the push.
+        # The node can have that name already, e.g. from a pull through the same registry: the name keeps its image.
         $target = $Destination -replace '^docker://', ''
-        return "sudo $nerdctlCommand tag $Image $target 2>&1 && sudo ${EnvironmentPrefix}$nerdctlCommandWithCredentials$insecureFlag push -q $target 2>&1; result=`$?; sudo $nerdctlCommand rmi $target >/dev/null 2>&1; exit `$result"
+        $ctrImages = "sudo ctr -n $containerdKubernetesNamespace images"
+        $keepName = "kept=; if $ctrImages ls -q name==$target 2>/dev/null | grep -q .; then kept=k2s.local/push-destination:`$`$; $ctrImages tag --force $target `$kept >/dev/null || exit 1; fi"
+        $restoreName = "if [ x`$kept != x ]; then $ctrImages tag --force `$kept $target >/dev/null && $ctrImages rm `$kept >/dev/null; else sudo $nerdctlCommand rmi $target >/dev/null 2>&1; fi"
+        return "$keepName; sudo ${EnvironmentPrefix}$nerdctlCommandWithCredentials tag $Image $target 2>&1 && sudo ${EnvironmentPrefix}$nerdctlCommandWithCredentials$insecureFlag push -q $target 2>&1; result=`$?; $restoreName; exit `$result"
     }
     $insecureFlag = if ($Insecure) { '--tls-verify=false ' } else { '' }
     $destinationArgument = if ([string]::IsNullOrWhiteSpace($Destination)) { '' } else { " $Destination" }
@@ -335,6 +339,11 @@ function Get-LinuxContainerRuntimeImagePushCommand {
 <#
 .SYNOPSIS
 Returns the shell command that gives an image of the node's image store another name.
+.DESCRIPTION
+containerd: nerdctl fetches the content that the image lacks from its registry before it tags the image, so it gets
+the registry credentials of the node.
+.PARAMETER EnvironmentPrefix
+containerd only: environment assignments for nerdctl, ending with a blank, e.g. 'HTTPS_PROXY=http://172.19.1.1:8181 '.
 .PARAMETER Runtime
 'containerd' or 'crio'. If omitted, the runtime of the installed cluster.
 #>
@@ -344,11 +353,12 @@ function Get-LinuxContainerRuntimeImageTagCommand {
         [string] $SourceImage = $(throw 'Argument missing: SourceImage'),
         [ValidateScript({ !([string]::IsNullOrWhiteSpace($_)) })]
         [string] $TargetImage = $(throw 'Argument missing: TargetImage'),
+        [string] $EnvironmentPrefix = '',
         [ValidateSet('containerd', 'crio')]
         [string] $Runtime = $(Get-ConfigLinuxContainerRuntime)
     )
     if ($Runtime -eq 'containerd') {
-        return "sudo $nerdctlCommand tag $SourceImage $TargetImage 2>&1"
+        return "sudo ${EnvironmentPrefix}$nerdctlCommandWithCredentials tag $SourceImage $TargetImage 2>&1"
     }
     return "sudo buildah tag $SourceImage $TargetImage 2>&1"
 }

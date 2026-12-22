@@ -694,19 +694,28 @@ EOF
   # join unless the previous result marker is confirmed absent.
   k2s_windows_worker_ssh "powershell.exe -NoProfile -Command \"if (Test-Path '$result_file') { Remove-Item -Path '$result_file' -Force -ErrorAction Stop }\"" || return $?
   # The SSH session may die mid-run if the worker's NIC gets rebound; that is expected.
-  k2s_windows_worker_ssh 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\K2s\JoinWorker.ps1'
+  # The phase deadline starts here, so it also bounds this initial SSH execution.
+  local phase_started=$SECONDS
+  k2s_windows_worker_ssh_with_timeout "${K2S_WINDOWS_WORKER_PHASE_TIMEOUT_SECONDS:-3600}" 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\K2s\JoinWorker.ps1'
   local result=$?
+  if (( result == 124 || result == 137 )); then
+    k2s_log ERROR "Timed out after $((SECONDS - phase_started)) s waiting for the Windows worker join script."
+    return 1
+  fi
   if (( result != 0 && result != 255 )); then
     k2s_log ERROR "Windows worker join script exited with status $result."
     return "$result"
   fi
-  k2s_windows_worker_wait_for_join_result
+  k2s_windows_worker_wait_for_join_result "$phase_started"
 }
 
-# Path of the worker's K2s log as PowerShell and scp both accept it (forward slashes).
+# Path of the worker's K2s log as PowerShell and scp both accept it (forward slashes). It is
+# resolved on the worker with Get-ConfiguredLogDirectory, which honors K2S_LOG_ROOT, setup.json's
+# LogRoot and environment variables exactly as the worker's own logging does.
 k2s_windows_worker_guest_log_file() {
   local log_dir
-  log_dir=$(k2s_cfg '.configDir.logs') || return 1
+  log_dir=$(k2s_windows_worker_ssh_with_timeout 120 "powershell.exe -NoProfile -Command \"Import-Module 'C:\\k2s\\lib\\modules\\windows\\infra\\k2s.infra.module\\k2s.infra.module.psm1' -DisableNameChecking; Get-ConfiguredLogDirectory\"" 2>/dev/null | tr -d '\r' | tail -n 1) || true
+  [[ $log_dir =~ ^[A-Za-z]:[\\/] ]] || log_dir=$(k2s_cfg '.configDir.logs') || return 1
   printf '%s/k2s.log' "${log_dir//\\//}"
 }
 
@@ -746,9 +755,10 @@ k2s_windows_worker_poll_command() {
 # (see k2s_windows_worker_wait_for_ssh), hence the generous limits.
 k2s_windows_worker_wait_for_result() {
   local label="$1" script_name="$2" result_file="$3" success_message="$4" failure_message="$5"
+  local phase_started="${6:-$SECONDS}"
   local idle_limit=${K2S_WINDOWS_WORKER_IDLE_TIMEOUT_SECONDS:-1800}
   local phase_limit=${K2S_WINDOWS_WORKER_PHASE_TIMEOUT_SECONDS:-3600}
-  local started=$SECONDS last_progress=$SECONDS last_report=$SECONDS
+  local started=$phase_started last_progress=$SECONDS last_report=$SECONDS
   local offset=-1 gone_polls=0 followed=false
   local log_file raw clean rest new_offset log_part alive outcome reachable state poll_limit
   log_file=$(k2s_windows_worker_guest_log_file) || log_file='C:/var/log/k2s.log'
@@ -833,7 +843,7 @@ k2s_windows_worker_wait_for_result() {
 # networking settles after a NIC rebind. See k2s_windows_worker_wait_for_result.
 k2s_windows_worker_wait_for_join_result() {
   k2s_windows_worker_wait_for_result 'join the cluster' 'JoinWorker.ps1' "$(k2s_windows_worker_join_result_file)" \
-    'Windows worker joined the cluster.' 'Joining the Windows worker reported:'
+    'Windows worker joined the cluster.' 'Joining the Windows worker reported:' "${1:-$SECONDS}"
 }
 
 # Mirrors lib/scripts/windows/worker/windows-host/Start.ps1. Installing the worker
@@ -849,7 +859,11 @@ k2s_windows_worker_address_hook_script() {
   cat <<'POWERSHELL'
 $workerIp = $global:K2sWorkerIp
 $gateway = $global:K2sWorkerGateway
-$nic = $global:K2sWorkerNicAlias
+# The alias captured at start can already be a host vNIC ('vEthernet (Ethernet)') from an
+# earlier start, so resolve the underlying adapter the l2 bridge is built on instead.
+$nic = $null
+try { $nic = Get-L2BridgeName } catch { Write-Log "Could not resolve the l2 bridge adapter name: $_" }
+if (-not $nic) { $nic = $global:K2sWorkerNicAlias }
 if (-not $workerIp -or -not $nic) { return }
 $vnic = 'vEthernet (' + $nic + ')'
 $address = Get-NetIPAddress -IPAddress $workerIp -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -972,13 +986,19 @@ EOF
   k2s_windows_worker_ssh "powershell.exe -NoProfile -Command \"if (Test-Path '$result_file') { Remove-Item -Path '$result_file' -Force -ErrorAction Stop }\"" || return 1
   # A transport error (255) is ambiguous because the worker may have disconnected after
   # starting the script; poll its marker in that case, but propagate definitive remote errors.
-  k2s_windows_worker_ssh 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\K2s\StartWorker.ps1'
+  # The phase deadline starts here, so it also bounds this initial SSH execution.
+  local phase_started=$SECONDS
+  k2s_windows_worker_ssh_with_timeout "${K2S_WINDOWS_WORKER_PHASE_TIMEOUT_SECONDS:-3600}" 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\K2s\StartWorker.ps1'
   local result=$?
+  if (( result == 124 || result == 137 )); then
+    k2s_log ERROR "Timed out after $((SECONDS - phase_started)) s waiting for the Windows worker start script."
+    return 1
+  fi
   if (( result != 0 && result != 255 )); then
     k2s_log ERROR "Windows worker start script exited with status $result."
     return "$result"
   fi
-  k2s_windows_worker_wait_for_start_result
+  k2s_windows_worker_wait_for_start_result "$phase_started"
 }
 
 # Polls for the marker StartWorker.ps1 writes, reconnecting as needed while the worker's
@@ -986,7 +1006,7 @@ EOF
 # for why the limits are this generous.
 k2s_windows_worker_wait_for_start_result() {
   k2s_windows_worker_wait_for_result 'start its Kubernetes services' 'StartWorker.ps1' "$(k2s_windows_worker_start_result_file)" \
-    'Kubernetes services started on the Windows worker.' 'Starting Kubernetes services on the Windows worker reported:'
+    'Kubernetes services started on the Windows worker.' 'Starting Kubernetes services on the Windows worker reported:' "${1:-$SECONDS}"
 }
 
 # Without an argument, install timeouts apply (20 min to register, 10 min to become Ready).

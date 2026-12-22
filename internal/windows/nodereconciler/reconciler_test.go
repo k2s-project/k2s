@@ -10,13 +10,18 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -35,6 +40,7 @@ var _ = BeforeSuite(func() {
 })
 
 type fakeHostNetworking struct {
+	mu                sync.Mutex
 	forwardedIPs      []string
 	removedLoopback   []string
 	addedRoutes       map[string]string
@@ -58,6 +64,8 @@ func (f *fakeHostNetworking) RemoveConflictingLoopbackRoute(podCIDR string) erro
 }
 
 func (f *fakeHostNetworking) EnsureStaticRoute(podCIDR, nextHopIP string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.ensureRouteCalls++
 	if f.ensureRouteErr != nil {
 		return f.ensureRouteErr
@@ -67,12 +75,27 @@ func (f *fakeHostNetworking) EnsureStaticRoute(podCIDR, nextHopIP string) error 
 }
 
 func (f *fakeHostNetworking) DeleteStaticRoute(podCIDR string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.deleteRouteErr != nil {
 		return f.deleteRouteErr
 	}
 	f.deletedRoutes = append(f.deletedRoutes, podCIDR)
 	delete(f.addedRoutes, podCIDR)
 	return nil
+}
+
+func (f *fakeHostNetworking) snapshotDeletedRoutes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.deletedRoutes...)
+}
+
+func (f *fakeHostNetworking) hasRoute(podCIDR string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.addedRoutes[podCIDR]
+	return ok
 }
 
 func (f *fakeHostNetworking) ReconcileExistingHnsEndpoints() error {
@@ -372,6 +395,85 @@ var _ = Describe("Run", func() {
 
 		Expect(fakeNet.addedRoutes).To(HaveKeyWithValue("172.20.6.0/24", "192.168.10.52"))
 		Expect(fakeNet.deletedRoutes).To(Equal([]string{"172.20.5.0/24"}))
+	})
+})
+
+var _ = Describe("Run recovery", func() {
+	It("re-lists after an expired watch and cleans up nodes deleted in the meantime", func() {
+		tempDir := GinkgoT().TempDir()
+		vfpRulesPath := filepath.Join(tempDir, "vfprules.json")
+		Expect(os.WriteFile(vfpRulesPath, []byte(`{"routes":[],"vfpapi":[]}`), 0644)).To(Succeed())
+		configDir := filepath.Join(tempDir, "cfg")
+		Expect(os.MkdirAll(configDir, 0755)).To(Succeed())
+
+		kept := newManagedNode("kept-worker", "172.20.7.0/24", "192.168.10.71")
+		vanished := newManagedNode("vanished-worker", "172.20.8.0/24", "192.168.10.72")
+		client := fake.NewSimpleClientset(kept, vanished)
+
+		expiredWatcher := watch.NewFake()
+		var watchCalls atomic.Int32
+		client.PrependWatchReactor("nodes", func(k8stesting.Action) (bool, watch.Interface, error) {
+			if watchCalls.Add(1) == 1 {
+				return true, expiredWatcher, nil
+			}
+			return true, watch.NewFake(), nil
+		})
+
+		fakeNet := newFakeHostNetworking()
+		reconciler := nodereconciler.New(nodereconciler.Config{
+			VfpRulesPath: vfpRulesPath,
+			VfpGatewayIP: "172.20.1.2",
+			ConfigDir:    configDir,
+		}, fakeNet)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- reconciler.Run(ctx, client) }()
+		Eventually(func() int32 { return watchCalls.Load() }, 5*time.Second).Should(Equal(int32(1)))
+
+		// Deleted while the watch is about to fail, so only the re-list can notice it.
+		Expect(client.CoreV1().Nodes().Delete(ctx, vanished.Name, metav1.DeleteOptions{})).To(Succeed())
+		expiredWatcher.Error(&metav1.Status{Status: metav1.StatusFailure, Code: 410, Reason: metav1.StatusReasonExpired})
+
+		Eventually(func() int32 { return watchCalls.Load() }, 10*time.Second).Should(BeNumerically(">=", 2))
+		Eventually(func() []string { return fakeNet.snapshotDeletedRoutes() }, 5*time.Second).Should(Equal([]string{"172.20.8.0/24"}))
+		cancel()
+		Eventually(done).Should(Receive(BeNil()))
+		Expect(fakeNet.addedRoutes).To(HaveKey("172.20.7.0/24"))
+	})
+
+	It("keeps running when listing nodes fails and recovers on the next attempt", func() {
+		tempDir := GinkgoT().TempDir()
+		vfpRulesPath := filepath.Join(tempDir, "vfprules.json")
+		Expect(os.WriteFile(vfpRulesPath, []byte(`{"routes":[],"vfpapi":[]}`), 0644)).To(Succeed())
+		configDir := filepath.Join(tempDir, "cfg")
+		Expect(os.MkdirAll(configDir, 0755)).To(Succeed())
+
+		client := fake.NewSimpleClientset(newManagedNode("late-worker", "172.20.9.0/24", "192.168.10.91"))
+		var listCalls atomic.Int32
+		client.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+			if listCalls.Add(1) == 1 {
+				return true, nil, apierrors.NewServiceUnavailable("api server restarting")
+			}
+			return false, nil, nil
+		})
+		client.PrependWatchReactor("nodes", k8stesting.DefaultWatchReactor(watch.NewFake(), nil))
+
+		fakeNet := newFakeHostNetworking()
+		reconciler := nodereconciler.New(nodereconciler.Config{
+			VfpRulesPath: vfpRulesPath,
+			VfpGatewayIP: "172.20.1.2",
+			ConfigDir:    configDir,
+		}, fakeNet)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- reconciler.Run(ctx, client) }()
+
+		Eventually(func() int32 { return listCalls.Load() }, 10*time.Second).Should(BeNumerically(">=", 2))
+		Eventually(func() bool { return fakeNet.hasRoute("172.20.9.0/24") }, 5*time.Second).Should(BeTrue())
+		cancel()
+		Eventually(done).Should(Receive(BeNil()))
 	})
 })
 

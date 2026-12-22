@@ -37,6 +37,7 @@ BeforeAll {
     function Get-LinuxScriptPath { param($InstalledDistribution) "C:\k2s\cfg\nodeextension\$InstalledDistribution\scripts" }
     function Get-KubenodeNoProxy { 'localhost,.svc' }
     function Get-RegistryToken { 'secret-registry-token' }
+    function Get-DefaultRegistry { 'ghcr.io/k2s-project' }
     function Get-MirrorRegistries { @() }
     function ConvertFrom-HostsTomlCommand {
         param([string] $Command)

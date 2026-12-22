@@ -864,12 +864,18 @@ if (-not (Get-NetAdapter -Name $vnic -ErrorAction SilentlyContinue)) {
 Write-Log "[WARNING] '$vnic' lost the worker address $workerIp after the l2 bridge was created; setting it statically."
 netsh interface ip set address ('name=' + $vnic) source=static ('addr=' + $workerIp) mask=255.255.255.0 ('gateway=' + $gateway) gwmetric=1 | Out-String | Write-Log
 netsh interface ip set dnsservers ('name=' + $vnic) source=static ('address=' + $gateway) validate=no | Out-String | Write-Log
+for ($attempt = 0; $attempt -lt 60; $attempt++) {
+    $restored = Get-NetIPAddress -IPAddress $workerIp -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($restored -and $restored.AddressState -eq 'Preferred') { break }
+    Start-Sleep -Milliseconds 500
+}
 POWERSHELL
 }
 
 k2s_windows_worker_start_node() {
-  local start_script gateway result_file worker_ip
+  local start_script gateway result_file worker_ip subnet_prefix
   gateway=$(k2s_windows_worker_gateway) || return 1
+  subnet_prefix="${gateway%.*}.0/24"
   worker_ip=$(k2s_windows_worker_ip) || return 1
   result_file=$(k2s_windows_worker_start_result_file)
   start_script=$(mktemp)
@@ -918,6 +924,19 @@ if (\$workerAddress) {
         Write-Log "Making the DHCP address \$global:K2sWorkerIp of '\$global:K2sWorkerNicAlias' static before the l2 bridge is created."
         netsh interface ip set address ('name=' + \$global:K2sWorkerNicAlias) source=static ('addr=' + \$global:K2sWorkerIp) mask=255.255.255.0 ('gateway=' + \$global:K2sWorkerGateway) gwmetric=1 | Out-String | Write-Log
         netsh interface ip set dnsservers ('name=' + \$global:K2sWorkerNicAlias) source=static ('address=' + \$global:K2sWorkerGateway) validate=no | Out-String | Write-Log
+        # A static IPv4 address is 'Tentative' for about three seconds (duplicate address detection)
+        # and has no on-link route until it is 'Preferred'. The steps that follow look that route up
+        # (Get-ControlPlaneRouteInterfaceIndex) and fail without it, so wait for it.
+        \$workerAddressReady = \$false
+        for (\$attempt = 0; \$attempt -lt 120 -and -not \$workerAddressReady; \$attempt++) {
+            \$readyAddress = Get-NetIPAddress -IPAddress \$global:K2sWorkerIp -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (\$readyAddress -and \$readyAddress.AddressState -eq 'Preferred' -and \$readyAddress.PrefixOrigin -eq 'Manual') {
+                \$workerAddressReady = @(Get-NetRoute -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object { \$_.DestinationPrefix -eq '$subnet_prefix' -and \$_.NextHop -eq '0.0.0.0' -and \$_.InterfaceIndex -eq \$readyAddress.InterfaceIndex }).Count -gt 0
+            }
+            if (-not \$workerAddressReady) { Start-Sleep -Milliseconds 500 }
+        }
+        if (\$workerAddressReady) { Write-Log "The static address \$global:K2sWorkerIp is preferred and its on-link route $subnet_prefix is active." }
+        else { Write-Log "[WARNING] The static address \$global:K2sWorkerIp did not become preferred within 60 seconds." }
     }
 }
 else {

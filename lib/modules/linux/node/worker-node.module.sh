@@ -263,7 +263,9 @@ k2s_node_install_packages() {
     || { k2s_log ERROR "Installing the Kubernetes packages failed on $K2S_NODE_IP."; return 1; }
   if [[ "$(k2s_runtime_name)" == containerd ]]; then
     k2s_log INFO "Installing the containerd runtime on $K2S_NODE_IP."
-    k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-containerd-artifacts.sh $K2S_NODE_REMOTE_DIR/packages/debian13/containerd" 2>&1 | k2s_log_output \
+    # the proxy goes into the drop-ins of containerd and BuildKit, which pull the images of the pods
+    k2s_node_ssh "sudo bash $K2S_NODE_REMOTE_DIR/scripts/install-containerd-artifacts.sh $K2S_NODE_REMOTE_DIR/packages/debian13/containerd $(printf '%q %q' "$proxy" "$no_proxy")" </dev/null 2>&1 \
+      | k2s_node_mask_proxy "$proxy" | k2s_log_output \
       || { k2s_log ERROR "Installing the containerd runtime failed on $K2S_NODE_IP."; return 1; }
   fi
 }
@@ -279,6 +281,24 @@ k2s_node_select_runtime() {
     cat "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
     printf 'k2s_runtime_select\n'
   } | k2s_node_ssh 'sudo bash -s' || { k2s_log ERROR "Could not select the container runtime '$runtime' on $K2S_NODE_IP."; return 1; }
+}
+
+# A containerd cluster needs a worker without a containerd of its own, for example as part of Docker: K2s would take
+# over its configuration. Checked before the node is recorded or changed, so that a rejected machine stays as it was.
+k2s_node_check_runtime_ownership() {
+  local result=0
+  [[ "$(k2s_runtime_name)" == containerd ]] || return 0
+  {
+    printf 'set -euo pipefail\n'
+    cat "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
+    printf 'if k2s_runtime_containerd_is_foreign; then exit 3; fi\n'
+  } | k2s_node_ssh 'sudo bash -s' || result=$?
+  case $result in
+    0) return 0 ;;
+    3) k2s_log ERROR "$K2S_NODE_IP has a containerd that K2s did not install, for example as part of Docker. Remove it, or run the cluster with the CRI-O runtime." ;;
+    *) k2s_log ERROR "Could not check the containerd of $K2S_NODE_IP." ;;
+  esac
+  return 1
 }
 
 # Imports every image archive into the image store of the cluster's container runtime.
@@ -497,18 +517,21 @@ k2s_node_remove_from_cluster() {
 }
 
 # Best effort, like Remove-LinuxNode and Remove-KubernetesArtifacts on a Windows host; fails if a required step failed.
+# containerd is stopped and removed only if K2s installed it; another containerd, e.g. of Docker, is left running.
 k2s_node_reset() {
-  local switch_cidr pod_cidr runtime_service cri_socket
+  local switch_cidr pod_cidr runtime_service cri_socket containerd_services
   switch_cidr=$(jq -er '.smallsetup.masterNetworkCIDR' "$K2S_INSTALL_DIR/cfg/config.json") || return 1
   pod_cidr=$(jq -er '.smallsetup.podNetworkCIDR' "$K2S_INSTALL_DIR/cfg/config.json") || return 1
   runtime_service="$(k2s_runtime_service)" || return 1
   cri_socket="$(k2s_runtime_cri_socket)" || return 1
+  containerd_services="$(k2s_runtime_services containerd | tac | paste -sd' ' -)" || return 1
   k2s_log INFO "Removing Kubernetes from $K2S_NODE_IP."
-  k2s_node_ssh "sudo bash -s -- $(printf '%q %q %q %q' "$switch_cidr" "$pod_cidr" "$runtime_service" "$cri_socket")" <<'SCRIPT' 2>&1 | k2s_log_output
+  k2s_node_ssh "sudo bash -s -- $(printf '%q %q %q %q %q' "$switch_cidr" "$pod_cidr" "$runtime_service" "$cri_socket" "$containerd_services")" <<'SCRIPT' 2>&1 | k2s_log_output
 switch_cidr=$1
 pod_cidr=$2
 runtime_service=$3
 cri_socket=$4
+containerd_services=$5
 result=0
 failed() { echo "[NodeReset] $1 failed." >&2; result=1; }
 if systemctl cat k2s-routes.service >/dev/null 2>&1; then
@@ -516,10 +539,22 @@ if systemctl cat k2s-routes.service >/dev/null 2>&1; then
 fi
 rm -f /etc/systemd/system/k2s-routes.service
 kubeadm reset --force --cri-socket "$cri_socket" || failed 'kubeadm reset'
-systemctl disable --now kubelet "$runtime_service"
+systemctl disable --now kubelet
+case " $containerd_services " in
+  *" $runtime_service "*) ;;
+  *) systemctl disable --now "$runtime_service" ;;
+esac
 if grep -qs '^# Managed by K2s' /etc/containerd/config.toml 2>/dev/null; then
-  systemctl disable --now buildkit 2>/dev/null || true
-  rm -rf /etc/containerd /etc/buildkit /var/lib/containerd/* /etc/systemd/system/containerd.service.d /etc/systemd/system/buildkit.service.d
+  # $containerd_services is a list of services
+  # shellcheck disable=SC2086
+  systemctl disable --now $containerd_services 2>/dev/null || true
+  # the binaries and units go with the configuration that marks them as K2s-owned: a node add would take them for a foreign containerd
+  rm -rf /etc/containerd /etc/buildkit /var/lib/containerd /var/lib/buildkit \
+    /etc/systemd/system/containerd.service /etc/systemd/system/buildkit.service \
+    /etc/systemd/system/containerd.service.d /etc/systemd/system/buildkit.service.d \
+    /usr/local/bin/containerd /usr/local/bin/containerd-shim-runc-v2 /usr/local/bin/ctr /usr/local/bin/nerdctl \
+    /usr/local/bin/buildkitd /usr/local/bin/buildctl /usr/local/sbin/runc || failed 'Removing containerd'
+  systemctl daemon-reload
 fi
 for cidr in "$switch_cidr" "$pod_cidr"; do
   ip -4 route show root "$cidr" | grep -v 'proto kernel' | while read -r route; do ip route delete $route; done

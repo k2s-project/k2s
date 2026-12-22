@@ -98,6 +98,7 @@ if [[ -n $node_package ]]; then
 fi
 
 k2s_node_check_prerequisites
+k2s_node_check_runtime_ownership
 if [[ -n $kubeadm_deb ]]; then
   k2s_node_check_package_architecture "$kubeadm_deb"
 fi
@@ -107,7 +108,10 @@ fi
 gpu_count="$(k2s_node_gpu_count)"
 gpu_platform=''
 skip_gpu=true
-if [[ $gpu_count -gt 0 ]]; then
+if [[ $gpu_count -gt 0 && "$(k2s_runtime_name)" != crio ]]; then
+  # the GPU setup configures CRI-O and would start it beside the runtime of the cluster
+  k2s_log WARN "[GPU] GPU support of a Linux worker node is available with the CRI-O runtime only; this cluster runs '$(k2s_runtime_name)', so node $ip_address is added without GPU support."
+elif [[ $gpu_count -gt 0 ]]; then
   skip_gpu=false
   gpu_platform="$(k2s_node_gpu_platform)"
   k2s_log INFO "[GPU] $gpu_count NVIDIA GPU(s) detected on $ip_address (platform: $gpu_platform)."

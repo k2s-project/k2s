@@ -349,13 +349,13 @@ installed_units='containerd crio'
 pass 'selects the runtime on a worker with the steps of the host, and reports a failure of them'
 
 : > "$TEST_DIR/remote-commands"
-k2s_node_install_packages '' '' > /dev/null
-# buildah, Kubernetes packages, then containerd
+k2s_node_install_packages 'http://192.0.2.1:8181' 'localhost,.local' > /dev/null
+# buildah, Kubernetes packages, then containerd, which gets the proxy for the images of the pods
 [[ "$(wc -l < "$TEST_DIR/remote-commands")" -eq 3 ]]
-[[ "$(tail -n 1 "$TEST_DIR/remote-commands")" == 'sudo bash /tmp/k2s-node/scripts/install-containerd-artifacts.sh /tmp/k2s-node/packages/debian13/containerd' ]]
+[[ "$(tail -n 1 "$TEST_DIR/remote-commands")" == "sudo bash /tmp/k2s-node/scripts/install-containerd-artifacts.sh /tmp/k2s-node/packages/debian13/containerd $(printf '%q %q' 'http://192.0.2.1:8181' 'localhost,.local')" ]]
 k2s_node_import_images > /dev/null
 grep -Fxq 'sudo ctr -n k8s.io images import --local --sync-fs /tmp/k2s-node/images/pause.tar && sync' "$TEST_DIR/remote-commands"
-pass 'installs containerd on the worker of a containerd cluster and imports the images into its store'
+pass 'installs containerd with the proxy on the worker of a containerd cluster and imports the images into its store'
 
 kubeadm() { printf 'kubeadm join 192.0.2.1:6443 --token abcdef.0123456789abcdef --discovery-token-ca-cert-hash sha256:0123\n'; }
 jq() { printf '"%s"\n' "$4"; }
@@ -372,6 +372,60 @@ k2s_node_import_images > /dev/null
 if grep -q 'containerd' "$TEST_DIR/remote-commands"; then exit 1; fi
 grep -Fxq 'sudo buildah pull oci-archive:/tmp/k2s-node/images/pause.tar' "$TEST_DIR/remote-commands"
 pass 'keeps the worker of a CRI-O cluster free of containerd'
+
+# the worker is this machine; its containerd configuration is the one of the test
+k2s_node_ssh() { bash -s; }
+K2S_LINUX_RUNTIME=containerd
+printf 'version = 2\n' > "$K2S_CONTAINERD_CONFIG_FILE"
+if k2s_node_check_runtime_ownership > "$TEST_DIR/output" 2>&1; then exit 1; fi
+grep -Fq 'has a containerd that K2s did not install' "$TEST_DIR/output"
+mark_containerd_as_managed
+k2s_node_check_runtime_ownership > /dev/null
+K2S_LINUX_RUNTIME=crio
+k2s_node_ssh() { return 1; }
+k2s_node_check_runtime_ownership
+pass 'rejects a worker of a containerd cluster that has a containerd of its own, and asks a CRI-O worker nothing'
+
+# the worker runs the received reset script with the stand-ins; its containerd configuration is the one of the test
+jq() {
+    case "$2" in
+        .smallsetup.masterNetworkCIDR) printf '10.0.0.0/24\n' ;;
+        .smallsetup.podNetworkCIDR) printf '10.1.0.0/16\n' ;;
+    esac
+}
+k2s_node_ssh() {
+    printf '%s\n' "${1#sudo bash -s -- }" > "$TEST_DIR/reset-arguments"
+    sed "s#/etc/containerd/config.toml#$K2S_CONTAINERD_CONFIG_FILE#" > "$TEST_DIR/reset.sh"
+}
+run_node_reset() {
+    k2s_node_reset > /dev/null
+    : > "$CALLS"
+    (
+        kubeadm() { :; }
+        ip() { return 1; }
+        dpkg() { :; }
+        sysctl() { :; }
+        apt-get() { :; }
+        rm() { printf 'rm %s\n' "$*" >> "$CALLS"; }
+        export -f kubeadm ip dpkg sysctl apt-get rm
+        eval "set -- $(cat "$TEST_DIR/reset-arguments")"
+        bash "$TEST_DIR/reset.sh" "$@" > /dev/null 2>&1
+    )
+}
+K2S_LINUX_RUNTIME=containerd
+printf 'version = 2\n' > "$K2S_CONTAINERD_CONFIG_FILE"
+run_node_reset
+grep -Fxq 'systemctl disable --now kubelet' "$CALLS"
+if grep -E 'systemctl disable --now .*(containerd|buildkit)|^rm .*/usr/local/bin/containerd' "$CALLS"; then exit 1; fi
+mark_containerd_as_managed
+run_node_reset
+grep -Fxq 'systemctl disable --now buildkit containerd' "$CALLS"
+grep -Eq '^rm -rf /etc/containerd .*/etc/systemd/system/containerd\.service .*/usr/local/bin/containerd .*/usr/local/sbin/runc$' "$CALLS"
+rm -f "$K2S_CONTAINERD_CONFIG_FILE"
+K2S_LINUX_RUNTIME=crio
+run_node_reset
+grep -Fxq 'systemctl disable --now crio' "$CALLS"
+pass 'a node reset stops and removes containerd only where K2s installed it, with its binaries and units'
 unset -f kubeadm jq k2s_node_ssh
 
 # --- infra/proxy.sh ------------------------------------------------------------------------------
@@ -418,5 +472,12 @@ pass 'lifecycle, packages and worker scripts name no runtime service or socket o
 [[ "$(grep -n '^k2s_node_select_runtime$' "$add_script" | cut -d: -f1)" -gt "$(grep -n '^k2s_node_install_packages ' "$add_script" | cut -d: -f1)" ]]
 [[ "$(grep -n '^k2s_node_select_runtime$' "$add_script" | cut -d: -f1)" -lt "$(grep -n 'k2s_node_import_images$' "$add_script" | cut -d: -f1)" ]]
 pass 'a worker gets its runtime selected after the packages and before the images'
+
+[[ "$(grep -n '^k2s_node_check_runtime_ownership$' "$add_script" | cut -d: -f1)" -lt "$(grep -n '^k2s_node_config_add ' "$add_script" | cut -d: -f1)" ]]
+pass 'a worker is checked for a containerd of its own before it is recorded or changed'
+
+# the GPU setup configures CRI-O; a worker of another runtime is added without it, as on a Windows host
+grep -Eq '^if \[\[ \$gpu_count -gt 0 && "\$\(k2s_runtime_name\)" != crio \]\]; then$' "$add_script"
+pass 'a GPU worker of a cluster that does not run CRI-O is added without GPU support'
 
 printf 'Passed=%s Failed=0 (command stand-ins; no node validation)\n' "$passed"

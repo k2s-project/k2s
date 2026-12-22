@@ -1099,7 +1099,8 @@ function Invoke-LinuxNodeContainerdImageImport {
     )
 
     # A unique remote file per import keeps concurrent imports to the same node from overwriting or deleting each other's archive
-    $remoteImagePath = "/tmp/k2s-image-import-$([guid]::NewGuid().ToString('N')).tar"
+    # /var/tmp is disk-backed; /tmp is a RAM-sized tmpfs on Debian 13 and cannot hold large archives
+    $remoteImagePath = "/var/tmp/k2s-image-import-$([guid]::NewGuid().ToString('N')).tar"
     $target = "Linux node '$($NodeInfo.Name)'"
     $importSuccess = $false
 
@@ -1149,8 +1150,23 @@ function Invoke-LinuxNodeContainerdImageImport {
                 if ($null -ne $imageNamesAfter) {
                     $addedNames = @($imageNamesAfter | Where-Object { $_ -notin $imageNamesBefore })
                     if ($addedNames.Count -gt 0) {
-                        $quotedNames = ($addedNames | ForEach-Object { "'" + ($_ -replace "'", "'\''") + "'" }) -join ' '
-                        Write-Log "[Import] Removing $($addedNames.Count) image record(s) left by the failed import on $target"
+                        # other imports and image pulls of the kubelet can add names meanwhile; only the names of this archive are removed
+                        $archiveNames = Get-ContainerdArchiveImageNames -ImagePath $ImagePath -ArchiveReport $archiveReport
+                        $ownNames = @($addedNames | Where-Object {
+                                $addedName = $_
+                                ($archiveNames.Names -ccontains $addedName) -or (@($archiveNames.Patterns | Where-Object { $addedName -cmatch $_ }).Count -gt 0)
+                            })
+                        $otherNames = @($addedNames | Where-Object { $ownNames -cnotcontains $_ })
+                        if ($otherNames.Count -gt 0) {
+                            Write-Log "[Import] Keeping $($otherNames.Count) image record(s) that were added on $target during the failed import but are not named by '$ImagePath': $($otherNames -join ', ')"
+                        }
+                    }
+                    else {
+                        $ownNames = @()
+                    }
+                    if ($ownNames.Count -gt 0) {
+                        $quotedNames = ($ownNames | ForEach-Object { "'" + ($_ -replace "'", "'\''") + "'" }) -join ' '
+                        Write-Log "[Import] Removing $($ownNames.Count) image record(s) left by the failed import on $target"
                         $rollbackResult = & $invokeRemote "sudo ctr -n k8s.io images rm $quotedNames 2>&1"
                         if ($rollbackResult.Output) {
                             $rollbackResult.Output | Write-Log
@@ -1198,6 +1214,95 @@ function Invoke-LinuxNodeContainerdImageImport {
     }
 
     return $importSuccess
+}
+
+<#
+.SYNOPSIS
+Reads the OCI 'index.json' of an image archive without extracting the archive.
+
+.DESCRIPTION
+Returns $null when the archive has no top-level 'index.json' or it cannot be read.
+#>
+function Get-ImageArchiveIndex {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ImagePath
+    )
+
+    $tarExe = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (-not (Test-Path -LiteralPath $ImagePath -PathType Leaf) -or -not (Test-Path -LiteralPath $tarExe -PathType Leaf)) {
+        return $null
+    }
+    # tar.exe resolves relative paths against the process directory, not the PowerShell location
+    $archivePath = (Resolve-Path -LiteralPath $ImagePath).ProviderPath
+
+    $prevEAP = $ErrorActionPreference
+    $previousOutputEncoding = [Console]::OutputEncoding
+    $ErrorActionPreference = 'Continue'
+    try {
+        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+        $content = & $tarExe -xOqf $archivePath 'index.json' 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            return $null
+        }
+        return (@($content) -join "`n") | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        return $null
+    }
+    finally {
+        [Console]::OutputEncoding = $previousOutputEncoding
+        $ErrorActionPreference = $prevEAP
+    }
+}
+
+<#
+.SYNOPSIS
+Returns the image names that 'ctr images import' gives the images of an archive.
+
+.DESCRIPTION
+Names: the tags of the Docker manifest as containerd completes them (from the archive report) and the names of the
+OCI index. Patterns: regular expressions for the names of the index that are only a tag, which ctr stores as
+'import-<date>:<tag>'. An archive whose index cannot be read adds no names.
+#>
+function Get-ContainerdArchiveImageNames {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ImagePath,
+        [Parameter(Mandatory = $false)]
+        [AllowNull()]
+        [object]$ArchiveReport
+    )
+
+    $names = [System.Collections.Generic.List[string]]::new()
+    $patterns = [System.Collections.Generic.List[string]]::new()
+    if ($null -ne $ArchiveReport -and -not $ArchiveReport.Rejected) {
+        foreach ($name in @($ArchiveReport.ExpectedNames | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })) {
+            $names.Add([string]$name)
+        }
+    }
+
+    $index = Get-ImageArchiveIndex -ImagePath $ImagePath
+    if ($null -ne $index) {
+        foreach ($manifest in @($index.manifests)) {
+            if ($null -eq $manifest -or $null -eq $manifest.annotations) {
+                continue
+            }
+            $name = [string]$manifest.annotations.'io.containerd.image.name'
+            $reference = [string]$manifest.annotations.'org.opencontainers.image.ref.name'
+            if ($name -ne '') {
+                $names.Add($name)
+            }
+            elseif ($reference -match '[/:@]') {
+                $names.Add($reference)
+            }
+            elseif ($reference -ne '') {
+                $patterns.Add('^import-\d{4}-\d{2}-\d{2}:' + [regex]::Escape($reference) + '$')
+            }
+        }
+    }
+
+    return [pscustomobject]@{ Names = $names.ToArray(); Patterns = $patterns.ToArray() }
 }
 
 <#

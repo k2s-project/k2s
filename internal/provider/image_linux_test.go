@@ -7,6 +7,7 @@
 package provider
 
 import (
+	"archive/tar"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -959,6 +960,77 @@ func TestLinuxContainerRuntime_ReadsTheSetupOfTheCluster(t *testing.T) {
 
 			if got := linuxContainerRuntime(configDir); got != test.want {
 				t.Fatalf("linuxContainerRuntime() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestContainerdImageName(t *testing.T) {
+	for reference, want := range map[string]string{
+		"app:1":                               "docker.io/library/app:1",
+		"app":                                 "docker.io/library/app:latest",
+		"team/app:1":                          "docker.io/team/app:1",
+		"index.docker.io/team/app:1":          "docker.io/team/app:1",
+		"localhost/app:1":                     "localhost/app:1",
+		"registry.local:5000/app":             "registry.local:5000/app:latest",
+		"ghcr.io/k2s-project/app@sha256:feed": "ghcr.io/k2s-project/app@sha256:feed",
+	} {
+		if got := containerdImageName(reference); got != want {
+			t.Errorf("containerdImageName(%q) = %q, want %q", reference, got, want)
+		}
+	}
+}
+
+func TestContainerdArchiveImageNames_TakesTheNamesThatCtrGivesTheImagesOfTheArchive(t *testing.T) {
+	archive := writeImageTestArchive(t,
+		"manifest.json", `[{"RepoTags":["app:1","example.local/team/tool:2"]}]`,
+		"./index.json", `{"manifests":[{"annotations":{"io.containerd.image.name":"ghcr.io/k2s-project/x:1","org.opencontainers.image.ref.name":"1"}},`+
+			`{"annotations":{"org.opencontainers.image.ref.name":"docker.io/library/y:3"}},{"annotations":{"org.opencontainers.image.ref.name":"v2"}},{}]}`,
+	)
+
+	names, tagOnly := containerdArchiveImageNames(archive)
+
+	wantNames := []string{"docker.io/library/app:1", "example.local/team/tool:2", "ghcr.io/k2s-project/x:1", "docker.io/library/y:3"}
+	if !reflect.DeepEqual(names, wantNames) || !reflect.DeepEqual(tagOnly, []string{"v2"}) {
+		t.Fatalf("containerdArchiveImageNames() = %v, %v; want %v, [v2]", names, tagOnly, wantNames)
+	}
+	want := `'docker.io/library/app:1'|'example.local/team/tool:2'|'ghcr.io/k2s-project/x:1'|'docker.io/library/y:3'|import-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]':v2'`
+	if got := containerdArchiveNamePatterns(archive); got != want {
+		t.Fatalf("containerdArchiveNamePatterns() = %s, want %s", got, want)
+	}
+}
+
+func TestContainerdArchiveImageNames_AnArchiveThatCannotBeReadHasNoNames(t *testing.T) {
+	notAnArchive := filepath.Join(t.TempDir(), "image.tar")
+	if err := os.WriteFile(notAnArchive, []byte("tar-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{notAnArchive, filepath.Join(t.TempDir(), "missing.tar")} {
+		if patterns := containerdArchiveNamePatterns(path); patterns != "" {
+			t.Errorf("containerdArchiveNamePatterns(%q) = %q, want none", path, patterns)
+		}
+	}
+}
+
+func TestContainerdExportName_ChoosesTheStoredNameAsExportImageShDoes(t *testing.T) {
+	tags := []string{"k2s.registry.local/app:1", "docker.io/library/app:1"}
+	for name, tc := range map[string]struct {
+		requested string
+		repoTags  []string
+		want      string
+	}{
+		"requested name is stored":          {requested: "k2s.registry.local/app:1", repoTags: tags, want: "k2s.registry.local/app:1"},
+		"short name completed by docker.io": {requested: "app:1", repoTags: tags, want: "docker.io/library/app:1"},
+		"name without tag":                  {requested: "app", repoTags: []string{"docker.io/library/app:latest"}, want: "docker.io/library/app:latest"},
+		"name that ends a stored name":      {requested: "team/app:1", repoTags: []string{"registry.local/team/app:1"}, want: "registry.local/team/app:1"},
+		"other name of the image":           {requested: "sha256:0123", repoTags: tags, want: "k2s.registry.local/app:1"},
+		"no requested name":                 {repoTags: tags, want: "k2s.registry.local/app:1"},
+		"image not inspected":               {requested: "app:1", want: "app:1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := containerdExportName(tc.requested, tc.repoTags); got != tc.want {
+				t.Fatalf("containerdExportName(%q, %v) = %q, want %q", tc.requested, tc.repoTags, got, tc.want)
 			}
 		})
 	}
@@ -2093,4 +2165,29 @@ func TestLinuxImageProvider_ContainerdMultiNode(t *testing.T) {
 	if !strings.Contains(strings.Join(remoteSSHStdins, "\n"), "remote-secret\n") {
 		t.Error("expected remote registry password to be piped via stdin")
 	}
+}
+
+// writeImageTestArchive writes a tar archive with the given member names and contents, in the given order.
+func writeImageTestArchive(t *testing.T, namesAndContents ...string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "image.tar")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	writer := tar.NewWriter(file)
+	for i := 0; i+1 < len(namesAndContents); i += 2 {
+		content := []byte(namesAndContents[i+1])
+		if err := writer.WriteHeader(&tar.Header{Name: namesAndContents[i], Mode: 0o644, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

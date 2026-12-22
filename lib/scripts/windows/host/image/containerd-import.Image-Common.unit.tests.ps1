@@ -12,7 +12,8 @@ BeforeAll {
 
     $functionNames = @(
         'Test-ImageImportSuccess', 'ConvertTo-ContainerdImageName', 'Get-DockerArchiveTagReport', 'Write-DockerArchiveDuplicateTagWarning',
-        'Invoke-LinuxNodeImageImport', 'Invoke-LinuxNodeContainerdImageImport', 'Test-ContainerdOciArchiveImport', 'Get-WindowsImageArchiveReport', 'Test-WindowsImageArchiveImport'
+        'Invoke-LinuxNodeImageImport', 'Invoke-LinuxNodeContainerdImageImport', 'Test-ContainerdOciArchiveImport', 'Get-WindowsImageArchiveReport', 'Test-WindowsImageArchiveImport',
+        'Get-ContainerdArchiveImageNames'
     )
     foreach ($name in $functionNames) {
         $functionAst = $ast.Find({
@@ -30,12 +31,13 @@ BeforeAll {
     function Write-Log { param([Parameter(ValueFromPipeline)]$Messages, [switch]$Console, [switch]$Error) process {} }
     function Get-ConfigLinuxContainerRuntime { 'containerd' }
     function Get-DockerArchiveManifestInfo { param($ImagePath) }
+    function Get-ImageArchiveIndex { param($ImagePath) }
     function Copy-ToControlPlaneViaSSHKey { param([Parameter(Position = 0)]$Source, [Parameter(Position = 1)]$Target) }
     function Copy-ToRemoteComputerViaSshKey { param($Source, $Target, $UserName, $IpAddress) }
     function Invoke-CmdOnControlPlaneViaSSHKey { param([Parameter(Position = 0)]$CmdToExecute, $Retries, $Timeout, [switch]$NoLog) }
     function Invoke-CmdOnVmViaSSHKey { param([Parameter(Position = 0)]$CmdToExecute, $IpAddress, $UserName, $Retries, $Timeout, [switch]$NoLog) }
 
-    $archivePattern = '/tmp/k2s-image-import-[0-9a-f]{32}\.tar'
+    $archivePattern = '/var/tmp/k2s-image-import-[0-9a-f]{32}\.tar'
     $importCommand = 'sudo ctr -n k8s.io images import --local --sync-fs <archive> 2>&1 && sudo sync'
     $listCommand = 'sudo ctr -n k8s.io images ls -q'
     $cleanupCommand = 'sudo rm -f <archive>'
@@ -55,10 +57,12 @@ Describe 'Image import on a Linux node with containerd' -Tag 'unit', 'ci', 'imag
         $script:storeNamesBefore = @()
         $script:storeNames = @()
         $script:manifestInfo = [pscustomobject]@{ State = 'NotFound'; Entries = @(); Reason = '' }
+        $script:archiveIndex = $null
         $script:logMessages = [System.Collections.Generic.List[string]]::new()
 
         Mock Write-Log { $script:logMessages.Add("$Messages") }
         Mock Get-DockerArchiveManifestInfo { $script:manifestInfo }
+        Mock Get-ImageArchiveIndex { $script:archiveIndex }
         Mock Copy-ToControlPlaneViaSSHKey { $script:copyTargets.Add([string]$Target) }
         Mock Copy-ToRemoteComputerViaSshKey { $script:copyTargets.Add("$UserName@${IpAddress}:$Target") }
         $remoteCommand = {
@@ -156,6 +160,42 @@ Describe 'Image import on a Linux node with containerd' -Tag 'unit', 'ci', 'imag
             "sudo ctr -n k8s.io images rm 'docker.io/library/nginx:1.29' 'example.local/app:1' 2>&1",
             $cleanupCommand
         )
+    }
+
+    It 'keeps image records that appeared during a failed import but are not named by the archive' {
+        $script:manifestInfo = [pscustomobject]@{ State = 'Valid'; Entries = $twoImages; Reason = '' }
+        $script:storeNamesBefore = @('registry.k8s.io/pause:3.10')
+        $script:storeNames = @('registry.k8s.io/pause:3.10', 'docker.io/library/nginx:1.29', 'docker.io/library/redis:7')
+        $script:failingCommand = $importCommand
+
+        $result = Invoke-LinuxNodeImageImport -ImagePath 'C:\images\two.tar' -NodeInfo $controlPlane -DockerArchive
+
+        $result | Should -BeFalse
+        @($script:commands) | Should -Be @(
+            $listCommand,
+            $importCommand,
+            $listCommand,
+            "sudo ctr -n k8s.io images rm 'docker.io/library/nginx:1.29' 2>&1",
+            $cleanupCommand
+        )
+        ($script:logMessages -join "`n") | Should -Match 'Keeping 1 image record\(s\) .* docker\.io/library/redis:7'
+    }
+
+    It 'removes the names of the OCI index of a failed import, including the placeholder of a tag-only name' {
+        $script:archiveIndex = [pscustomobject]@{ manifests = @(
+                [pscustomobject]@{ annotations = [pscustomobject]@{ 'io.containerd.image.name' = 'localhost/app:1' } }
+                [pscustomobject]@{ annotations = [pscustomobject]@{ 'org.opencontainers.image.ref.name' = '2' } }
+            )
+        }
+        $script:storeNamesBefore = @('registry.k8s.io/pause:3.10')
+        $script:storeNames = @('registry.k8s.io/pause:3.10', 'localhost/app:1', 'import-2026-12-22:2', 'registry.k8s.io/coredns:v1.12.0')
+        $script:failingCommand = $importCommand
+
+        $result = Invoke-LinuxNodeImageImport -ImagePath 'C:\images\oci.tar' -NodeInfo $controlPlane
+
+        $result | Should -BeFalse
+        @($script:commands) | Should -Contain "sudo ctr -n k8s.io images rm 'localhost/app:1' 'import-2026-12-22:2' 2>&1"
+        ($script:logMessages -join "`n") | Should -Match 'Keeping 1 image record\(s\) .* registry\.k8s\.io/coredns:v1\.12\.0'
     }
 
     It 'skips image record rollback when a failed ctr import added no image names' {

@@ -42,7 +42,7 @@ export K2S_CONTAINERS_REGISTRIES_DIR="$NODE_DIR/containers/registries.conf.d"
 export K2S_CONTAINER_AUTH_DIR="$NODE_DIR/auth"
 export K2S_CONTAINER_AUTH_FILE="$NODE_DIR/auth/auth.json"
 # answers of the stand-ins
-export nerdctl_result=0 ctr_import_result=0 image_tags='' setup_runtime='' stored_images='' incomplete_images='' ctr_images_before='' ctr_images_after=''
+export nerdctl_result=0 ctr_import_result=0 image_tags='' setup_runtime='' stored_images='' incomplete_images='' ctr_images_before='' ctr_images_after='' archive_image_names=''
 with_credentials=' (with the registry credentials of the node)'
 
 # Stand-ins that record their calls. The scripts under test run in their own shell and get them from the environment.
@@ -111,6 +111,8 @@ jq() {
         *'.status.repoTags[0]'*) printf '%s\n' "${image_tags%% *}" ;;
         *'.status.repoTags[]?'*) printf '%s\n' $image_tags ;;
         *'.LinuxContainerRuntime'*) printf '%s\n' "$setup_runtime" ;;
+        # the names of the OCI index of an archive come from $archive_image_names
+        *'io.containerd.image.name'*) [[ -z "$archive_image_names" ]] || printf '%s\n' $archive_image_names ;;
         *) printf 'jq stand-in: unexpected query: %s\n' "$*" >&2; return 1 ;;
     esac
 }
@@ -273,23 +275,28 @@ nerdctl_result=0 image_tags='' incomplete_images=''
 pass 'fetches the content that a containerd image lacks by its digest before the export, and names the image when that fails'
 
 printf 'layer' > "$TEST_DIR/blob"
-tar -cf "$TEST_DIR/oci.tar" -C "$TEST_DIR" blob
+printf '{}' > "$TEST_DIR/index.json"
+tar -cf "$TEST_DIR/oci.tar" -C "$TEST_DIR" blob index.json
 rm -f "$CALLS.imported"
 run_script containerd Import-Image.sh -t "$TEST_DIR/oci.tar"
 expect_calls 'ctr -n k8s.io images ls -q' "ctr -n k8s.io images import --local --sync-fs $TEST_DIR/oci.tar" 'sync'
 rm -f "$CALLS.imported"
-ctr_import_result=1 ctr_images_before='registry.k8s.io/pause:3.10' ctr_images_after='registry.k8s.io/pause:3.10 k2s.local/broken:v1'
+# the index names one image fully and one by a tag only, which ctr stores as 'import-<date>:<tag>'; coredns came from elsewhere
+ctr_import_result=1 ctr_images_before='registry.k8s.io/pause:3.10' archive_image_names='k2s.local/broken:v1 v2' \
+  ctr_images_after='registry.k8s.io/pause:3.10 k2s.local/broken:v1 import-2026-12-22:v2 registry.k8s.io/coredns:v1.12.0'
 : > "$CALLS"
 must_fail env K2S_LINUX_RUNTIME=containerd bash "$IMAGE_DIR/Import-Image.sh" -t "$TEST_DIR/oci.tar"
-expect_calls 'ctr -n k8s.io images ls -q' "ctr -n k8s.io images import --local --sync-fs $TEST_DIR/oci.tar" 'ctr -n k8s.io images ls -q' 'ctr -n k8s.io images rm k2s.local/broken:v1'
-ctr_import_result=0 ctr_images_before='' ctr_images_after=''
+expect_calls 'ctr -n k8s.io images ls -q' "ctr -n k8s.io images import --local --sync-fs $TEST_DIR/oci.tar" 'ctr -n k8s.io images ls -q' 'ctr -n k8s.io images rm k2s.local/broken:v1 import-2026-12-22:v2'
+grep -Fq 'Keeping 1 image record(s) that were added during the failed import but are not named by' "$TEST_DIR/output" "$K2S_LOG_FILE"
+ctr_import_result=0 ctr_images_before='' ctr_images_after='' archive_image_names=''
+rm -f "$TEST_DIR/index.json"
 rm -f "$CALLS.imported"
 printf 'no archive' > "$TEST_DIR/broken.tar"
 : > "$CALLS"
 must_fail env K2S_LINUX_RUNTIME=containerd bash "$IMAGE_DIR/Import-Image.sh" -t "$TEST_DIR/broken.tar"
 grep -Fq 'could not be read as a tar archive' "$TEST_DIR/output"
 [[ ! -s "$CALLS" ]]
-pass 'imports an archive into containerd with one ctr import, cleans up records on failed unpack, and rejects non-archives'
+pass 'imports an archive into containerd with one ctr import, removes only the records of the archive on a failed unpack, and rejects non-archives'
 
 run_script containerd Remove-Image.sh -n app:1
 expect_calls 'crictl inspecti app:1' 'crictl inspecti localhost/app:1' "nerdctl -n k8s.io rmi app:1$with_credentials"

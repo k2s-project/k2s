@@ -95,6 +95,46 @@ docker_archive_entry_count() {
   echo "$count"
 }
 
+# Prints a Docker reference as containerd stores it, e.g. 'app:1' as 'docker.io/library/app:1'.
+containerd_image_name() {
+  local reference="$1" domain='docker.io' remainder="$1" first
+  if [[ "$reference" == */* ]]; then
+    first="${reference%%/*}"
+    if [[ "$first" == *[.:]* || "$first" == localhost || "$first" != "${first,,}" ]]; then
+      domain="$first"
+      remainder="${reference#*/}"
+    fi
+  fi
+  [[ "$domain" != index.docker.io ]] || domain='docker.io'
+  [[ "$domain" != docker.io || "$remainder" == */* ]] || remainder="library/$remainder"
+  [[ "${remainder##*/}" == *[:@]* ]] || remainder="$remainder:latest"
+  printf '%s/%s\n' "$domain" "$remainder"
+}
+
+# Prints the names that 'ctr images import' gives the images of an archive, one Bash pattern per line: the tags of its
+# Docker manifest as containerd completes them and the names of its OCI index. ctr stores a name of the index that is
+# only a tag as 'import-<date>:<tag>'. An archive that cannot be read prints nothing.
+containerd_archive_name_patterns() {
+  local file="$1" content name
+  if content="$(docker_archive_manifest "$file")"; then
+    while IFS= read -r name; do
+      # a reference has no pattern characters; a name with them would match the names of other images
+      [[ -z "$name" || "$name" == *[][*?\\]* ]] || containerd_image_name "$name"
+    done < <(jq -r '.[]? | .RepoTags[]?' <<<"$content" 2>/dev/null || true)
+  fi
+  if content="$(tar -xOf "$file" index.json 2>/dev/null)"; then
+    while IFS= read -r name; do
+      if [[ -z "$name" || "$name" == *[][*?\\]* ]]; then
+        continue
+      elif [[ "$name" == *[/:@]* ]]; then
+        printf '%s\n' "$name"
+      else
+        printf 'import-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]:%s\n' "$name"
+      fi
+    done < <(jq -r '.manifests[]? | .annotations // {} | .["io.containerd.image.name"] // .["org.opencontainers.image.ref.name"] // empty' <<<"$content" 2>/dev/null || true)
+  fi
+}
+
 # Imports every entry of a multi-image Docker archive with its own Buildah selector ('@<index>' of manifest.json);
 # the entry's RepoTags are applied by Buildah. Successfully imported entries are kept when another entry fails.
 import_docker_archive_entries() {
@@ -138,14 +178,32 @@ import_single_tar() {
     names_before="$(ctr -n "$K2S_CONTAINERD_NAMESPACE" images ls -q 2>/dev/null || true)"
     # the options keep a power loss during the import from leaving a layer without files, see k2s_runtime_image_import_command
     if ! k2s_run ctr -n "$K2S_CONTAINERD_NAMESPACE" images import --local --sync-fs "$file"; then
-      local names_after="" added=() name=""
+      local names_after="" added=() kept=() name="" patterns="" pattern="" own=false
       names_after="$(ctr -n "$K2S_CONTAINERD_NAMESPACE" images ls -q 2>/dev/null || true)"
+      # other imports and image pulls of the kubelet can add names meanwhile; only the names of this archive are removed
+      patterns="$(containerd_archive_name_patterns "$file")"
       while IFS= read -r name; do
         [[ -n "$name" ]] || continue
-        if ! printf '%s\n' "$names_before" | grep -Fxq "$name"; then
+        if printf '%s\n' "$names_before" | grep -Fxq "$name"; then
+          continue
+        fi
+        own=false
+        while IFS= read -r pattern; do
+          # shellcheck disable=SC2053 # the pattern is matched as a pattern
+          if [[ -n "$pattern" && "$name" == $pattern ]]; then
+            own=true
+            break
+          fi
+        done <<< "$patterns"
+        if [[ "$own" == true ]]; then
           added+=("$name")
+        else
+          kept+=("$name")
         fi
       done <<< "$names_after"
+      if ((${#kept[@]} > 0)); then
+        k2s_log WARN "Keeping ${#kept[@]} image record(s) that were added during the failed import but are not named by $file: ${kept[*]}"
+      fi
       if ((${#added[@]} > 0)); then
         k2s_log WARN "Removing ${#added[@]} image record(s) left by failed containerd import"
         ctr -n "$K2S_CONTAINERD_NAMESPACE" images rm "${added[@]}" >/dev/null 2>&1 || true

@@ -6,6 +6,7 @@
 package provider
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -21,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1239,6 +1241,89 @@ func shSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// containerdArchiveNamePatterns returns the names that 'ctr images import' gives the images of an archive as the
+// alternatives of a shell case pattern, or "" for an archive without names. A name that is only a tag matches the
+// 'import-<date>:<tag>' that ctr stores for it.
+func containerdArchiveNamePatterns(archivePath string) string {
+	names, tagOnly := containerdArchiveImageNames(archivePath)
+	patterns := make([]string, 0, len(names)+len(tagOnly))
+	for _, name := range names {
+		patterns = append(patterns, shSingleQuote(name))
+	}
+	for _, tag := range tagOnly {
+		patterns = append(patterns, "import-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"+shSingleQuote(":"+tag))
+	}
+	return strings.Join(patterns, "|")
+}
+
+// containerdArchiveImageNames returns the names that 'ctr images import' gives the images of an archive: the tags of
+// its Docker manifest as containerd completes them and the names of its OCI index. A name of the index that is only a
+// tag is returned in tagOnly. An archive that cannot be read has no names.
+func containerdArchiveImageNames(archivePath string) (names, tagOnly []string) {
+	file, err := os.Open(archivePath)
+	if err != nil {
+		return nil, nil
+	}
+	defer file.Close()
+
+	reader := tar.NewReader(file)
+	for {
+		header, err := reader.Next()
+		if err != nil {
+			return names, tagOnly
+		}
+		switch strings.TrimPrefix(header.Name, "./") {
+		case "manifest.json":
+			var manifest []struct{ RepoTags []string }
+			if json.NewDecoder(reader).Decode(&manifest) == nil {
+				for _, entry := range manifest {
+					for _, tag := range entry.RepoTags {
+						if tag != "" {
+							names = append(names, containerdImageName(tag))
+						}
+					}
+				}
+			}
+		case "index.json":
+			var index struct {
+				Manifests []struct{ Annotations map[string]string }
+			}
+			if json.NewDecoder(reader).Decode(&index) == nil {
+				for _, manifest := range index.Manifests {
+					reference := manifest.Annotations["org.opencontainers.image.ref.name"]
+					switch {
+					case manifest.Annotations["io.containerd.image.name"] != "":
+						names = append(names, manifest.Annotations["io.containerd.image.name"])
+					case strings.ContainsAny(reference, "/:@"):
+						names = append(names, reference)
+					case reference != "":
+						tagOnly = append(tagOnly, reference)
+					}
+				}
+			}
+		}
+	}
+}
+
+// containerdImageName returns a Docker reference as containerd stores it, e.g. 'app:1' as 'docker.io/library/app:1'.
+func containerdImageName(reference string) string {
+	domain, remainder := "docker.io", reference
+	if first, rest, found := strings.Cut(reference, "/"); found &&
+		(strings.ContainsAny(first, ".:") || first == "localhost" || first != strings.ToLower(first)) {
+		domain, remainder = first, rest
+	}
+	if domain == "index.docker.io" {
+		domain = "docker.io"
+	}
+	if domain == "docker.io" && !strings.Contains(remainder, "/") {
+		remainder = "library/" + remainder
+	}
+	if !strings.ContainsAny(remainder[strings.LastIndex(remainder, "/")+1:], ":@") {
+		remainder += ":latest"
+	}
+	return domain + "/" + remainder
+}
+
 func targetLinuxNodes(target *nodeTarget) []clusterNode {
 	if target == nil {
 		return nil
@@ -1332,10 +1417,18 @@ func (p *linuxImageProvider) importRemoteLinuxImage(ctx context.Context, node cl
 		}
 		var cmd string
 		if p.usesContainerd() {
-			// Match k2s_runtime_image_import_command (--local --sync-fs + sync) and remove any records registered before a failing unpack.
+			// Match k2s_runtime_image_import_command (--local --sync-fs + sync). A failing unpack leaves the records that it
+			// registered; other imports and image pulls of the kubelet can add names meanwhile, so only names of this archive are removed.
+			rollback := "true"
+			if patterns := containerdArchiveNamePatterns(tarFile); patterns != "" {
+				rollback = fmt.Sprintf(
+					`after=$(sudo ctr -n k8s.io images ls -q 2>/dev/null || true); for n in $after; do printf '%%s\n' "$before" | grep -Fxq "$n" && continue; case "$n" in %s) sudo ctr -n k8s.io images rm "$n" >/dev/null 2>&1 || true ;; esac; done`,
+					patterns,
+				)
+			}
 			cmd = fmt.Sprintf(
-				`before=$(sudo ctr -n k8s.io images ls -q 2>/dev/null || true); if ! sudo ctr -n k8s.io images import --local --sync-fs %s; then after=$(sudo ctr -n k8s.io images ls -q 2>/dev/null || true); for n in $after; do printf '%%s\n' "$before" | grep -Fxq "$n" || sudo ctr -n k8s.io images rm "$n" >/dev/null 2>&1 || true; done; exit 1; fi && sudo sync`,
-				shSingleQuote(remoteTar),
+				`before=$(sudo ctr -n k8s.io images ls -q 2>/dev/null || true); if ! sudo ctr -n k8s.io images import --local --sync-fs %s; then %s; exit 1; fi && sudo sync`,
+				shSingleQuote(remoteTar), rollback,
 			)
 		} else {
 			cmd = fmt.Sprintf("sudo buildah pull %s", shSingleQuote(transport+remoteTar))
@@ -1379,14 +1472,15 @@ func (p *linuxImageProvider) exportRemoteLinuxImage(ctx context.Context, node cl
 	remoteTar := remoteDir + "/export.tar"
 	var cmd string
 	if p.usesContainerd() {
-		exportRef := cfg.ImageName
+		// ctr addresses an image only by a name that it stores; the requested name can be a short form of it
+		var repoTags []string
+		resolveCmd := fmt.Sprintf("sudo crictl inspecti %s 2>/dev/null | jq -r '.status.repoTags[]?'", shSingleQuote(ref))
+		if resolved, rErr := p.worker().runLinuxNodeCmd(ctx, node, resolveCmd, nil, false); rErr == nil {
+			repoTags = strings.Fields(resolved)
+		}
+		exportRef := containerdExportName(cfg.ImageName, repoTags)
 		if exportRef == "" {
-			resolveCmd := fmt.Sprintf("sudo crictl inspecti %s 2>/dev/null | jq -r '.status.repoTags[0] // empty'", shSingleQuote(ref))
-			if resolved, rErr := p.worker().runLinuxNodeCmd(ctx, node, resolveCmd, nil, false); rErr == nil && strings.TrimSpace(resolved) != "" {
-				exportRef = strings.TrimSpace(resolved)
-			} else {
-				exportRef = ref
-			}
+			exportRef = ref
 		}
 		cmd = fmt.Sprintf(
 			`img=%s; if ! sudo ctr -n k8s.io images check "name==$img" 2>/dev/null | grep -q '[[:space:]]complete[[:space:]]'; then digest=$(sudo ctr -n k8s.io images ls "name==$img" 2>/dev/null | awk 'NR==2 { print $3 }'); [ -n "$digest" ] && sudo DOCKER_CONFIG=%s nerdctl -n k8s.io pull --unpack=false -q "${img%%:*}@$digest" >/dev/null 2>&1 || true; fi; sudo ctr -n k8s.io images export --platform "linux/$(dpkg --print-architecture)" %s "$img" && sudo chmod 644 %s`,
@@ -1406,6 +1500,29 @@ func (p *linuxImageProvider) exportRemoteLinuxImage(ctx context.Context, node cl
 		}
 	}
 	return p.worker().scpFromLinuxNode(ctx, node, remoteTar, outputPath)
+}
+
+// containerdExportName returns the stored name under which a containerd image is exported, chosen as
+// Export-Image.sh chooses it: the requested name, then that name as containerd completes it, then a name
+// that ends with it, and else the first name of the image. Without a requested name it is the first name.
+func containerdExportName(requested string, repoTags []string) string {
+	if requested != "" {
+		for _, candidate := range []string{requested, requested + ":latest", "docker.io/library/" + requested,
+			"docker.io/library/" + requested + ":latest", "docker.io/" + requested, "docker.io/" + requested + ":latest"} {
+			if slices.Contains(repoTags, candidate) {
+				return candidate
+			}
+		}
+		for _, tag := range repoTags {
+			if strings.HasSuffix(tag, "/"+requested) || strings.HasSuffix(tag, "/"+requested+":latest") {
+				return tag
+			}
+		}
+	}
+	if len(repoTags) > 0 {
+		return repoTags[0]
+	}
+	return requested
 }
 
 func (p *linuxImageProvider) tagRemoteLinuxImage(ctx context.Context, node clusterNode, cfg ImageTagConfig) error {

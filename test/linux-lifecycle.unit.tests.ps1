@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-Describe 'Linux host start readiness Bash checks' -Tag 'unit', 'ci' {
+Describe 'Linux host lifecycle Bash checks' -Tag 'unit', 'ci' {
     BeforeAll {
         $bashPath = $null
         foreach ($gitCommand in @(Get-Command git.exe -CommandType Application -ErrorAction Stop)) {
@@ -17,7 +17,7 @@ Describe 'Linux host start readiness Bash checks' -Tag 'unit', 'ci' {
             if ($bashPath) { break }
         }
         if (-not $bashPath) {
-            throw 'Git for Windows Bash is required to run the Linux host start readiness checks.'
+            throw 'Git for Windows Bash is required to run the Linux host lifecycle checks.'
         }
     }
 
@@ -27,5 +27,13 @@ Describe 'Linux host start readiness Bash checks' -Tag 'unit', 'ci' {
 
         $exitCode | Should -Be 0 -Because $output
         $output | Should -Match 'Linux start readiness tests passed\.'
+    }
+
+    It 'passes the Windows worker stop checks' {
+        $output = & $bashPath "$PSScriptRoot\linux-worker-stop.sh" 2>&1 | Out-String
+        $exitCode = $LASTEXITCODE
+
+        $exitCode | Should -Be 0 -Because $output
+        $output | Should -Match 'Windows worker stop tests passed\.'
     }
 }

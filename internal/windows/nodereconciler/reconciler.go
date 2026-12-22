@@ -15,10 +15,10 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/informers"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/cache"
 
 	"github.com/k2s-project/k2s/internal/core/clusterconfig"
 	kos "github.com/k2s-project/k2s/internal/os"
@@ -306,63 +306,129 @@ func (r *Reconciler) cleanupDeletedNodeLocked(name string, pending pendingDelete
 	return errors.Join(errs...)
 }
 
+// Run lists and watches managed Nodes until ctx is cancelled. It uses plain list/watch instead of a
+// client-go informer, which keeps k8s.io/client-go/tools/cache (and its go-difflib dependency) out of the build.
 func (r *Reconciler) Run(ctx context.Context, client kubernetes.Interface) error {
-	factory := informers.NewSharedInformerFactoryWithOptions(
-		client,
-		r.cfg.ResyncPeriod,
-		informers.WithTweakListOptions(func(opts *metav1.ListOptions) {
-			opts.LabelSelector = clusterconfig.ManagedLabelSelector
-		}),
-	)
-
-	nodeInformer := factory.Core().V1().Nodes().Informer()
-	_, err := nodeInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			if n, ok := obj.(*corev1.Node); ok {
-				if err := r.ReconcileNode(n); err != nil {
-					slog.Error("[NodeReconciler] Reconcile on add failed", "node", n.Name, "err", err)
-				}
-			}
-		},
-		UpdateFunc: func(_, newObj any) {
-			if n, ok := newObj.(*corev1.Node); ok {
-				if err := r.ReconcileNode(n); err != nil {
-					slog.Error("[NodeReconciler] Reconcile on update failed", "node", n.Name, "err", err)
-				}
-			}
-		},
-		DeleteFunc: func(obj any) {
-			n, ok := obj.(*corev1.Node)
-			if !ok {
-				if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
-					n, _ = tombstone.Obj.(*corev1.Node)
-				}
-			}
-			if n != nil {
-				if err := r.DeleteNode(n); err != nil {
-					slog.Error("[NodeReconciler] Cleanup on delete failed", "node", n.Name, "err", err)
-				}
-			}
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("register node informer handlers: %w", err)
-	}
-
-	factory.Start(ctx.Done())
-	if !cache.WaitForCacheSync(ctx.Done(), nodeInformer.HasSynced) {
-		return errors.New("node informer cache failed to sync before context cancellation")
-	}
-
+	known := make(map[string]*corev1.Node)
 	ticker := time.NewTicker(r.cfg.ResyncPeriod)
 	defer ticker.Stop()
-	for {
+
+	backoff := minRetryBackoff
+	for ctx.Err() == nil {
+		resourceVersion, err := r.listAndReconcile(ctx, client, known)
+		if err == nil {
+			backoff = minRetryBackoff
+			err = r.watchNodes(ctx, client, resourceVersion, known, ticker.C)
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		slog.Warn("[NodeReconciler] Node list/watch failed, retrying", "err", err, "backoff", backoff)
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-ticker.C:
-			r.RetryPendingDeletes()
+		case <-time.After(backoff):
 		}
+		backoff = min(backoff*2, maxRetryBackoff)
+	}
+	return nil
+}
+
+const (
+	minRetryBackoff = time.Second
+	maxRetryBackoff = 30 * time.Second
+	watchTimeoutSec = int64(300)
+)
+
+// listAndReconcile reconciles every managed Node and cleans up Nodes that disappeared while no watch was active.
+func (r *Reconciler) listAndReconcile(ctx context.Context, client kubernetes.Interface, known map[string]*corev1.Node) (string, error) {
+	list, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{LabelSelector: clusterconfig.ManagedLabelSelector})
+	if err != nil {
+		return "", fmt.Errorf("list managed nodes: %w", err)
+	}
+
+	listed := make(map[string]struct{}, len(list.Items))
+	for i := range list.Items {
+		node := &list.Items[i]
+		listed[node.Name] = struct{}{}
+		known[node.Name] = node
+		r.reconcileNode(node)
+	}
+	for name, node := range known {
+		if _, ok := listed[name]; !ok {
+			delete(known, name)
+			r.deleteNode(node)
+		}
+	}
+	return list.ResourceVersion, nil
+}
+
+// watchNodes returns an error when the caller has to list again, e.g. after the resource version expired.
+func (r *Reconciler) watchNodes(ctx context.Context, client kubernetes.Interface, resourceVersion string, known map[string]*corev1.Node, resync <-chan time.Time) error {
+	for ctx.Err() == nil {
+		timeout := watchTimeoutSec
+		w, err := client.CoreV1().Nodes().Watch(ctx, metav1.ListOptions{
+			LabelSelector:       clusterconfig.ManagedLabelSelector,
+			ResourceVersion:     resourceVersion,
+			AllowWatchBookmarks: true,
+			TimeoutSeconds:      &timeout,
+		})
+		if err != nil {
+			return fmt.Errorf("watch managed nodes: %w", err)
+		}
+
+		resourceVersion, err = r.consumeEvents(ctx, w, resourceVersion, known, resync)
+		w.Stop()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *Reconciler) consumeEvents(ctx context.Context, w watch.Interface, resourceVersion string, known map[string]*corev1.Node, resync <-chan time.Time) (string, error) {
+	for {
+		select {
+		case <-ctx.Done():
+			return resourceVersion, nil
+		case <-resync:
+			r.RetryPendingDeletes()
+			for _, node := range known {
+				r.reconcileNode(node)
+			}
+		case event, ok := <-w.ResultChan():
+			if !ok {
+				return resourceVersion, nil
+			}
+			if event.Type == watch.Error {
+				return resourceVersion, fmt.Errorf("watch error event: %w", apierrors.FromObject(event.Object))
+			}
+			node, isNode := event.Object.(*corev1.Node)
+			if !isNode {
+				continue
+			}
+			resourceVersion = node.ResourceVersion
+			switch event.Type {
+			case watch.Added, watch.Modified:
+				known[node.Name] = node
+				r.reconcileNode(node)
+			case watch.Deleted:
+				delete(known, node.Name)
+				r.deleteNode(node)
+			}
+		}
+	}
+}
+
+func (r *Reconciler) reconcileNode(node *corev1.Node) {
+	if err := r.ReconcileNode(node); err != nil {
+		slog.Error("[NodeReconciler] Reconcile failed", "node", node.Name, "err", err)
+	}
+}
+
+func (r *Reconciler) deleteNode(node *corev1.Node) {
+	if err := r.DeleteNode(node); err != nil {
+		slog.Error("[NodeReconciler] Cleanup on delete failed", "node", node.Name, "err", err)
 	}
 }
 

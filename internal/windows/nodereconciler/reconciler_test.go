@@ -4,6 +4,7 @@
 package nodereconciler_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -16,6 +17,9 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/watch"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/k2s-project/k2s/internal/core/clusterconfig"
 	"github.com/k2s-project/k2s/internal/windows/nodereconciler"
@@ -331,6 +335,43 @@ var _ = Describe("Reconciler", func() {
 		Expect(fakeNet.forwardedIPs).To(BeEmpty())
 		Expect(fakeNet.addedRoutes).To(BeEmpty())
 		Expect(fakeNet.hnsReconcileCount).To(Equal(0))
+	})
+})
+
+var _ = Describe("Run", func() {
+	It("reconciles listed nodes, then applies watched adds and deletes", func() {
+		tempDir := GinkgoT().TempDir()
+		vfpRulesPath := filepath.Join(tempDir, "vfprules.json")
+		Expect(os.WriteFile(vfpRulesPath, []byte(`{"routes":[],"vfpapi":[]}`), 0644)).To(Succeed())
+		configDir := filepath.Join(tempDir, "cfg")
+		Expect(os.MkdirAll(configDir, 0755)).To(Succeed())
+
+		listed := newManagedNode("listed-worker", "172.20.5.0/24", "192.168.10.51")
+		added := newManagedNode("added-worker", "172.20.6.0/24", "192.168.10.52")
+		client := fake.NewSimpleClientset(listed)
+		watcher := watch.NewFake()
+		client.PrependWatchReactor("nodes", k8stesting.DefaultWatchReactor(watcher, nil))
+
+		fakeNet := newFakeHostNetworking()
+		reconciler := nodereconciler.New(nodereconciler.Config{
+			VfpRulesPath: vfpRulesPath,
+			VfpGatewayIP: "172.20.1.2",
+			ConfigDir:    configDir,
+		}, fakeNet)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- reconciler.Run(ctx, client) }()
+
+		// The fake watcher is unbuffered, so a send only returns once the previous event was fully handled.
+		watcher.Add(added)
+		watcher.Delete(listed)
+		watcher.Modify(added)
+		cancel()
+		Eventually(done).Should(Receive(BeNil()))
+
+		Expect(fakeNet.addedRoutes).To(HaveKeyWithValue("172.20.6.0/24", "192.168.10.52"))
+		Expect(fakeNet.deletedRoutes).To(Equal([]string{"172.20.5.0/24"}))
 	})
 })
 

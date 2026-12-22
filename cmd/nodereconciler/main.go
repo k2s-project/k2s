@@ -34,7 +34,7 @@ func main() {
 	configDir := flag.String("config-dir", `C:\ProgramData\K2s`, "K2s setup config directory for cluster.json cache")
 	loopbackAdapter := flag.String("loopback-adapter", "Loopbackk2s", "Name of the K2s loopback adapter")
 	hnsModulePath := flag.String("hns-module", "", "Path to hns.module.psm1 providing Get-HnsEndpoint (default: derived from the executable location)")
-	resyncPeriod := flag.Duration("resync", 60*time.Second, "Informer resync period")
+	resyncPeriod := flag.Duration("resync", 60*time.Second, "Node resync period")
 	flag.Parse()
 
 	if *versionFlag {
@@ -80,7 +80,7 @@ func main() {
 				slog.Info("[NodeReconciler] Shutting down cleanly")
 				return
 			}
-			slog.Warn("[NodeReconciler] Informer loop exited; retrying", "err", err)
+			slog.Warn("[NodeReconciler] Node watch loop exited; retrying", "err", err)
 		}
 
 		select {

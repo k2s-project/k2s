@@ -384,6 +384,7 @@ With *containerd*, `k2s image build` builds Linux images with *nerdctl* and *Bui
     - `k2s node add --node-package` is not supported, because node packages do not contain *containerd*; Linux nodes are added online.
     - The `gpu-node` addon and the GPU setup of Linux worker nodes are not available; a node with a GPU is added without GPU support.
     - Delta packages do not update such a cluster.
+    - `k2s system upgrade --node` does not upgrade a Linux worker node of such a cluster with a node package.
 
 ### Using Locally-Built Kubernetes Binaries
 

@@ -312,6 +312,12 @@ try {
 
     switch ($nodeOs) {
         'linux' {
+            # the upgrade loads the images of the node package with Buildah, which fills the image store of CRI-O only
+            $linuxRuntime = Get-ConfigLinuxContainerRuntime
+            if ($linuxRuntime -ne 'crio') {
+                throw "[NodeUpgrade] A node package cannot upgrade a Linux node of a cluster whose Linux nodes run '$linuxRuntime' yet. The node has not been changed."
+            }
+
             # Reads lsb_release via SSH key - returns e.g. 'debian12', 'debian13', 'ubuntu22'
             $distKey = Get-InstalledDistribution -UserName $UserName -IpAddress $nodeIp
             Write-Log "[NodeUpgrade] Detected Linux distribution: $distKey" -Console

@@ -163,7 +163,8 @@ function Get-LinuxNodeServicesStartCommand {
     if ($Runtime -eq 'containerd') {
         return 'sudo systemctl start containerd && sudo systemctl start kubelet'
     }
-    return 'sudo systemctl start crio 2>/dev/null || true; sudo systemctl start containerd 2>/dev/null || true; sudo systemctl start kubelet'
+    # the node image also carries containerd, which stays disabled on a CRI-O node
+    return 'sudo systemctl start crio 2>/dev/null || true; sudo systemctl start kubelet'
 }
 
 <#

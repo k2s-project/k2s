@@ -251,9 +251,12 @@ Describe 'Linux node services' -Tag 'unit', 'ci', 'container-runtime' {
         Get-LinuxNodeServicesStartCommand -Runtime 'containerd' | Should -BeExactly 'sudo systemctl start containerd && sudo systemctl start kubelet'
     }
 
-    It 'keeps the CRI-O commands as they were before the runtime selection' {
+    It 'starts only CRI-O on a CRI-O node, which also carries the disabled containerd' {
         Get-LinuxNodeServicesStartCommand -Runtime 'crio' |
-            Should -BeExactly 'sudo systemctl start crio 2>/dev/null || true; sudo systemctl start containerd 2>/dev/null || true; sudo systemctl start kubelet'
+            Should -BeExactly 'sudo systemctl start crio 2>/dev/null || true; sudo systemctl start kubelet'
+    }
+
+    It 'keeps the CRI-O stop command as it was before the runtime selection' {
         Get-LinuxNodeServicesStopCommand -Runtime 'crio' |
             Should -BeExactly 'sudo systemctl stop kubelet; sudo systemctl stop crio || true; sudo systemctl stop containerd || true'
     }

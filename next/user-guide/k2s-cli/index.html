@@ -4484,6 +4484,7 @@ SPDX-License-Identifier: Apache-2.0
 <p>Stops the running <em>K2s</em> cluster.</p>
 <div class="highlight"><span class="filename">Bash Session</span><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="go">k2s stop [flags]</span>
 </code></pre></div>
+<p>On a <em>Linux</em> host with a managed Windows worker, the command first stops the <em>K2s</em> services inside the worker and removes its <em>K2s</em> network setup, as on a Windows host, and then shuts the worker <abbr title="Virtual Machine">VM</abbr> down. If stopping the services fails or takes longer than 300 seconds, a warning is logged and the <abbr title="Virtual Machine">VM</abbr> is shut down anyway. If the <abbr title="Virtual Machine">VM</abbr> does not shut down within 120 seconds, it is forced off.</p>
 <table>
 <thead>
 <tr>

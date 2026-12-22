@@ -32,7 +32,8 @@ var (
 
 func TestIngressNginxGwBackupRestore(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "ingress nginx-gw Addon Backup/Restore Acceptance Tests", Label("addon", "addon-ilities", "acceptance", "setup-required", "invasive", "ingress", "nginx-gw", "backup-restore", "system-running"))
+	// TODO: uncomment "linux-host" and test this suite on a Linux host once backup and restore of this addon are available there.
+	RunSpecs(t, "ingress nginx-gw Addon Backup/Restore Acceptance Tests", Label("addon", "addon-ilities", "acceptance", "setup-required", "invasive", "ingress", "nginx-gw", "backup-restore", "system-running" /*, "linux-host" */))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

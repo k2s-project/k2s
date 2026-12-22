@@ -31,7 +31,8 @@ var (
 
 func TestTraefikSecurity(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "Ingress-traefik and Security (Enhanced) Addon Acceptance Tests", Label("addon", "addon-security-enhanced-2", "acceptance", "setup-required", "invasive", "ingress-traefik", "system-running"))
+	// TODO: uncomment "linux-host" and test this suite on a Linux host once the security addon is available there.
+	RunSpecs(t, "Ingress-traefik and Security (Enhanced) Addon Acceptance Tests", Label("addon", "addon-security-enhanced-2", "acceptance", "setup-required", "invasive", "ingress-traefik", "system-running" /*, "linux-host" */))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

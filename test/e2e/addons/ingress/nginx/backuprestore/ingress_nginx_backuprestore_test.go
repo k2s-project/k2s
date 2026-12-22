@@ -32,7 +32,8 @@ var (
 
 func TestIngressNginxBackupRestore(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "ingress nginx Addon Backup/Restore Acceptance Tests", Label("addon", "addon-ilities", "acceptance", "setup-required", "invasive", "ingress", "nginx", "backup-restore", "system-running"))
+	// TODO: uncomment "linux-host" once this suite has been tested on a Linux host.
+	RunSpecs(t, "ingress nginx Addon Backup/Restore Acceptance Tests", Label("addon", "addon-ilities", "acceptance", "setup-required", "invasive", "ingress", "nginx", "backup-restore", "system-running" /*, "linux-host" */))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

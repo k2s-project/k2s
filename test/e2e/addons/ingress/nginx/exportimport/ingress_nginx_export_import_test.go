@@ -35,7 +35,8 @@ var (
 
 func TestIngressNginxExportImport(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "ingress nginx Addon Export/Import Tests", Label("addon", "addon-communication", "acceptance", "internet-required", "setup-required", "invasive", "ingress-nginx", "export-import", "air-gapped", "system-running"))
+	// TODO: uncomment "linux-host" once this suite has been tested on a Linux host.
+	RunSpecs(t, "ingress nginx Addon Export/Import Tests", Label("addon", "addon-communication", "acceptance", "internet-required", "setup-required", "invasive", "ingress-nginx", "export-import", "air-gapped", "system-running" /*, "linux-host" */))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

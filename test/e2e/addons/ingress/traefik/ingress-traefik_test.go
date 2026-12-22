@@ -37,7 +37,7 @@ var (
 
 func TestIngressTraefik(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "ingress traefik Addon Acceptance Tests", Label("addon", "addon-communication", "acceptance", "setup-required", "invasive", "ingress-traefik", "system-running"))
+	RunSpecs(t, "ingress traefik Addon Acceptance Tests", Label("addon", "addon-communication", "acceptance", "setup-required", "invasive", "ingress-traefik", "system-running", "linux-host"))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

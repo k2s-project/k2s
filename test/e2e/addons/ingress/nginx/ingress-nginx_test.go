@@ -34,7 +34,7 @@ var (
 
 func TestIngressNginx(t *testing.T) {
 	RegisterFailHandler(Fail)
-	RunSpecs(t, "ingress nginx Addon Acceptance Tests", Label("addon", "addon-communication", "acceptance", "setup-required", "invasive", "ingress-nginx", "system-running"))
+	RunSpecs(t, "ingress nginx Addon Acceptance Tests", Label("addon", "addon-communication", "acceptance", "setup-required", "invasive", "ingress-nginx", "system-running", "linux-host"))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

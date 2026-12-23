@@ -90,15 +90,17 @@ var _ = Describe("self-join of a Linux worker", Serial, Ordered, func() {
 		if config == nil {
 			Skip("Skipping node self-join tests: no cluster.json found")
 		}
+		// A worker outside the control-plane network needs --host-ip to reach the API server, which this suite
+		// leaves to discovery on purpose; only a VM on KubeSwitch reaches the API server directly.
 		index := slices.IndexFunc(config.Nodes, func(node clusterconfig.Node) bool {
-			return node.Role == clusterconfig.RoleWorker && node.OS == clusterconfig.OsTypeLinux && node.Username != ""
+			return node.Role == clusterconfig.RoleWorker && node.OS == clusterconfig.OsTypeLinux &&
+				node.NodeType == clusterconfig.NodeTypeVMExisting && node.Username != ""
 		})
 		if index < 0 {
-			Skip("Skipping node self-join tests: no Linux worker with a stored SSH user found in cluster.json")
+			Skip("Skipping node self-join tests: no Linux worker of type VM-EXISTING with a stored SSH user found in cluster.json")
 		}
 		worker = config.Nodes[index]
 		Expect(clusterconfig.IsValidSSHUsername(worker.Username)).To(BeTrue())
-		Expect(worker.NodeType).To(BeElementOf(clusterconfig.NodeTypeHost, clusterconfig.NodeTypeVMExisting))
 		GinkgoWriter.Printf("Self-join worker: name=%s ip=%s type=%s user=%s\n", worker.Name, worker.IpAddress, worker.NodeType, worker.Username)
 
 		// Only a cluster with a Linux worker needs the package; others skip above

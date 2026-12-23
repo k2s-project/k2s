@@ -159,11 +159,12 @@ go test ./test/e2e/cluster/noderename -run 'TestWorkerDiscovery|TestReplacementN
 The [node-self-join suite](https://github.com/k2s-project/k2s/blob/main/test/e2e/cluster/nodeselfjoin/node_self_join_test.go)
 tests that a Debian 13 worker joins a Windows-hosted cluster by itself with
 `join-k2s-node.sh` from a node package, and that the `nodereconciler` service
-picks it up without any `k2s` command. It reuses the first Linux worker in
-`cluster.json` that has a stored SSH user, so a fixture provisioner must add one
-with `k2s node add` first. Both `HOST` and `VM-EXISTING` workers are supported; the
-node type is passed to the script. Existing Hyper-V VMs on KubeSwitch are the
-setup the documented `VM-EXISTING` flow is written for.
+picks it up without any `k2s` command. It reuses the first existing Hyper-V VM
+(`VM-EXISTING`) Linux worker in `cluster.json` that has a stored SSH user, so a
+fixture provisioner must add one with `k2s node add` first; the suite is skipped
+without one. Bare-metal (`HOST`) workers are not covered: a node outside the
+control-plane network cannot reach the API server without `--host-ip`, and the suite
+deliberately tests the discovery of that address.
 
 The suite runs these steps in order:
 

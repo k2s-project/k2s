@@ -312,6 +312,32 @@ EOF
     || { k2s_log ERROR "Could not enable k2s-routes.service on $K2S_NODE_IP."; return 1; }
 }
 
+# Flannel on the control plane is pinned to the K2s switch (see k2s_install_cluster), so it cannot install the
+# host-gw pod-subnet routes of nodes on the host's LAN. Route them through the interface that reaches each of
+# them. Nodes behind the K2s switch (the Windows worker) and this host itself are left to Flannel and the
+# switch setup.
+k2s_node_sync_host_routes() {
+  local nodes ip pod_cidr route dev
+  nodes=$(KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl get nodes -o json 2>/dev/null \
+    | jq -r '.items[] | [(.status.addresses[] | select(.type == "InternalIP") | .address), (.spec.podCIDR // "")] | @tsv') || return 0
+  while IFS=$'\t' read -r ip pod_cidr; do
+    [[ -n $ip && -n $pod_cidr ]] || continue
+    route=$(ip -4 route get "$ip" 2>/dev/null | head -n 1) || continue
+    [[ $route == local* || $route == *" via "* ]] && continue
+    dev=$(awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }' <<< "$route")
+    [[ -n $dev && $dev != kubeswitch ]] || continue
+    k2s_log INFO "Routing pod subnet $pod_cidr via $ip on $dev."
+    ip route replace "$pod_cidr" via "$ip" dev "$dev" || k2s_log WARN "Could not route pod subnet $pod_cidr via $ip on $dev."
+  done <<< "$nodes"
+}
+
+# Removes the route that k2s_node_sync_host_routes added for the node.
+k2s_node_remove_host_route() {
+  local pod_cidr="$1"
+  [[ -n $pod_cidr ]] || return 0
+  ip -4 route show root "$pod_cidr" | grep -v 'proto kernel' | while read -r route; do ip route delete $route; done || true
+}
+
 # Joins the worker with a fresh token from the control plane. The control plane is this host.
 k2s_node_join() {
   local join_command command api_server_endpoint token ca_cert_hash quoted_endpoint quoted_token quoted_hash quoted_node_ip join_config

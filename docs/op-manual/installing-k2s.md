@@ -284,7 +284,9 @@ K2s services; the installer does not change global proxy environment settings.
 For workload pods and the managed Windows worker, the same proxy is available at the configured
 `smallsetup.kubeSwitch` address from [cfg/config.json](https://github.com/k2s-project/k2s/blob/main/cfg/config.json){target="_blank"}
 on port `8181`. The Linux implementation creates a K2s-owned `k2s-switch`
-libvirt NAT network with the same addressing contract as KubeSwitch. The proxy
+libvirt NAT network with the same addressing contract as KubeSwitch. libvirt lets only traffic of that
+subnet cross the bridge, so K2s adds three `FORWARD` rules (comment `k2s-pod-forward`) that allow pod-CIDR
+traffic from and to the bridge; they are re-applied on every start and removed with the worker. The proxy
 only accepts loopback, pod-CIDR, service-CIDR, and K2s-switch clients.
 
 The managed worker requires nested virtualization, `/dev/kvm`, a running

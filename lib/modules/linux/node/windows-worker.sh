@@ -129,6 +129,41 @@ k2s_windows_worker_preflight_tools() {
   fi
 }
 
+# libvirt's NAT network lets only traffic of its own subnet cross the KubeSwitch bridge: its FORWARD rules
+# (LIBVIRT_FWI/FWO) accept packets from/to 172.19.1.0/24 and REJECT everything else. Pod traffic is routed
+# over the bridge with the pod addresses (host-gw): Linux pods to Windows pods, Windows pods to Linux pods
+# and to the internet. Without these rules all of it is rejected with 'icmp-port-unreachable' (curl exit 7
+# or a timeout), while the host itself still reaches the Windows pods because that is not forwarded. The
+# rules go to the top of FORWARD, before libvirt's jumps, and are re-applied after every network start,
+# as libvirt rebuilds its own chains then. NAT of the worker itself and of pods stays as it is.
+readonly K2S_WINDOWS_WORKER_FORWARD_COMMENT='k2s-pod-forward'
+
+k2s_windows_worker_forward_specs() {
+  local pod_cidr
+  pod_cidr=$(k2s_cfg '.smallsetup.podNetworkCIDR') || return 1
+  printf '%s\n' "-i $K2S_WINDOWS_WORKER_BRIDGE -s $pod_cidr" "-o $K2S_WINDOWS_WORKER_BRIDGE -d $pod_cidr" "-o $K2S_WINDOWS_WORKER_BRIDGE -s $pod_cidr"
+}
+
+k2s_windows_worker_forward_rules_remove() {
+  local spec specs
+  specs=$(k2s_windows_worker_forward_specs) || return 0
+  while IFS= read -r spec; do
+    # shellcheck disable=SC2086
+    while iptables -D FORWARD $spec -m comment --comment "$K2S_WINDOWS_WORKER_FORWARD_COMMENT" -j ACCEPT 2>/dev/null; do :; done
+  done <<< "$specs"
+}
+
+k2s_windows_worker_allow_pod_forwarding() {
+  local spec specs
+  specs=$(k2s_windows_worker_forward_specs) || return 1
+  k2s_windows_worker_forward_rules_remove
+  while IFS= read -r spec; do
+    # shellcheck disable=SC2086
+    iptables -I FORWARD 1 $spec -m comment --comment "$K2S_WINDOWS_WORKER_FORWARD_COMMENT" -j ACCEPT || { k2s_log ERROR "Could not allow pod traffic over the KubeSwitch bridge: iptables $spec"; return 1; }
+  done <<< "$specs"
+  k2s_log INFO "Allowed pod traffic over the KubeSwitch bridge '$K2S_WINDOWS_WORKER_BRIDGE'."
+}
+
 k2s_windows_worker_network_create() {
   local gateway network_cidr worker_ip prefix network_xml result existing_xml pod_subnet
   gateway=$(k2s_windows_worker_gateway) || return 1
@@ -149,6 +184,7 @@ k2s_windows_worker_network_create() {
       virsh net-start "$K2S_WINDOWS_WORKER_NETWORK" 2>/dev/null || true
       virsh net-autostart "$K2S_WINDOWS_WORKER_NETWORK" || return 1
       ip route replace "$pod_subnet" via "$worker_ip"
+      k2s_windows_worker_allow_pod_forwarding || return $?
       return 0
     fi
   fi
@@ -160,6 +196,7 @@ EOF
   result=$?; rm -f "$network_xml"
   (( result == 0 )) || return "$result"
   ip route replace "$pod_subnet" via "$worker_ip"
+  k2s_windows_worker_allow_pod_forwarding || return $?
 }
 
 k2s_windows_worker_prepare_image() {
@@ -1342,6 +1379,7 @@ EOF
 k2s_windows_worker_start() {
   k2s_windows_worker_compact_recover_domain || return $?
   virsh net-start "$K2S_WINDOWS_WORKER_NETWORK" 2>/dev/null || true
+  k2s_windows_worker_allow_pod_forwarding || return $?
   virsh start "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null || true
   k2s_windows_worker_wait_for_ssh || return $?
   k2s_windows_worker_sync_clock || return $?
@@ -1572,6 +1610,7 @@ k2s_windows_worker_remove() {
   local vm_dir
   vm_dir=$(k2s_windows_worker_vm_dir)
   ip route del "$(k2s_windows_worker_pod_subnet)" 2>/dev/null || true
+  k2s_windows_worker_forward_rules_remove
   virsh destroy "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null || true
   virsh undefine "$K2S_WINDOWS_WORKER_NAME" --remove-all-storage --nvram 2>/dev/null || true
   rm -f "$vm_dir/$K2S_WINDOWS_WORKER_NAME.qcow2" "/var/lib/libvirt/qemu/nvram/${K2S_WINDOWS_WORKER_NAME}_VARS.fd"

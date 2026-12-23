@@ -275,12 +275,17 @@ k2s_install_cluster() {
   # Flannel always uses host-gw (also for --linux-only): no VXLAN encapsulation anywhere in K2s.
   local flannel_backend='host-gw'
   # With a managed Windows worker, the worker is reachable only through the K2s switch (libvirt bridge),
-  # exactly like the Windows host's KubeMaster VM whose Flannel interface is its NIC on the KubeSwitch.
-  # host-gw adds the route to the worker's pod subnet on Flannel's interface, so bind Flannel to the
-  # switch; on the primary NIC the route to the worker is 'network is unreachable' and replaces (and
-  # thereby removes) the route that the install added. Without a worker there is no switch.
-  local flannel_iface_args=()
-  [[ "$K2S_LINUX_ONLY" == true ]] || flannel_iface_args=(-e "s|^\\( *\\)- --kube-subnet-mgr\$|&\\n\\1- --iface=$K2S_WINDOWS_WORKER_BRIDGE|")
+  # like the Windows host's KubeMaster VM, whose Flannel interface is its NIC on the KubeSwitch. host-gw
+  # adds the route to the worker's pod subnet on Flannel's interface, so Flannel must use the switch:
+  # on the primary NIC that route fails ('network is unreachable') and replaces, and thereby removes,
+  # the route the install added. --iface-can-reach selects the interface that reaches the worker. This
+  # is the switch on the control plane and an ordinary NIC on a node added with 'k2s node add', which
+  # has no K2s switch, so the DaemonSet needs no per-node settings. Without a worker there is no switch.
+  local flannel_iface_args=() worker_ip
+  if [[ "$K2S_LINUX_ONLY" != true ]]; then
+    worker_ip=$(k2s_windows_worker_ip) || return 1
+    flannel_iface_args=(-e "s|^\\( *\\)- --kube-subnet-mgr\$|&\\n\\1- --iface-can-reach=$worker_ip|")
+  fi
   sed -e 's|NETWORK.NAME|cbr0|g' -e "s|NETWORK.ADDRESS|$(k2s_cfg '.smallsetup.podNetworkCIDR')|g" -e "s|NETWORK.TYPE|$flannel_backend|g" "${flannel_iface_args[@]}" "$flannel" | k2s_kubectl apply -f - || return 1
   k2s_log INFO 'Waiting for Flannel CNI to become ready.'
   if ! k2s_kubectl -n kube-flannel rollout status daemonset/kube-flannel-ds --timeout=120s; then

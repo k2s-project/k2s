@@ -241,6 +241,31 @@ k2s_deploy_clusterip_webhook() {
   k2s_clusterip_webhook_verify
 }
 
+# Makes 'k2s' available on the PATH of every user, also in 'sudo k2s' (sudo's secure_path contains
+# /usr/local/bin), the way kubectl is. A link keeps the executable in the installation directory, which
+# the CLI derives from its resolved location. A different file already at that path is left alone.
+K2S_CLI_LINK=/usr/local/bin/k2s
+
+k2s_cli_link_install() {
+  local target="$K2S_INSTALL_DIR/k2s"
+  if [[ ! -x "$target" ]]; then
+    k2s_log WARN "Not linking k2s into /usr/local/bin: $target is not an executable."
+    return 0
+  fi
+  if [[ -e "$K2S_CLI_LINK" ]] && [[ "$(readlink -f "$K2S_CLI_LINK")" != "$(readlink -f "$target")" ]]; then
+    k2s_log WARN "Not linking k2s into /usr/local/bin: $K2S_CLI_LINK already exists and points elsewhere."
+    return 0
+  fi
+  ln -sfn "$target" "$K2S_CLI_LINK" || { k2s_log WARN "Could not create $K2S_CLI_LINK."; return 0; }
+  k2s_log INFO "Linked $K2S_CLI_LINK to $target."
+}
+
+# Removes only the link made by k2s_cli_link_install, never a file or a link to another installation.
+k2s_cli_link_remove() {
+  [[ -L "$K2S_CLI_LINK" && "$(readlink -f "$K2S_CLI_LINK")" == "$(readlink -f "$K2S_INSTALL_DIR/k2s")" ]] || return 0
+  rm -f "$K2S_CLI_LINK"
+}
+
 k2s_install_cluster() {
   [[ ! -e /etc/kubernetes/admin.conf ]] || return 5
   k2s_log INFO 'Validating native Debian 13 host prerequisites.'
@@ -303,6 +328,7 @@ k2s_install_cluster() {
   k2s_save_resolver || return 1
   k2s_dns_start || { k2s_restore_resolver; return 1; }
   k2s_windows_worker_install || return $?
+  k2s_cli_link_install
   jq -n --arg v "$K2S_VERSION" --arg n "$K2S_CLUSTER_NAME" --arg h "$K2S_CONTROL_PLANE_HOSTNAME" --argjson linux_only "$K2S_LINUX_ONLY" '{SetupType:"k2s",LinuxOnly:$linux_only,Version:$v,ClusterName:$n,ControlPlaneNodeHostname:$h,WSL:false}' > "$K2S_CONFIG_DIR/setup.json"; chmod 644 "$K2S_CONFIG_DIR/setup.json"
 }
 
@@ -595,6 +621,7 @@ k2s_uninstall_cluster() {
   k2s_crio_remove_mirror_registries
   k2s_proxy_cleanup || return $?
   [[ "$K2S_SKIP_PURGE" == true ]] || k2s_ssh_remove_key || true
+  k2s_cli_link_remove
   rm -rf "$K2S_CONFIG_DIR"
 }
 

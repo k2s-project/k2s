@@ -249,6 +249,11 @@ sudo ./k2s install --linux-only --proxy http://proxy.example:8080 --no-proxy loc
 sudo ./k2s install --worker-cpus 4 --worker-memory 8GB --worker-disk 64GB --worker-image /path/to/WindowsWorker-Base.qcow2
 ```
 
+The installation links `/usr/local/bin/k2s` to the `k2s` executable of the installation folder and
+removes the link on uninstall. Afterwards `k2s` and `sudo k2s` work from any directory, like `kubectl`.
+An existing file at that path is left untouched. For an installation made before this, create the
+link once with `sudo ln -s <installation folder>/k2s /usr/local/bin/k2s`.
+
 The installer requires `ssh` and `ssh-keygen` (Debian package `openssh-client`) and fails
 the prerequisite check before changing the host if it is missing. It creates the
 K2s SSH key pair `~/.ssh/k2s/id_ed25519` (`.pub`) of the user running `k2s`

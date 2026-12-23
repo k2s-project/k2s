@@ -82,6 +82,42 @@ var _ = Describe("FindOtherExecutablesInPath", func() {
 				Expect(actual).To(ConsistOf(exePath), "on Linux the differently-cased path is a different file")
 			}
 		})
-	})
 })
 
+	// A link in PATH (e.g. /usr/local/bin/k2s) denotes the installed executable, not another one.
+	When("PATH contains a symbolic link to the current executable", func() {
+		It("does not report it as another executable", func() {
+			if runtime.GOOS == "windows" {
+				Skip("symbolic links are not used for the k2s executable on Windows")
+			}
+			installDir := GinkgoT().TempDir()
+			currentExe := createExe(installDir)
+			linkDir := GinkgoT().TempDir()
+			Expect(bos.Symlink(currentExe, filepath.Join(linkDir, exeName))).To(Succeed())
+			setPath(linkDir)
+
+			actual, err := os.FindOtherExecutablesInPath(currentExe, exeName)
+
+			Expect(err).ToNot(HaveOccurred())
+			Expect(actual).To(BeEmpty())
+		})
+
+		It("reports the resolved installation when running another copy", func() {
+			if runtime.GOOS == "windows" {
+				Skip("symbolic links are not used for the k2s executable on Windows")
+			}
+			installDir := GinkgoT().TempDir()
+			installedExe := createExe(installDir)
+			resolvedExe, err := filepath.EvalSymlinks(installedExe)
+			Expect(err).ToNot(HaveOccurred())
+			linkDir := GinkgoT().TempDir()
+			Expect(bos.Symlink(installedExe, filepath.Join(linkDir, exeName))).To(Succeed())
+			setPath(linkDir)
+
+			actual, err := os.FindOtherExecutablesInPath(filepath.Join(GinkgoT().TempDir(), exeName), exeName)
+
+			Expect(err).ToNot(HaveOccurred())
+			Expect(actual).To(ConsistOf(resolvedExe))
+		})
+	})
+})

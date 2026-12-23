@@ -56,7 +56,7 @@ var configDir string
 func TestNodeSelfJoin(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Linux Worker Self-Join Acceptance Tests",
-		Label("cli", "acceptance", "setup-required", "system-running", "node-self-join", "disruptive", "internet-required"))
+		Label("cli", "acceptance", "setup-required", "setup=k2s", "system-running", "invasive", "disruptive", "internet-required", "node-self-join"))
 }
 
 var _ = BeforeSuite(func(ctx context.Context) {

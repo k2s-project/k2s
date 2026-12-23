@@ -191,8 +191,9 @@ logs its arguments; the file is removed after the join.
 The worker stays joined, so the `node-remove` suite can remove a self-joined node
 afterwards. On failure, the node state, the `nodereconciler` service and the kubelet
 journal of the worker are written to the test log. The suite is labeled
-`disruptive`, `internet-required` and `node-self-join`, and runs on a Windows K2s
-host only:
+`node-self-join`, `invasive`, `disruptive`, `internet-required` and `setup=k2s`, but
+not `ci` or `core`, so default CI and core runs do not select it. It runs on a Windows
+K2s host only, and `-ExcludeTags invasive` skips it:
 
 ```powershell
 go run github.com/onsi/ginkgo/v2/ginkgo --label-filter=node-self-join --timeout=120m -v .\test\e2e\cluster\nodeselfjoin

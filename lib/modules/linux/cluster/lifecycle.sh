@@ -266,6 +266,61 @@ k2s_cli_link_remove() {
   rm -f "$K2S_CLI_LINK"
 }
 
+# Short commands for the everyday kubectl calls, the Linux counterpart of the batch files in bin\ on a
+# Windows host (kgp, kd, kl, ...). They are small scripts and not shell aliases, so that they also work
+# with sudo and from scripts. Each one carries the marker below; a command of that name that does not
+# carry it is not ours and is left alone.
+K2S_SHORTCUT_DIR=/usr/local/bin
+K2S_SHORTCUT_MARKER='# k2s-shortcut: created by the K2s installation, removed on uninstall'
+K2S_SHORTCUT_NAMES=(k ka kaf kd kdp kdpn kg kgn kgp kl krp kcp ks c)
+
+k2s_shortcut_body() {
+  case "$1" in
+    k)    echo 'exec kubectl "$@"' ;;
+    ka)   echo 'exec kubectl apply "$@"' ;;
+    kaf)  echo 'exec kubectl apply -f "$@"' ;;
+    kd)   echo 'exec kubectl describe "$@"' ;;
+    kdp)  echo 'exec kubectl describe pod "$@"' ;;
+    kdpn) echo 'exec kubectl describe pod -n "$@"' ;;
+    kg)   echo 'exec kubectl get "$@"' ;;
+    kgn)  echo 'exec kubectl get nodes -o wide "$@"' ;;
+    kgp)  echo 'exec kubectl get pods -o wide -A "$@"' ;;
+    kl)   echo 'exec kubectl logs "$@"' ;;
+    krp)  echo 'echo "removing pod $*"'; echo 'exec kubectl delete pod "$@" --force' ;;
+    kcp)  echo 'echo "cleanup of all succeeded pods..."'
+          echo 'kubectl delete pod --field-selector=status.phase==Succeeded -A'
+          echo 'kubectl delete pod --field-selector=status.phase==Evicted -A' ;;
+    ks)   echo 'exec k2s status -o wide' ;;
+    c)    echo 'exec crictl "$@"' ;;
+    *)    return 1 ;;
+  esac
+}
+
+k2s_shortcuts_install() {
+  local name path skipped=()
+  for name in "${K2S_SHORTCUT_NAMES[@]}"; do
+    path="$K2S_SHORTCUT_DIR/$name"
+    if [[ -e "$path" || -L "$path" ]] && ! grep -qxF "$K2S_SHORTCUT_MARKER" "$path" 2>/dev/null; then
+      skipped+=("$name")
+      continue
+    fi
+    { printf '#!/bin/sh\n%s\n' "$K2S_SHORTCUT_MARKER"; k2s_shortcut_body "$name"; } > "$path" || { k2s_log WARN "Could not create $path."; continue; }
+    chmod 755 "$path"
+  done
+  [[ ${#skipped[@]} -eq 0 ]] || k2s_log WARN "Shortcuts not created, a different command of that name exists in $K2S_SHORTCUT_DIR: ${skipped[*]}"
+  k2s_log INFO "Installed the kubectl shortcuts in $K2S_SHORTCUT_DIR."
+}
+
+k2s_shortcuts_remove() {
+  local name path
+  for name in "${K2S_SHORTCUT_NAMES[@]}"; do
+    path="$K2S_SHORTCUT_DIR/$name"
+    if [[ -f "$path" && ! -L "$path" ]] && grep -qxF "$K2S_SHORTCUT_MARKER" "$path" 2>/dev/null; then
+      rm -f "$path"
+    fi
+  done
+}
+
 k2s_install_cluster() {
   [[ ! -e /etc/kubernetes/admin.conf ]] || return 5
   k2s_log INFO 'Validating native Debian 13 host prerequisites.'
@@ -329,6 +384,7 @@ k2s_install_cluster() {
   k2s_dns_start || { k2s_restore_resolver; return 1; }
   k2s_windows_worker_install || return $?
   k2s_cli_link_install
+  k2s_shortcuts_install
   jq -n --arg v "$K2S_VERSION" --arg n "$K2S_CLUSTER_NAME" --arg h "$K2S_CONTROL_PLANE_HOSTNAME" --argjson linux_only "$K2S_LINUX_ONLY" '{SetupType:"k2s",LinuxOnly:$linux_only,Version:$v,ClusterName:$n,ControlPlaneNodeHostname:$h,WSL:false}' > "$K2S_CONFIG_DIR/setup.json"; chmod 644 "$K2S_CONFIG_DIR/setup.json"
 }
 
@@ -622,6 +678,7 @@ k2s_uninstall_cluster() {
   k2s_proxy_cleanup || return $?
   [[ "$K2S_SKIP_PURGE" == true ]] || k2s_ssh_remove_key || true
   k2s_cli_link_remove
+  k2s_shortcuts_remove
   rm -rf "$K2S_CONFIG_DIR"
 }
 

@@ -254,6 +254,12 @@ removes the link on uninstall. Afterwards `k2s` and `sudo k2s` work from any dir
 An existing file at that path is left untouched. For an installation made before this, create the
 link once with `sudo ln -s <installation folder>/k2s /usr/local/bin/k2s`.
 
+The installation also creates the short kubectl commands known from a Windows host in `/usr/local/bin`:
+`k`, `ka`, `kaf`, `kd`, `kdp`, `kdpn`, `kg`, `kgn`, `kgp`, `kl`, `krp`, `kcp`, `ks` (`k2s status -o wide`)
+and `c` (`crictl`). They are small scripts, so they also work with `sudo` (`sudo kgp`), and are removed on
+uninstall. A command of the same name that was not created by K2s is not replaced. The Windows-only
+shortcuts (`d`, `bi`, `bgo*`, `InstallK8s`, ...) have no counterpart.
+
 The installer requires `ssh` and `ssh-keygen` (Debian package `openssh-client`) and fails
 the prerequisite check before changing the host if it is missing. It creates the
 K2s SSH key pair `~/.ssh/k2s/id_ed25519` (`.pub`) of the user running `k2s`

@@ -289,6 +289,17 @@ timeout: 30
 
             $content | ForEach-Object { $_ -replace $natExceptions, $configuredExceptions } | Set-Content "$kubePath\cfg\containerd\flannel-l2bridge.conf"
         }
+
+        # 'win-bridge' only: send the traffic to the Windows service addresses through the host, where the
+        # load balancer of kube-proxy runs (SDNRoute with NeedEncap, the HNS counterpart of the K2s
+        # 'bridge' plugin's VFP route for that subnet). Without it a Windows pod cannot reach a Windows
+        # service whose backend runs on the same node (curl timeout), also not its own service.
+        if ((Get-Content "$kubePath\cfg\containerd\flannel-l2bridge.conf" -Raw) -match 'SERVICES\.CIDR\.WINDOWS') {
+            $servicesCIDRWindows = $setupConfigRoot.psobject.properties['servicesCIDRWindows'].value
+            Write-Log "Route the Windows service network $servicesCIDRWindows through the host"
+            (Get-Content "$kubePath\cfg\containerd\flannel-l2bridge.conf" -Raw).Replace('SERVICES.CIDR.WINDOWS', $servicesCIDRWindows) |
+                Set-Content "$kubePath\cfg\containerd\flannel-l2bridge.conf" -NoNewline
+        }
         Move-Item -Path "$kubePath\cfg\containerd\flannel-l2bridge.conf" -Destination "$kubePath\cfg\containerd\cni\conf" -ErrorAction SilentlyContinue
     }
     # register and start containerd

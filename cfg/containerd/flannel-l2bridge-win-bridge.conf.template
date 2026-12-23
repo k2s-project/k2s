@@ -25,6 +25,16 @@
                         ]
                     }
                 }
+            },
+            {
+                "name": "EndpointPolicy",
+                "value": {
+                    "Type": "SDNRoute",
+                    "Settings": {
+                        "DestinationPrefix": "SERVICES.CIDR.WINDOWS",
+                        "NeedEncap": true
+                    }
+                }
             }
         ]
     }

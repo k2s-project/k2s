@@ -1028,35 +1028,35 @@ Set-EnvVars
     AdditionalHooksDir  = 'C:\\ProgramData\\K2s\\hooks'
 }
 
-# The l2 bridge moves the NIC's IP configuration to a new host vNIC. With a DHCP lease the
-# vNIC has to win a fresh DHCP exchange, and that was observed to stall (DISCOVER/OFFER, but
-# never a REQUEST), leaving the worker without any network. The address is reserved on the
-# host (libvirt maps the worker's MAC to it), so make it static first: a static configuration
-# migrates with the NIC and needs no DHCP. netsh changes DHCP to static in place, so the SSH
-# session running this script survives.
+# The l2 bridge moves the NIC's IP configuration to a new host vNIC. HNS cannot build the bridge
+# on a NIC with a static IPv4 address once the worker has been restarted: HcnCreateNetwork fails
+# with 0x80070490 ('Element not found') on every retry, while the same call succeeds as soon as the
+# NIC has a DHCP lease, which then migrates to the vNIC unchanged. The address is reserved on the
+# host (libvirt maps the worker's MAC to it), so DHCP always hands out the same address. A static
+# configuration can be left behind by an earlier version of this script, so return the NIC to DHCP.
+# netsh changes the mode in place, so the SSH session running this script survives.
 \$global:K2sWorkerIp = '$worker_ip'
 \$global:K2sWorkerGateway = '$gateway'
 \$global:K2sWorkerNicAlias = ''
 \$workerAddress = Get-NetIPAddress -IPAddress \$global:K2sWorkerIp -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
 if (\$workerAddress) {
     \$global:K2sWorkerNicAlias = \$workerAddress.InterfaceAlias
-    if (\$workerAddress.PrefixOrigin -ne 'Manual') {
-        Write-Log "Making the DHCP address \$global:K2sWorkerIp of '\$global:K2sWorkerNicAlias' static before the l2 bridge is created."
-        netsh interface ip set address ('name=' + \$global:K2sWorkerNicAlias) source=static ('addr=' + \$global:K2sWorkerIp) mask=255.255.255.0 ('gateway=' + \$global:K2sWorkerGateway) gwmetric=1 | Out-String | Write-Log
-        netsh interface ip set dnsservers ('name=' + \$global:K2sWorkerNicAlias) source=static ('address=' + \$global:K2sWorkerGateway) validate=no | Out-String | Write-Log
-        # A static IPv4 address is 'Tentative' for about three seconds (duplicate address detection)
-        # and has no on-link route until it is 'Preferred'. The steps that follow look that route up
-        # (Get-ControlPlaneRouteInterfaceIndex) and fail without it, so wait for it.
+    if (\$workerAddress.PrefixOrigin -eq 'Manual') {
+        Write-Log "Returning the static address \$global:K2sWorkerIp of '\$global:K2sWorkerNicAlias' to DHCP before the l2 bridge is created."
+        netsh interface ip set address ('name=' + \$global:K2sWorkerNicAlias) source=dhcp | Out-String | Write-Log
+        netsh interface ip set dnsservers ('name=' + \$global:K2sWorkerNicAlias) source=dhcp | Out-String | Write-Log
+        # The lease has to be back, with its on-link route, before the steps that follow look that
+        # route up (Get-ControlPlaneRouteInterfaceIndex).
         \$workerAddressReady = \$false
         for (\$attempt = 0; \$attempt -lt 120 -and -not \$workerAddressReady; \$attempt++) {
             \$readyAddress = Get-NetIPAddress -IPAddress \$global:K2sWorkerIp -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (\$readyAddress -and \$readyAddress.AddressState -eq 'Preferred' -and \$readyAddress.PrefixOrigin -eq 'Manual') {
+            if (\$readyAddress -and \$readyAddress.AddressState -eq 'Preferred' -and \$readyAddress.PrefixOrigin -eq 'Dhcp') {
                 \$workerAddressReady = @(Get-NetRoute -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object { \$_.DestinationPrefix -eq '$subnet_prefix' -and \$_.NextHop -eq '0.0.0.0' -and \$_.InterfaceIndex -eq \$readyAddress.InterfaceIndex }).Count -gt 0
             }
             if (-not \$workerAddressReady) { Start-Sleep -Milliseconds 500 }
         }
-        if (\$workerAddressReady) { Write-Log "The static address \$global:K2sWorkerIp is preferred and its on-link route $subnet_prefix is active." }
-        else { Write-Log "[WARNING] The static address \$global:K2sWorkerIp did not become preferred within 60 seconds." }
+        if (\$workerAddressReady) { Write-Log "The DHCP address \$global:K2sWorkerIp is preferred and its on-link route $subnet_prefix is active." }
+        else { Write-Log "[WARNING] The DHCP address \$global:K2sWorkerIp did not become preferred within 60 seconds." }
     }
 }
 else {

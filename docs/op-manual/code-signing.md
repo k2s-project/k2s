@@ -5,11 +5,11 @@ SPDX-License-Identifier: Apache-2.0
 
 # K2s Code Signing
 
-This document describes the K2s code signing functionality that ensures all executables and PowerShell scripts are signed with a trusted certificate.
+This document describes package file signing on Windows and Linux.
 
 ## Overview
 
-K2s includes comprehensive code signing capabilities to meet enterprise security requirements:
+K2s includes the following Windows code signing capabilities:
 
 - **PowerShell Scripts**: All `.ps1`, `.psm1` files are signed with Authenticode signatures
 - **Executables**: All `.exe`, `.dll` files are signed with code signing certificates
@@ -19,7 +19,7 @@ K2s includes comprehensive code signing capabilities to meet enterprise security
 
 **Note**: CMD and BAT files cannot be Authenticode signed as they are plain text files and are excluded from the signing process.
 
-**Important**: Certificate operations require administrator privileges as certificates are stored in the LocalMachine certificate store for enterprise-wide deployment.
+**Important**: The Windows certificate-store operations below require administrator privileges. Linux package signing does not use the Windows certificate store.
 
 ## Quick Start
 
@@ -80,7 +80,7 @@ Self-signed certificates are not trusted by default. Installing the certificate 
 
 ### `k2s system package`
 
-Creates a complete K2s package with all components signed.
+Creates a K2s package, optionally signing supported files.
 
 **Required Options:**
 
@@ -117,7 +117,115 @@ k2s system package --target-dir "C:\tmp" --name "k2s-signed.zip" --certificate "
 k2s system package --target-dir "C:\tmp" --name "k2s-complete.zip" --for-offline-installation --certificate "./certs/my-cert.pfx" --password "certpassword" --proxy "http://proxy:8080"
 ```
 
-**Note**: When using code signing, both `--certificate` and `--password` must be provided together.
+**Note**: Both `--certificate` and `--password` must be provided together.
+
+## Linux full package signing
+
+Signing a package on a Linux host (full, delta, node and node-delta) needs `openssl`, `osslsigncode`, `zip`, `unzip` and `python3` on the packaging host. These tools are not installed by *K2s*; install them before packaging, for example on Debian 13:
+
+```console
+sudo apt-get install openssl osslsigncode zip unzip python3
+```
+
+When `--certificate` is given, the tools are checked before anything is downloaded or built. If one is missing, the command stops with an error that names the missing tools and the `apt-get install` command; *K2s* does not download or install them.
+
+The PFX must contain a certificate and private key and be stored **outside** the K2s installation directory, without hard links to it inside that directory. Signed full packages reject symbolic links in the staged tree, preventing external files from being included through links. Supply `--password` alongside `--certificate`; Linux passwords must not contain line breaks. Unsigned packages remain supported. Node package signing on a Windows host is not supported.
+
+Passing a password on the command line can expose it through shell history and process listings. Use a protected automation environment and avoid typing production passwords directly into an interactive shell. The Linux signing subprocess receives the password through stdin.
+
+K2s recursively signs `.ps1`, `.psm1`, `.exe`, `.dll` and `.msi` files in the staged package folders with Authenticode. If `bin/WindowsNodeArtifacts.zip` is present, K2s also signs those file types inside it and repacks the archive. Delta packages sign the eligible files included in the delta.
+
+After signing each file, Linux packaging checks the signature with `osslsigncode`, using certificates from the PFX and the host's CA bundle. Supply the certificate chain in the PFX or host CA store if needed. This is a signing-time self-check, not independent trust validation; revocation checks are disabled and signatures are not timestamped.
+
+On Linux hosts, `.sh` and `.bash` scripts, shell-shebang scripts, ELF binaries, `.deb` files and tar-family archives receive adjacent detached DER CMS signatures named `<file>.p7s`, using the same PFX. This includes files inside `bin/LinuxNodeArtifacts.zip` and files in node packages. `.deb` signatures are **not** embedded Debian signatures and do not use `debsigs` or GPG; Debian package managers do not automatically check these sidecars. Other formats, ZIP archives and `SHA256SUMS` are not signed. The unsigned checksum list cannot authenticate the package or detect added files. K2s does not automatically verify signatures during installation; independently verify every file and signer before use.
+
+Packaging rejects PowerShell scripts with incomplete signature blocks or code after a signature block, rather than silently dropping that content when re-signing.
+
+### Create a test certificate on Linux
+
+This self-signed certificate is **for testing only**. For production use a code-signing certificate issued by your trusted CA and protect its private key. The following commands create an unencrypted private key, readable only by the current user, in a private directory outside the K2s tree:
+
+```bash
+umask 077
+mkdir -p "$HOME/k2s-signing"
+cd "$HOME/k2s-signing"
+openssl req -x509 -newkey rsa:3072 -nodes -days 365 \
+  -keyout test-key.pem -out test-signer.pem \
+  -subj "/CN=K2s Test Code Signing" \
+  -addext "basicConstraints=critical,CA:TRUE" \
+  -addext "keyUsage=critical,digitalSignature,keyCertSign" \
+  -addext "extendedKeyUsage=codeSigning"
+openssl pkcs12 -export -inkey test-key.pem -in test-signer.pem -out test-signer.pfx
+```
+
+Enter and confirm a PFX password when prompted. Keep the PFX and private key secret; distribute `test-signer.pem` separately through a trusted channel. Remove the unencrypted key when no longer needed.
+
+### Create and verify a Linux signed package
+
+```console
+sudo k2s system package --target-dir /home/admin/k2s-output --name k2s-signed.zip --for-offline-installation --certificate /home/USER/k2s-signing/test-signer.pfx --password "TestPassword"
+```
+
+Replace `USER` with the actual owner and `TestPassword` with the test PFX password; ensure the invoking user can read the PFX. Obtain the expected signer certificate independently and check its fingerprint through a trusted channel. Do not trust a certificate solely because it accompanies the package.
+
+```bash
+ openssl x509 -in /home/admin/k2s-signing/test-signer.pem -noout -subject -fingerprint -sha256
+```
+
+After checking the fingerprint, extract the package in an isolated location and verify individual files before using them. For the self-signed test certificate:
+
+```bash
+sudo chown -R admin:admin k2s-output
+unzip -q k2s-signed.zip -d k2s-extracted
+osslsigncode verify -CAfile /home/admin/k2s-signing/test-signer.pem -ignore-timestamp -in k2s-output/k2s-extracted/addons/autoscaling/Enable.ps1
+osslsigncode verify -CAfile /home/admin/k2s-signing/test-signer.pem  -ignore-timestamp -in k2s-output/k2s-extracted/addons/addons.module.psm1
+```
+
+You can also inspect the end of a PowerShell script for its signature block:
+
+```bash
+tail -n 10 k2s-extracted/addons/autoscaling/Enable.ps1
+```
+
+Look for `# SIG # End signature block`. This only shows that a signature block appears to be present; it does not verify the signature, file integrity or signer. Use `osslsigncode` and the Windows check below for verification.
+
+The example assumes the autoscaling addon is included. Verify every file you intend to use, including `.exe`, `.dll` and `.msi` files, and check the reported signer against the expected certificate. For CA-issued certificates use the appropriate trusted CA chain and your organization's verification policy. For files in `bin/WindowsNodeArtifacts.zip`, extract that archive separately and verify those files too.
+
+Verify a Linux file against its adjacent CMS signature and an independently trusted signer certificate:
+
+```bash
+openssl cms -verify -binary -inform DER -in k2s-output/k2s-extracted/build.sh.p7s \
+  -content k2s-output/k2s-extracted/build.sh -nointern \
+  -certfile /home/admin/k2s-signing/test-signer.pem \
+  -CAfile /home/admin/k2s-signing/test-signer.pem -partial_chain -purpose any -out /dev/null
+
+ 
+   openssl cms -verify -binary -inform DER -in k2s-output/k2s-extracted/bin/packages/debian13/buildah/buildah_1.39.3+ds1-1+b7_amd64.deb.p7s  \
+  -content k2s-output/k2s-extracted/bin/packages/debian13/buildah/buildah_1.39.3+ds1-1+b7_amd64.deb  -nointern \
+  -certfile /home/admin/k2s-signing/test-signer.pem \
+  -CAfile /home/admin/k2s-signing/test-signer.pem -partial_chain -purpose any -out /dev/null
+```
+
+Apply the same command to each Linux file and sidecar, including those extracted from `bin/LinuxNodeArtifacts.zip`. A missing signature, verification failure or unexpected signer means the file must not be trusted. The signing-time self-check uses the certificate extracted from the PFX; it does not establish independent trust. No revocation checks or timestamps are configured.
+
+**PowerShell scripts need an additional Windows check:** `osslsigncode` 2.9 can report success when content has been appended after a script's signature block. Before executing a `.ps1` or `.psm1`, verify it on Windows with `Get-AuthenticodeSignature` and require `Status` to be `Valid` with the expected signer. A self-signed test certificate must first be trusted on that Windows machine.
+
+```powershell
+$signature = Get-AuthenticodeSignature -FilePath C:\k2s-extracted\addons\autoscaling\Enable.ps1
+$signature | Format-List Status, StatusMessage, SignerCertificate
+```
+
+These signatures do not authenticate the ZIP structure or the presence or absence of files. Obtain the package through a trusted channel; verify archives safely before extracting and do not treat an unsigned checksum list as proof of authenticity.
+
+### Sign a Linux system delta
+
+Verify the source and target packages independently before using them to create a delta. Then create a signed delta:
+
+```console
+sudo k2s system package --delta-package --target-dir /tmp/k2s-output --name delta.zip --package-version-from /path/to/old.zip --package-version-to /path/to/new.zip --certificate /home/USER/k2s-signing/test-signer.pfx --password "TestPassword"
+```
+
+The delta signs its included eligible Windows and Linux files; its ZIP and checksum list are unsigned. Follow the individual-file verification steps above after safely extracting `delta.zip`. To create a node delta instead, add `--node-package` and use two node packages as inputs. Linux host system upgrades remain unsupported.
 
 ## PowerShell Module Reference
 
@@ -172,7 +280,7 @@ Requirements:
 
 ### Trust Validation
 
-The signing process installs certificates in:
+The Windows signing process installs certificates in:
 
 - `LocalMachine\My`: For signing operations
 - `LocalMachine\TrustedPublisher`: For script execution
@@ -253,12 +361,7 @@ signtool verify /v /pa /all app.exe
 
 ### Package Verification
 
-Signed packages include a `package-manifest.json` with:
-
-- Package creation timestamp
-- Certificate information
-- Count of signed files
-- Verification checksums
+On Linux, `package-manifest.json` records package options and `SHA256SUMS` lists file checksums. Neither is signed; verify eligible Windows files individually as described above.
 
 ## Troubleshooting
 

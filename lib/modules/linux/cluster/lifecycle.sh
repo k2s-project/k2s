@@ -59,6 +59,18 @@ k2s_lock_and_run() {
 }
 k2s_cfg() { jq -er "$1" "$K2S_INSTALL_DIR/cfg/config.json"; }
 k2s_kubectl() { kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
+# kubectl --timeout does not limit the requests before a wait starts, so bound the whole invocation.
+k2s_kubectl_within() { local seconds="$1"; shift; timeout --kill-after=5 "$seconds" kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
+
+readonly K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS=10
+
+# Prints the kubectl request timeout for a poll: the time left until the deadline, at most the default.
+k2s_kubectl_poll_timeout() {
+  local remaining=$(($1 - SECONDS))
+  (( remaining < K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS )) || remaining=$K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS
+  (( remaining > 0 )) || remaining=1
+  printf '%ss' "$remaining"
+}
 
 k2s_merge_no_proxy() {
   local pod_cidr service_cidr
@@ -234,6 +246,7 @@ k2s_install_cluster() {
   k2s_log INFO 'Validating native Debian 13 host prerequisites.'
   k2s_require_host || return $?
   k2s_merge_no_proxy || return $?
+  k2s_linux_artifacts_extract || return $?
   if [[ "$K2S_LINUX_ONLY" != true ]]; then
     k2s_log INFO 'Preflighting managed KVM Windows worker.'
     k2s_windows_worker_preflight_host || return $?
@@ -251,6 +264,7 @@ k2s_install_cluster() {
   k2s_log INFO 'Provisioning Kubernetes and CRI-O packages.'
   k2s_packages_install || return $?
   k2s_crio_configure_mirror_registries || return $?
+  k2s_crio_import_offline_images "${K2S_LINUX_ARTIFACTS_DIR:+$K2S_LINUX_ARTIFACTS_DIR/images}" || return $?
   k2s_log INFO 'Initializing the Kubernetes control plane.'
   k2s_control_plane_install || return $?
   k2s_log INFO 'Binding kube-proxy to the configured KubeSwitch IPv4 address.'
@@ -271,6 +285,7 @@ k2s_install_cluster() {
   k2s_deploy_clusterip_webhook || return $?
   k2s_log INFO 'Installing bundled Linux control-plane tools.'
   k2s_install_control_plane_tools || return $?
+  k2s_linux_artifacts_cleanup
   k2s_kubectl taint nodes --all node-role.kubernetes.io/control-plane- || true
   k2s_log INFO 'Configuring K2s host DNS proxy.'
   k2s_save_resolver || return 1
@@ -290,17 +305,60 @@ k2s_start_cluster() {
   systemctl start k2s-httpproxy || return 1
   systemctl start crio || return 1
   systemctl start kubelet || return 1
-  local end=$((SECONDS + 60))
-  until k2s_kubectl cluster-info >/dev/null 2>&1; do
-    (( SECONDS < end )) || return 1
+  k2s_wait_for_api_server || return 1
+  k2s_dns_start
+  if [[ "$K2S_LINUX_ONLY" != true && "$start_worker" == true ]]; then
+    k2s_windows_worker_start || return $?
+  fi
+  k2s_wait_for_control_plane_pods
+}
+
+k2s_wait_for_api_server() {
+  local timeout_seconds=60 deadline
+  deadline=$((SECONDS + timeout_seconds))
+  until k2s_kubectl cluster-info --request-timeout="$(k2s_kubectl_poll_timeout "$deadline")" >/dev/null 2>&1; do
+    if (( SECONDS >= deadline )); then
+      k2s_log ERROR "[ControlPlane] Kubernetes API server is not reachable after ${timeout_seconds}s. Check 'systemctl status kubelet' and 'journalctl -u kubelet'."
+      return 1
+    fi
     sleep 3
   done
-  k2s_dns_start
-  [[ "$K2S_LINUX_ONLY" == true || "$start_worker" != true ]] || k2s_windows_worker_start
+}
+
+# Mirrors Wait-ForControlPlanePodsReady on a Windows host: one deadline shared by all pods.
+k2s_wait_for_control_plane_pods() {
+  local timeout_seconds="${1:-300}" node_name deadline remaining component pod output
+  node_name=${K2S_CONTROL_PLANE_HOSTNAME,,}
+  deadline=$((SECONDS + timeout_seconds))
+  k2s_log INFO "[ControlPlane] Waiting for control-plane pods to be Ready (timeout: ${timeout_seconds}s)."
+  for component in etcd kube-apiserver kube-controller-manager kube-scheduler; do
+    pod="$component-$node_name"
+    # kubectl wait fails at once while the kubelet has not registered the mirror pod yet.
+    until k2s_kubectl get pod -n kube-system "$pod" --request-timeout="$(k2s_kubectl_poll_timeout "$deadline")" >/dev/null 2>&1; do
+      if (( SECONDS >= deadline )); then
+        k2s_log ERROR "[ControlPlane] Control-plane pod '$pod' was not found within ${timeout_seconds}s."
+        k2s_kubectl get pods -n kube-system -o wide --request-timeout="${K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS}s" 2>&1 | k2s_log_output || true
+        return 1
+      fi
+      sleep 3
+    done
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then
+      k2s_log ERROR "[ControlPlane] Control-plane pod '$pod' did not become Ready within ${timeout_seconds}s."
+      return 1
+    fi
+    k2s_log INFO "[ControlPlane] Waiting for pod '$pod' to be Ready (${remaining}s remaining)."
+    if ! output=$(k2s_kubectl_within "$remaining" wait --timeout="${remaining}s" --for=condition=Ready -n kube-system "pod/$pod" 2>&1); then
+      k2s_log ERROR "[ControlPlane] Control-plane pod '$pod' did not become Ready within ${timeout_seconds}s: ${output:-kubectl wait did not finish in time}"
+      k2s_kubectl describe pod -n kube-system "$pod" --request-timeout="${K2S_KUBECTL_REQUEST_TIMEOUT_SECONDS}s" 2>&1 | k2s_log_output || true
+      return 1
+    fi
+  done
+  k2s_log INFO '[ControlPlane] All control-plane pods are Ready.'
 }
 
 k2s_stop_cluster() {
-  [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop || true
+  [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop_gracefully || true
   k2s_dns_stop
   systemctl stop kubelet 2>/dev/null || true
   k2s_log INFO 'Stopping all pods.'

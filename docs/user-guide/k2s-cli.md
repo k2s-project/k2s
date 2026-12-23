@@ -116,6 +116,10 @@ Starts a previously installed *K2s* cluster.
 k2s start [flags]
 ```
 
+The command waits until the control-plane pods (etcd, kube-apiserver, kube-controller-manager, kube-scheduler) are Ready and fails if they are not Ready within 300 seconds. On a *Linux* host with a managed Windows worker, it also waits up to 300 seconds for the Windows node to become Ready. These limits apply to each wait, not to the whole command. On a timeout, the error and pod or node diagnostics are written to the log.
+
+`--ignore-if-running` skips the start only if `k2s status` reports the system as running.
+
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--ignore-if-running` | `-i` | Skip if already running |
@@ -132,6 +136,8 @@ Stops the running *K2s* cluster.
 ```console
 k2s stop [flags]
 ```
+
+On a *Linux* host with a managed Windows worker, the command first stops the *K2s* services inside the worker and removes its *K2s* network setup, as on a Windows host, and then shuts the worker VM down. If stopping the services fails or takes longer than 300 seconds, a warning is logged and the VM is shut down anyway. If the VM does not shut down within 120 seconds, it is forced off.
 
 | Flag | Short | Description |
 |------|-------|-------------|

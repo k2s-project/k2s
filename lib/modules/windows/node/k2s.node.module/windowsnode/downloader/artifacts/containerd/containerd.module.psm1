@@ -239,6 +239,14 @@ timeout: 30
         mkdir "$kubePath\cfg\containerd\cni\conf" -ErrorAction SilentlyContinue | Out-Null
         Copy-Item "$kubePath\cfg\containerd\flannel-l2bridge.conf.template" "$kubePath\cfg\containerd\flannel-l2bridge.conf" -Force
 
+        # The delegate is the bridge plugin of the setup: 'bridge' (K2s build, VFP rules) on the
+        # Windows host, 'win-bridge' (upstream) on the Linux-host worker. Only the CNI config
+        # changes; the plugin binaries are the ones deployed to bin\cni.
+        $bridgePlugin = Get-ConfigCniBridgePlugin
+        Write-Log "Using CNI bridge plugin '$bridgePlugin' for the pod network"
+        (Get-Content "$kubePath\cfg\containerd\flannel-l2bridge.conf" -Raw) -replace 'CNI_BRIDGE_PLUGIN', $bridgePlugin |
+            Set-Content "$kubePath\cfg\containerd\flannel-l2bridge.conf" -NoNewline
+
         $adapterName = Get-L2BridgeName
         Write-Log "Using network adapter '$adapterName'"
         $ipaddresses = @(Get-NetIPAddress -AddressFamily IPv4 -InterfaceAlias $adapterName)

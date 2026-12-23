@@ -199,3 +199,52 @@ Describe 'AdditionalNoProxy' -Tag 'unit', 'ci' {
         }
     }
 }
+
+Describe 'CniBridgePlugin' -Tag 'unit', 'ci' {
+    BeforeAll {
+        Import-Module "$PSScriptRoot\config.module.psm1" -Force
+        InModuleScope config.module {
+            function script:Write-Log { }
+        }
+    }
+
+    AfterAll {
+        InModuleScope config.module {
+            Remove-Item function:script:Write-Log
+        }
+    }
+
+    Context 'Get-ConfigCniBridgePlugin' {
+        It 'defaults to bridge when the key is not set' {
+            Mock -ModuleName config.module Get-ConfigValue { return $null }
+
+            Get-ConfigCniBridgePlugin | Should -Be 'bridge'
+        }
+
+        It 'returns the persisted plugin' {
+            Mock -ModuleName config.module Get-ConfigValue { return 'win-bridge' }
+
+            Get-ConfigCniBridgePlugin | Should -Be 'win-bridge'
+            Should -Invoke Get-ConfigValue -ModuleName config.module -ParameterFilter { $Key -eq 'CniBridgePlugin' }
+        }
+    }
+
+    Context 'Set-ConfigCniBridgePlugin' {
+        It 'persists the plugin name under CniBridgePlugin' {
+            Mock -ModuleName config.module Set-ConfigValue { }
+
+            Set-ConfigCniBridgePlugin -Value 'win-bridge'
+
+            Should -Invoke Set-ConfigValue -ModuleName config.module -Exactly 1 -ParameterFilter {
+                $Key -eq 'CniBridgePlugin' -and $Value -eq 'win-bridge'
+            }
+        }
+
+        It 'rejects any other plugin name' {
+            Mock -ModuleName config.module Set-ConfigValue { }
+
+            { Set-ConfigCniBridgePlugin -Value 'vfp-bridge' } | Should -Throw
+            Should -Invoke Set-ConfigValue -ModuleName config.module -Exactly 0
+        }
+    }
+}

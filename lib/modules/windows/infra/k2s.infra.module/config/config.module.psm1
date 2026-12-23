@@ -492,6 +492,30 @@ function Set-ConfigLinuxOnly {
     Set-ConfigValue -Path $SetupJsonFile -Key 'LinuxOnly' -Value $Value
 }
 
+<#
+.SYNOPSIS
+Returns the CNI plugin that the flannel delegate uses for the pod bridge, or 'bridge' when unset.
+.DESCRIPTION
+The normal Windows-host setup uses 'bridge' (K2s build, with the VFP rules). The Linux-host
+(reverted) setup has no use for VFP and uses the upstream 'win-bridge' plugin instead. Stored
+as 'CniBridgePlugin' in setup.json.
+#>
+function Get-ConfigCniBridgePlugin {
+    $value = Get-ConfigValue -Path $SetupJsonFile -Key 'CniBridgePlugin'
+    if ([string]::IsNullOrWhiteSpace($value)) {
+        return 'bridge'
+    }
+    return $value
+}
+
+function Set-ConfigCniBridgePlugin {
+    param (
+        [ValidateSet('bridge', 'win-bridge')]
+        [string] $Value = $(throw 'Please provide the CNI bridge plugin: bridge or win-bridge.')
+    )
+    Set-ConfigValue -Path $SetupJsonFile -Key 'CniBridgePlugin' -Value $Value
+}
+
 function Set-ConfigUsedStorageLocalDriveLetter {
     param (
         [object] $Value = $(throw 'Please provide the config value.')
@@ -728,6 +752,8 @@ Get-ConfigWslFlag,
 Set-ConfigWslFlag,
 Get-ConfigLinuxOnly,
 Set-ConfigLinuxOnly,
+Get-ConfigCniBridgePlugin,
+Set-ConfigCniBridgePlugin,
 Get-RootConfigk2s,
 Set-ConfigUsedStorageLocalDriveLetter,
 Set-ConfigInstalledKubernetesVersion,

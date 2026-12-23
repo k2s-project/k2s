@@ -627,6 +627,10 @@ Set-ConfigInstallFolder -Value \$installationPath
 # Must be in place before any service is installed: Get-K2sHosts feeds their NO_PROXY (see the
 # host-side comment on no_proxy_hosts).
 Set-ConfigAdditionalNoProxy -Value '$no_proxy_hosts'
+# The worker has no VFP rules and no need for K2s' VFP-aware bridge plugin; the flannel delegate
+# uses the upstream win-bridge plugin (see Install-WinContainerd). Must be set before the join
+# writes the CNI config.
+Set-ConfigCniBridgePlugin -Value 'win-bridge'
 try {
     Set-ConfigLogRoot -Value (Get-ConfiguredLogDirectory)
     Update-LogFilePathFromConfig -Force

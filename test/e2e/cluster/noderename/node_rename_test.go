@@ -395,7 +395,7 @@ func exerciseRename(ctx SpecContext, worker clusterconfig.Node, storageClass str
 	By("verifying Node API events show cordon, completed drain, replacement readiness and old identity retirement in order")
 	Eventually(func() error { return observer.validate(original.UID, replacement.UID) }, 30*time.Second, 200*time.Millisecond).Should(Succeed())
 	observer.stop()
-	expectedDescriptor, err := renamedDescriptor(descriptor, worker.Name, newName, string(replacement.UID))
+	expectedDescriptor, err := renamedDescriptor(descriptor, worker.Name, newName, string(replacement.UID), string(original.UID))
 	Expect(err).NotTo(HaveOccurred())
 	Expect(bytes.TrimPrefix(readDescriptor(), []byte{0xef, 0xbb, 0xbf})).To(MatchJSON(expectedDescriptor))
 	subject := remote(ctx, worker, "sudo -n openssl verify -CAfile /etc/kubernetes/pki/ca.crt /var/lib/kubelet/pki/kubelet-client-current.pem && sudo -n openssl x509 -in /var/lib/kubelet/pki/kubelet-client-current.pem -noout -subject -nameopt RFC2253")
@@ -465,7 +465,7 @@ func restoreWorkerName(ctx SpecContext, worker clusterconfig.Node, before rename
 	_, err = client.CoreV1().Nodes().Get(ctx, newNodeName, metav1.GetOptions{})
 	Expect(apierrors.IsNotFound(err)).To(BeTrue(), "Node %s must be retired after renaming back", newNodeName)
 	bom := []byte{0xef, 0xbb, 0xbf}
-	expectedRestoredDescriptor, err := renamedDescriptor(before.descriptor, worker.Name, worker.Name, string(restored.UID))
+	expectedRestoredDescriptor, err := renamedDescriptor(before.descriptor, worker.Name, worker.Name, string(restored.UID), string(before.node.UID), string(renamed.UID))
 	Expect(err).NotTo(HaveOccurred())
 	Expect(bytes.TrimPrefix(readDescriptor(), bom)).To(MatchJSON(expectedRestoredDescriptor),
 		"cluster.json must describe the worker as it did before the suite")
@@ -613,8 +613,9 @@ func appendUnsupportedWorker(data []byte, name string) ([]byte, error) {
 	})
 }
 
-func renamedDescriptor(data []byte, oldName, newName, newUID string) ([]byte, error) {
-	return editDescriptor(data, func(nodes []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
+// retiredUIDs are the UIDs of the Nodes that the rename deleted: Rename.ps1 tombstones them in removedUids
+func renamedDescriptor(data []byte, oldName, newName, newUID string, retiredUIDs ...string) ([]byte, error) {
+	renamed, err := editDescriptor(data, func(nodes []map[string]json.RawMessage) ([]map[string]json.RawMessage, error) {
 		found := 0
 		for _, node := range nodes {
 			var name string
@@ -642,6 +643,43 @@ func renamedDescriptor(data []byte, oldName, newName, newUID string) ([]byte, er
 		}
 		return nodes, nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return withRemovedUIDs(renamed, retiredUIDs...)
+}
+
+// maxRemovedUIDs is the number of tombstones cluster.json keeps; the oldest ones are dropped first
+const maxRemovedUIDs = 50
+
+func withRemovedUIDs(data []byte, retiredUIDs ...string) ([]byte, error) {
+	var descriptor map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf}), &descriptor); err != nil {
+		return nil, err
+	}
+	var removed []string
+	if raw, found := descriptor["removedUids"]; found {
+		if err := json.Unmarshal(raw, &removed); err != nil {
+			return nil, err
+		}
+	}
+	for _, uid := range retiredUIDs {
+		if strings.TrimSpace(uid) != "" && !slices.Contains(removed, uid) {
+			removed = append(removed, uid)
+		}
+	}
+	if len(removed) > maxRemovedUIDs {
+		removed = removed[len(removed)-maxRemovedUIDs:]
+	}
+	if len(removed) == 0 {
+		return json.Marshal(descriptor)
+	}
+	encoded, err := json.Marshal(removed)
+	if err != nil {
+		return nil, err
+	}
+	descriptor["removedUids"] = encoded
+	return json.Marshal(descriptor)
 }
 
 func editDescriptor(data []byte, edit func([]map[string]json.RawMessage) ([]map[string]json.RawMessage, error)) ([]byte, error) {

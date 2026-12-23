@@ -233,8 +233,43 @@ k2s_windows_worker_known_hosts() { printf '%s/ssh/windows-worker.known_hosts' "$
 # ServerAlive* bounds how long a session hangs after the worker's networking drops out
 # from under it, which happens whenever HNS rebinds the NIC. Without it ssh waits for
 # the TCP timeout, roughly 20 minutes.
+k2s_windows_worker_ssh_args() {
+  local -n ssh_args_ref="$1"
+  ssh_args_ref=(-i "$(k2s_ssh_private_key)" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$(k2s_windows_worker_known_hosts)" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "remote@$(k2s_windows_worker_ip)")
+}
+
 k2s_windows_worker_ssh() {
-  ssh -i "$(k2s_ssh_private_key)" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$(k2s_windows_worker_known_hosts)" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "remote@$(k2s_windows_worker_ip)" "$@"
+  local ssh_args
+  k2s_windows_worker_ssh_args ssh_args
+  ssh "${ssh_args[@]}" "$@"
+}
+
+# Bounds the whole SSH session; exits with 124 when the time is up.
+k2s_windows_worker_ssh_within() {
+  local seconds="$1" ssh_args
+  shift
+  k2s_windows_worker_ssh_args ssh_args
+  timeout --kill-after=5 "$seconds" ssh "${ssh_args[@]}" "$@"
+}
+
+k2s_windows_worker_prefix_output() { sed -u -e 's/\r$//' -e 's/^/[windows-worker] /'; }
+
+# Runs a script from C:\ProgramData\K2s on the worker and marks its output as worker output.
+# LogLevel=ERROR hides the client's keepalive notice when the worker drops the session while
+# reconfiguring its network; the caller handles that exit status (255).
+k2s_windows_worker_run_script() {
+  local -
+  set -o pipefail
+  local script="$1" timeout_seconds="${2:-}" ssh_args
+  k2s_windows_worker_ssh_args ssh_args
+  local command=(ssh -o LogLevel=ERROR "${ssh_args[@]}" "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\ProgramData\\K2s\\$script")
+  [[ -z "$timeout_seconds" ]] || command=(timeout --kill-after=5 "$timeout_seconds" "${command[@]}")
+  # Prefixes stdout and stderr separately; with pipefail the pipeline returns the command's status.
+  { "${command[@]}" 2>&1 1>&3 3>&- | k2s_windows_worker_prefix_output >&2 3>&-; } 3>&1 | k2s_windows_worker_prefix_output
+}
+
+k2s_windows_worker_log_dropped_session() {
+  k2s_log INFO 'The SSH session to the Windows worker ended while it reconfigured its network (expected); reading the result from the worker.'
 }
 
 k2s_windows_worker_password() { printf '%s' "${K2S_WINDOWS_WORKER_PASSWORD:-admin}"; }
@@ -557,17 +592,18 @@ EOF
   # join unless the previous result marker is confirmed absent.
   k2s_windows_worker_ssh "powershell.exe -NoProfile -Command \"if (Test-Path '$result_file') { Remove-Item -Path '$result_file' -Force -ErrorAction Stop }\"" || return $?
   # The SSH session may die mid-run if the worker's NIC gets rebound; that is expected.
-  k2s_windows_worker_ssh 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\K2s\JoinWorker.ps1'
+  k2s_windows_worker_run_script JoinWorker.ps1
   local result=$?
   if (( result != 0 && result != 255 )); then
     k2s_log ERROR "Windows worker join script exited with status $result."
     return "$result"
   fi
+  (( result != 255 )) || k2s_windows_worker_log_dropped_session
   k2s_windows_worker_wait_for_join_result
 }
 
 # Polls for the marker JoinWorker.ps1 writes, reconnecting as needed while the worker's
-# networking settles after a NIC rebind. Mirrors k2s_windows_worker_wait_for_start_result.
+# networking settles after a NIC rebind. Mirrors k2s_windows_worker_wait_for_result.
 # Each poll's own SSH call can itself stall for many minutes under nested virtualization
 # (see k2s_windows_worker_wait_for_ssh), so the deadline must tolerate more than one such
 # stall rather than just a handful of quick 15s retries.
@@ -636,7 +672,7 @@ Set-EnvVars
 # running this script, while the script itself keeps going. Record the outcome so the
 # host can pick it up after reconnecting instead of depending on the SSH exit status.
 try {
-    # Mirror lib/scripts/control-plane/Start.ps1. Shutting the VM down skips
+    # Mirror lib/scripts/control-plane/Start.ps1. A failed or forced stop skips
     # Stop-WindowsWorkerNodeOnWindowsHost, so drop the cbr0 listen address it would remove;
     # it cannot be bound until the l2 bridge exists and is added back afterwards.
     Remove-WinDnsProxyListenAddress -IpAddress (Get-ConfiguredClusterCIDRNextHop -PodSubnetworkNumber '1')
@@ -655,37 +691,95 @@ EOF
   k2s_windows_worker_ssh "powershell.exe -NoProfile -Command \"if (Test-Path '$result_file') { Remove-Item -Path '$result_file' -Force -ErrorAction Stop }\"" || return 1
   # A transport error (255) is ambiguous because the worker may have disconnected after
   # starting the script; poll its marker in that case, but propagate definitive remote errors.
-  k2s_windows_worker_ssh 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\K2s\StartWorker.ps1'
+  k2s_windows_worker_run_script StartWorker.ps1
   local result=$?
   if (( result != 0 && result != 255 )); then
     k2s_log ERROR "Windows worker start script exited with status $result."
     return "$result"
   fi
-  k2s_windows_worker_wait_for_start_result
+  (( result != 255 )) || k2s_windows_worker_log_dropped_session
+  # See k2s_windows_worker_wait_for_ssh for why the deadline is this generous.
+  k2s_windows_worker_wait_for_result "$result_file" $((SECONDS + 2400)) start
 }
 
-# Polls for the marker StartWorker.ps1 writes, reconnecting as needed while the worker's
-# networking settles after the l2 bridge is created. See k2s_windows_worker_wait_for_ssh
-# for why the deadline is this generous.
-k2s_windows_worker_wait_for_start_result() {
-  local result_file outcome deadline=$((SECONDS + 2400))
-  result_file=$(k2s_windows_worker_start_result_file)
+k2s_windows_worker_stop_result_file() { printf '%s' 'C:\ProgramData\K2s\StopWorker.result'; }
+
+# Mirrors lib/scripts/windows/worker/windows-host/Stop.ps1: stops the K2s services and removes
+# the dnsproxy listen address, the l2 bridge, routes and VFP rules before the VM is shut down.
+k2s_windows_worker_stop_node() {
+  local stop_script result_file timeout_seconds=300 step_timeout_seconds=30 deadline
+  deadline=$((SECONDS + timeout_seconds))
+  result_file=$(k2s_windows_worker_stop_result_file)
+  stop_script=$(mktemp)
+  cat > "$stop_script" <<EOF
+Import-Module 'C:\\k2s\\lib\\modules\\windows\\infra\\k2s.infra.module\\k2s.infra.module.psm1' -Force
+Import-Module 'C:\\k2s\\lib\\modules\\windows\\node\\k2s.node.module\\k2s.node.module.psm1' -Force
+Import-Module 'C:\\k2s\\lib\\modules\\windows\\cluster\\k2s.cluster.module\\k2s.cluster.module.psm1' -Force
+
+Initialize-Logging -ShowLogs
+
+# The Windows node modules are written and tested against 'Continue'; see StartWorker.ps1.
+\$ErrorActionPreference = 'Continue'
+\$ProgressPreference = 'SilentlyContinue'
+
+Set-Location (Get-KubePath)
+Set-EnvVars
+
+# Removing the l2 bridge rebinds the worker's only NIC and can drop this SSH session,
+# so the host reads the outcome from the result file.
+try {
+    Stop-WindowsWorkerNodeOnWindowsHost -PodSubnetworkNumber '1' -SkipHeaderDisplay
+    'OK' | Set-Content -Path '$result_file' -Encoding ascii
+}
+catch {
+    "FAILED: \$_" | Set-Content -Path '$result_file' -Encoding ascii
+    throw
+}
+EOF
+  timeout --kill-after=5 "$step_timeout_seconds" scp -i "$(k2s_ssh_private_key)" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$(k2s_windows_worker_known_hosts)" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$stop_script" "remote@$(k2s_windows_worker_ip):C:/ProgramData/K2s/StopWorker.ps1"
+  local result=$?; rm -f "$stop_script"; (( result == 0 )) || return "$result"
+  k2s_windows_worker_ssh_within "$step_timeout_seconds" "powershell.exe -NoProfile -Command \"if (Test-Path '$result_file') { Remove-Item -Path '$result_file' -Force -ErrorAction Stop }\"" || return 1
+  k2s_log INFO 'Stopping Kubernetes services on the Windows worker.'
+  # The steps above are bounded well below the deadline. The script leaves time for one result
+  # check (its timeout plus the 5s kill delay), so an OK written before a hung session is still read.
+  # 255 (dropped connection) and 124 (time limit) are ambiguous; the result file decides.
+  local result_check_reserve_seconds=$((step_timeout_seconds + 5))
+  k2s_windows_worker_run_script StopWorker.ps1 $((deadline - SECONDS - result_check_reserve_seconds))
+  result=$?
+  if (( result != 0 && result != 124 && result != 255 )); then
+    k2s_log ERROR "Windows worker stop script exited with status $result."
+    return "$result"
+  fi
+  (( result != 255 )) || k2s_windows_worker_log_dropped_session
+  k2s_windows_worker_wait_for_result "$result_file" "$deadline" stop
+}
+
+# Polls for the marker the start or stop script writes, reconnecting as needed while the
+# worker's networking settles after the l2 bridge is created or removed.
+k2s_windows_worker_wait_for_result() {
+  local result_file="$1" deadline="$2" operation="$3" outcome completed remaining
+  case "$operation" in
+    start) completed='started' ;;
+    stop) completed='stopped' ;;
+    *) k2s_log ERROR "Unknown Windows worker operation '$operation'."; return 1 ;;
+  esac
   while :; do
-    outcome=$(k2s_windows_worker_ssh "powershell.exe -NoProfile -Command \"if (Test-Path '$result_file') { Get-Content -Path '$result_file' -Raw }\"" 2>/dev/null | tr -d '\r\n')
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then
+      k2s_log ERROR "Timed out waiting for the Windows worker to report the result of its $operation."
+      return 1
+    fi
+    outcome=$(k2s_windows_worker_ssh_within "$remaining" "powershell.exe -NoProfile -Command \"if (Test-Path '$result_file') { Get-Content -Path '$result_file' -Raw }\"" 2>/dev/null | tr -d '\r\n')
     case "$outcome" in
       OK)
-        k2s_log INFO 'Kubernetes services started on the Windows worker.'
+        k2s_log INFO "Kubernetes services $completed on the Windows worker."
         return 0
         ;;
       FAILED*)
-        k2s_log ERROR "Starting Kubernetes services on the Windows worker reported: $outcome"
+        k2s_log ERROR "The Windows worker $operation of Kubernetes services reported: $outcome"
         return 1
         ;;
     esac
-    if (( SECONDS >= deadline )); then
-      k2s_log ERROR 'Timed out waiting for the Windows worker to report the result of its start.'
-      return 1
-    fi
     sleep 15
   done
 }
@@ -756,9 +850,9 @@ k2s_windows_worker_provision() {
   k2s_windows_worker_copy_runtime || return $?
   k2s_windows_worker_trust_zscaler_root || return $?
   k2s_windows_worker_copy_kubeconfig || return $?
-  k2s_log INFO 'Joining the Windows worker to the cluster. Output below comes from the worker.'
+  k2s_log INFO 'Joining the Windows worker to the cluster.'
   k2s_windows_worker_join_cluster || { k2s_log ERROR 'Joining the Windows worker failed.'; k2s_windows_worker_collect_logs; return 1; }
-  k2s_log INFO 'Starting Kubernetes services on the Windows worker. Output below comes from the worker.'
+  k2s_log INFO 'Starting Kubernetes services on the Windows worker.'
   k2s_windows_worker_start_node || { k2s_log ERROR 'Starting the Windows worker node failed.'; k2s_windows_worker_collect_logs; return 1; }
   k2s_windows_worker_wait_for_node || { k2s_log ERROR 'The Windows worker did not become a ready Kubernetes node.'; k2s_windows_worker_diagnose_node; k2s_windows_worker_collect_logs; return 1; }
   k2s_log INFO 'Managed Windows worker is reachable through SSH and joined to the Kubernetes cluster.'
@@ -818,7 +912,7 @@ Remove-Item -Path \$pendingFile -Force -ErrorAction SilentlyContinue
 EOF
   scp -i "$(k2s_ssh_private_key)" -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$(k2s_windows_worker_known_hosts)" -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$update_script" "remote@$(k2s_windows_worker_ip):C:/ProgramData/K2s/UpdateNoProxy.ps1"
   local result=$?; rm -f "$update_script"; (( result == 0 )) || return "$result"
-  k2s_windows_worker_ssh 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\K2s\UpdateNoProxy.ps1'
+  k2s_windows_worker_run_script UpdateNoProxy.ps1
 }
 
 k2s_windows_worker_start() {
@@ -837,6 +931,17 @@ k2s_windows_worker_start() {
     return 1
   fi
 }
+# Used by k2s stop. Best effort like the Windows host: the VM is shut down even if
+# stopping the services fails.
+k2s_windows_worker_stop_gracefully() {
+  local state
+  state=$(k2s_windows_worker_domain_state) || return 0
+  if [[ "$state" == running ]]; then
+    k2s_windows_worker_stop_node || k2s_log WARN 'Stopping the Kubernetes services on the Windows worker failed; shutting the VM down anyway.'
+  fi
+  k2s_windows_worker_stop
+}
+
 k2s_windows_worker_stop() {
   local deadline=$((SECONDS + 120)) state
   state=$(virsh domstate "$K2S_WINDOWS_WORKER_NAME" 2>/dev/null) || return 0

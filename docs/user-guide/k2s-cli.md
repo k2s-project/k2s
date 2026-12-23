@@ -137,6 +137,8 @@ Stops the running *K2s* cluster.
 k2s stop [flags]
 ```
 
+On a *Linux* host with a managed Windows worker, the command first stops the *K2s* services inside the worker and removes its *K2s* network setup, as on a Windows host, and then shuts the worker VM down. If stopping the services fails or takes longer than 300 seconds, a warning is logged and the VM is shut down anyway. If the VM does not shut down within 120 seconds, it is forced off.
+
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--cache-vswitch` | | Cache vswitches for cluster connectivity |

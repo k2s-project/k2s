@@ -457,7 +457,7 @@ func cleanResourceMap(data map[string]any) {
 				if itemKind == "" {
 					itemKind = listKind
 				}
-				if (itemKind == "Pod" || itemKind == "ReplicaSet") && isControllerOwned(itemMap) {
+				if isRecreatedByController(itemKind) && isControllerOwned(itemMap) {
 					continue
 				}
 				cleanSingleResource(itemMap)
@@ -469,6 +469,17 @@ func cleanResourceMap(data map[string]any) {
 		cleanSingleResource(data)
 	}
 	cleanMetadata(data)
+}
+
+// isRecreatedByController reports kinds whose controller-owned instances must not be backed up: the owner
+// recreates them, and a restored copy without owner references blocks it (KEDA rejects a ScaledObject whose
+// HPA exists but is not owned by it).
+func isRecreatedByController(kind string) bool {
+	switch kind {
+	case "Pod", "ReplicaSet", "HorizontalPodAutoscaler":
+		return true
+	}
+	return false
 }
 
 func isControllerOwned(m map[string]any) bool {

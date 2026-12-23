@@ -146,12 +146,12 @@ k2s_windows_worker_forward_specs() {
   printf '%s\n' "-i $K2S_WINDOWS_WORKER_BRIDGE -s $pod_cidr" "-o $K2S_WINDOWS_WORKER_BRIDGE -d $pod_cidr" "-o $K2S_WINDOWS_WORKER_BRIDGE -s $pod_cidr"
 }
 
-# libvirt's native nftables backend keeps its REJECT rules in the 'forward' chain of the 'inet libvirt_network'
+# libvirt's native nftables backend keeps its REJECT rules in the 'forward' chain of the 'ip libvirt_network'
 # table, which iptables ACCEPT rules cannot override. In that case the allowances go to that chain.
 readonly K2S_WINDOWS_WORKER_NFT_TABLE='libvirt_network'
 
 k2s_windows_worker_nft_backend() {
-  command -v nft >/dev/null 2>&1 && nft list chain inet "$K2S_WINDOWS_WORKER_NFT_TABLE" forward >/dev/null 2>&1
+  command -v nft >/dev/null 2>&1 && nft list chain ip "$K2S_WINDOWS_WORKER_NFT_TABLE" forward >/dev/null 2>&1
 }
 
 # Turns an iptables spec ('-i <bridge> -s <cidr>') into the equivalent nft match.
@@ -169,8 +169,8 @@ k2s_windows_worker_forward_rules_remove() {
   specs=$(k2s_windows_worker_forward_specs) || return 0
   if k2s_windows_worker_nft_backend; then
     while read -r handle; do
-      nft delete rule inet "$K2S_WINDOWS_WORKER_NFT_TABLE" forward handle "$handle" 2>/dev/null || true
-    done < <(nft -a list chain inet "$K2S_WINDOWS_WORKER_NFT_TABLE" forward 2>/dev/null | sed -n "s/.*comment \"$K2S_WINDOWS_WORKER_FORWARD_COMMENT\".* # handle \([0-9]\+\)\$/\1/p")
+      nft delete rule ip "$K2S_WINDOWS_WORKER_NFT_TABLE" forward handle "$handle" 2>/dev/null || true
+    done < <(nft -a list chain ip "$K2S_WINDOWS_WORKER_NFT_TABLE" forward 2>/dev/null | sed -n "s/.*comment \"$K2S_WINDOWS_WORKER_FORWARD_COMMENT\".* # handle \([0-9]\+\)\$/\1/p")
   fi
   while IFS= read -r spec; do
     # shellcheck disable=SC2086
@@ -185,7 +185,7 @@ k2s_windows_worker_allow_pod_forwarding() {
   while IFS= read -r spec; do
     if k2s_windows_worker_nft_backend; then
       # shellcheck disable=SC2046
-      nft insert rule inet "$K2S_WINDOWS_WORKER_NFT_TABLE" forward $(k2s_windows_worker_nft_match "$spec") counter accept comment "\"$K2S_WINDOWS_WORKER_FORWARD_COMMENT\"" || { k2s_log ERROR "Could not allow pod traffic over the KubeSwitch bridge: nft $spec"; return 1; }
+      nft insert rule ip "$K2S_WINDOWS_WORKER_NFT_TABLE" forward $(k2s_windows_worker_nft_match "$spec") counter accept comment "\"$K2S_WINDOWS_WORKER_FORWARD_COMMENT\"" || { k2s_log ERROR "Could not allow pod traffic over the KubeSwitch bridge: nft $spec"; return 1; }
     else
       # shellcheck disable=SC2086
       iptables -I FORWARD 1 $spec -m comment --comment "$K2S_WINDOWS_WORKER_FORWARD_COMMENT" -j ACCEPT || { k2s_log ERROR "Could not allow pod traffic over the KubeSwitch bridge: iptables $spec"; return 1; }

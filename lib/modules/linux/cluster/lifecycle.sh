@@ -292,7 +292,7 @@ k2s_shortcut_body() {
     krp)  echo 'echo "removing pod $*"'; echo 'exec kubectl delete pod "$@" --force' ;;
     kcp)  echo 'echo "cleanup of all succeeded pods..."'
           echo 'kubectl delete pod --field-selector=status.phase==Succeeded -A'
-          echo 'kubectl delete pod --field-selector=status.phase==Evicted -A' ;;
+          echo "kubectl get pods -A --field-selector=status.phase==Failed -o json | jq -r '.items[] | select(.status.reason == \"Evicted\") | [.metadata.namespace, .metadata.name] | @tsv' | while read -r ns name; do kubectl delete pod -n \"\$ns\" \"\$name\"; done" ;;
     ks)   echo 'exec k2s status -o wide' ;;
     c)    echo 'exec crictl "$@"' ;;
     *)    return 1 ;;
@@ -405,6 +405,7 @@ k2s_start_cluster() {
   k2s_wait_for_api_server || return 1
   source "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh"
   k2s_node_sync_host_routes
+  k2s_node_host_routes_watch_start
   k2s_dns_start
   if [[ "$K2S_LINUX_ONLY" != true && "$start_worker" == true ]]; then
     k2s_windows_worker_start || return $?
@@ -459,6 +460,7 @@ k2s_wait_for_control_plane_pods() {
 k2s_stop_cluster() {
   [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop_gracefully || true
   k2s_dns_stop
+  systemctl stop k2s-host-routes.timer k2s-host-routes.service 2>/dev/null || true
   systemctl stop kubelet 2>/dev/null || true
   k2s_log INFO 'Stopping all pods.'
   k2s_crio_stop_pods
@@ -653,6 +655,7 @@ k2s_stop_cluster_for_uninstall() {
     k2s_crictl rmp -fa 2>/dev/null || true
   fi
   systemctl disable --now crio 2>/dev/null || true
+  systemctl stop k2s-host-routes.timer k2s-host-routes.service 2>/dev/null || true
   systemctl stop k2s-httpproxy k2s-proxy-network 2>/dev/null || true
 
   if ! k2s_wait_for_api_port_release; then

@@ -403,6 +403,8 @@ k2s_start_cluster() {
   systemctl start crio || return 1
   systemctl start kubelet || return 1
   k2s_wait_for_api_server || return 1
+  source "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh"
+  k2s_node_sync_host_routes
   k2s_dns_start
   if [[ "$K2S_LINUX_ONLY" != true && "$start_worker" == true ]]; then
     k2s_windows_worker_start || return $?

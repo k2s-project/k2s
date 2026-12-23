@@ -27,7 +27,49 @@ import (
 const (
 	addRegistryScript    = "Add-Registry.sh"
 	removeRegistryScript = "Remove-Registry.sh"
+
+	registryReachableTimeout  = 2 * time.Minute
+	registryReachableInterval = 2 * time.Second
 )
+
+// registryReachableHost returns the host the registry answers on, through the ingress or its
+// NodePort. Tests replace it.
+var registryReachableHost = func() (string, bool) {
+	client := &http.Client{
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
+		Timeout:   5 * time.Second,
+	}
+	for _, u := range []string{"https://k2s.registry.local/v2/", "http://k2s.registry.local:30500/v2/", "http://127.0.0.1:30500/v2/"} {
+		resp, err := client.Get(u)
+		if err != nil {
+			continue
+		}
+		resp.Body.Close()
+		if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnauthorized {
+			return strings.TrimPrefix(strings.TrimPrefix(strings.TrimSuffix(u, "/v2/"), "http://"), "https://"), true
+		}
+	}
+	return "", false
+}
+
+// waitForRegistryReachable waits until the registry answers the way 'k2s addons status registry'
+// checks it. An ingress controller needs a moment until it serves a route that was just applied.
+func waitForRegistryReachable(ctx context.Context, timeout, interval time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if _, reachable := registryReachableHost(); reachable {
+			return true
+		}
+		if time.Now().Add(interval).After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(interval):
+		}
+	}
+}
 
 func (p *linuxAddonProvider) enableRegistry(cfg AddonEnableConfig) error {
 	unlock, err := lockRegistryAddonOperation()
@@ -134,6 +176,14 @@ func (p *linuxAddonProvider) enableRegistryWithOptionsContext(ctx context.Contex
 	_ = p.addAddonToConfig("registry", "")
 	if err := p.updateRegistryIngressContext(ctx); err != nil {
 		return err
+	}
+
+	// 8. Without replicas, as for a restore, there is nothing to reach yet
+	if !deferRollout && !waitForRegistryReachable(ctx, registryReachableTimeout, registryReachableInterval) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		p.console(cfg.ShowOutput, fmt.Sprintf("WARNING: The registry did not become reachable within %s. Check it with 'k2s addons status registry'.", registryReachableTimeout))
 	}
 
 	return nil
@@ -296,21 +346,7 @@ func (p *linuxAddonProvider) registryStatus(_ AddonStatusConfig) AddonStatusInfo
 			Message: &msgPod,
 		})
 
-		reachable := false
-		regHost := "k2s.registry.local:30500"
-		client := &http.Client{
-			Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}},
-			Timeout:   5 * time.Second,
-		}
-		for _, u := range []string{"https://k2s.registry.local/v2/", "http://k2s.registry.local:30500/v2/", "http://127.0.0.1:30500/v2/"} {
-			resp, err := client.Get(u)
-			if err == nil && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusUnauthorized) {
-				reachable = true
-				regHost = strings.TrimPrefix(strings.TrimPrefix(strings.TrimSuffix(u, "/v2/"), "http://"), "https://")
-				resp.Body.Close()
-				break
-			}
-		}
+		regHost, reachable := registryReachableHost()
 		msgReach := "The registry is not reachable"
 		if reachable {
 			msgReach = fmt.Sprintf("The registry '%s' is reachable", regHost)

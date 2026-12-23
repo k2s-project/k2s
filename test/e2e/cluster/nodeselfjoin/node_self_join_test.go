@@ -4,8 +4,11 @@
 package nodeselfjoin
 
 import (
+	"archive/zip"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +18,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -22,9 +26,6 @@ import (
 	"github.com/k2s-project/k2s/internal/core/clusterconfig"
 	"github.com/k2s-project/k2s/internal/definitions"
 	"github.com/k2s-project/k2s/test/framework"
-	"io"
-
-	"archive/zip"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -84,12 +85,6 @@ var _ = Describe("self-join of a Linux worker", Serial, Ordered, func() {
 	)
 
 	BeforeAll(func(ctx context.Context) {
-		var err error
-		packageZip, err = findNodePackage(os.Getenv(nodePackageEnvVar))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(zipContains(packageZip, joinScriptName)).To(BeTrue(),
-			"node package %s has no %s: it was built without self-join support", packageZip, joinScriptName)
-
 		config, err := clusterconfig.Read(configDir)
 		Expect(err).NotTo(HaveOccurred())
 		if config == nil {
@@ -105,6 +100,12 @@ var _ = Describe("self-join of a Linux worker", Serial, Ordered, func() {
 		Expect(clusterconfig.IsValidSSHUsername(worker.Username)).To(BeTrue())
 		Expect(worker.NodeType).To(BeElementOf(clusterconfig.NodeTypeHost, clusterconfig.NodeTypeVMExisting))
 		GinkgoWriter.Printf("Self-join worker: name=%s ip=%s type=%s user=%s\n", worker.Name, worker.IpAddress, worker.NodeType, worker.Username)
+
+		// Only a cluster with a Linux worker needs the package; others skip above
+		packageZip, err = findNodePackage(os.Getenv(nodePackageEnvVar))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(zipContains(packageZip, joinScriptName)).To(BeTrue(),
+			"node package %s has no %s: it was built without self-join support", packageZip, joinScriptName)
 
 		Expect(remote(ctx, worker, ". /etc/os-release && echo $VERSION_ID")).To(Equal("13"),
 			"the debian13 node package can only be used on a Debian 13 worker")
@@ -154,12 +155,14 @@ var _ = Describe("self-join of a Linux worker", Serial, Ordered, func() {
 	})
 
 	It("joins the cluster with join-k2s-node.sh", func(ctx context.Context) {
-		// 'k2s node exec' logs its arguments, so the secret goes into a file instead
+		// 'k2s node exec' logs its arguments, so the secrets (token and proxy credentials) go into a file instead
+		envContent, err := join.envFileContent(worker.Proxy)
+		Expect(err).NotTo(HaveOccurred())
 		envFile, err := os.CreateTemp("", "k2s-selfjoin-*.env")
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() { _ = os.Remove(envFile.Name()) })
 		Expect(os.Chmod(envFile.Name(), 0o600)).To(Succeed())
-		_, err = envFile.WriteString(join.envFileContent())
+		_, err = envFile.WriteString(envContent)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(envFile.Close()).To(Succeed())
 
@@ -361,7 +364,6 @@ var (
 	validAPIServer = regexp.MustCompile(`^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$`)
 	validToken     = regexp.MustCompile(`^[a-z0-9]{6}\.[a-z0-9]{16}$`)
 	validCAHash    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	validProxy     = regexp.MustCompile(`^[A-Za-z0-9+.:/_-]+$`)
 )
 
 // Parses the output of 'kubeadm token create --print-join-command'. The values end up in a shell file, so they are validated strictly.
@@ -392,11 +394,23 @@ func parseJoinCommand(output string) (joinParams, error) {
 	return joinParams{apiServer: apiServer, token: token, caHash: caHash}, nil
 }
 
-func (p joinParams) envFileContent() string {
-	return fmt.Sprintf("API_SERVER=%s\nTOKEN=%s\nCA_HASH=%s\n", p.apiServer, p.token, p.caHash)
+// The values of the join command are validated strictly; the proxy may contain credentials and any character, so it is quoted
+func (p joinParams) envFileContent(proxy string) (string, error) {
+	if strings.ContainsFunc(proxy, unicode.IsControl) {
+		return "", errors.New("proxy contains control characters")
+	}
+	content := fmt.Sprintf("API_SERVER=%s\nTOKEN=%s\nCA_HASH=%s\n", p.apiServer, p.token, p.caHash)
+	if proxy != "" {
+		content += "PROXY_URL=" + shellQuote(proxy) + "\n"
+	}
+	return content, nil
 }
 
-// The command reads the secret from the env file and removes it afterwards, whether the join worked or not.
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// The command reads the secrets, including the proxy, from the env file and removes it afterwards, whether the join worked or not.
 // --host-ip is left out on purpose: the script has to discover it from kube-public/k2s-cluster-info.
 func buildJoinCommand(worker clusterconfig.Node) (string, error) {
 	if !clusterconfig.IsValidSSHUsername(worker.Username) {
@@ -406,14 +420,8 @@ func buildJoinCommand(worker clusterconfig.Node) (string, error) {
 		return "", fmt.Errorf("unsupported node type %q", worker.NodeType)
 	}
 
-	args := fmt.Sprintf(`--api-server "$API_SERVER" --token "$TOKEN" --discovery-token-ca-cert-hash "$CA_HASH" --node-type %s --ssh-user %s`,
+	args := fmt.Sprintf(`--api-server "$API_SERVER" --token "$TOKEN" --discovery-token-ca-cert-hash "$CA_HASH" --node-type %s --ssh-user %s ${PROXY_URL:+--proxy "$PROXY_URL"}`,
 		worker.NodeType, worker.Username)
-	if worker.Proxy != "" {
-		if !validProxy.MatchString(worker.Proxy) {
-			return "", fmt.Errorf("invalid proxy %q", worker.Proxy)
-		}
-		args += " --proxy " + worker.Proxy
-	}
 
 	return fmt.Sprintf(`cd %s && { sudo bash -c '. ./%s && bash ./pkg/%s %s'; rc=$?; rm -f %s; exit $rc; }`,
 		workerWorkDir, workerEnvName, joinScriptName, args, workerEnvName), nil

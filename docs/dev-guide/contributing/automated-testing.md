@@ -88,7 +88,7 @@ registration checks reject a bound user Pod without mutation, then verify
 explicit `--force` recovery and recreation with a different Node UID. The rename
 back covers a normal migration without `--force`: it checks the original PodCIDRs,
 scheduling state, custom labels and taints, the kubelet certificate, the hostname,
-the original `cluster.json` content and the identities of unrelated Nodes.
+the original `cluster.json` content (plus the UIDs of the retired Nodes, which a rename adds to `removedUids`) and the identities of unrelated Nodes.
 It does not repeat the SMB or stop/start checks.
 Negative cases cover missing
 flags, equal names, hostname mismatch, missing old Node, control-plane Node,
@@ -181,9 +181,11 @@ The suite runs these steps in order:
    with a pod on the control plane in both directions.
 
 The node package is taken from `C:\var\k2s-*-node-debian13-amd64.zip`, the location
-used by the CI service, or from the path in `K2S_E2E_NODE_PACKAGE`. A missing package,
-or a package without `join-k2s-node.sh`, fails the suite. The join token is valid for
-30 minutes and is passed to the worker in a temporary file, because `k2s node exec`
+used by the CI service, or from the path in `K2S_E2E_NODE_PACKAGE`. The suite is skipped
+when `cluster.json` lists no Linux worker; with a worker, a missing package, or a
+package without `join-k2s-node.sh`, fails it. The join token is valid for
+30 minutes. It is passed to the worker in a temporary file together with the proxy
+stored for the worker (the proxy can contain credentials), because `k2s node exec`
 logs its arguments; the file is removed after the join.
 
 The worker stays joined, so the `node-remove` suite can remove a self-joined node

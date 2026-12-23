@@ -30,8 +30,8 @@ func TestParseJoinCommand(t *testing.T) {
 		if params.apiServer != "172.19.1.100:6443" || params.token != testToken || params.caHash != testHash {
 			t.Fatalf("unexpected params: %+v", params)
 		}
-		if got := params.envFileContent(); got != "API_SERVER=172.19.1.100:6443\nTOKEN="+testToken+"\nCA_HASH="+testHash+"\n" {
-			t.Fatalf("unexpected env file: %q", got)
+		if got, err := params.envFileContent(""); err != nil || got != "API_SERVER=172.19.1.100:6443\nTOKEN="+testToken+"\nCA_HASH="+testHash+"\n" {
+			t.Fatalf("unexpected env file: %q (error: %v)", got, err)
 		}
 	})
 
@@ -49,17 +49,41 @@ func TestParseJoinCommand(t *testing.T) {
 	}
 }
 
-func TestBuildJoinCommand(t *testing.T) {
-	t.Run("keeps the secret out of the arguments and removes the env file", func(t *testing.T) {
-		command, err := buildJoinCommand(clusterconfig.Node{Username: "admin", NodeType: clusterconfig.NodeTypeVMExisting, Proxy: "http://172.19.1.1:8181"})
+func TestJoinEnvFileProxy(t *testing.T) {
+	params := joinParams{apiServer: "172.19.1.100:6443", token: testToken, caHash: testHash}
+
+	t.Run("quotes a proxy with credentials, percent-encoding and a quote", func(t *testing.T) {
+		got, err := params.envFileContent("http://user:p%40ss'w$rd@proxy.example.com:8080")
 
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		for _, expected := range []string{`"$TOKEN"`, "--node-type VM-EXISTING", "--ssh-user admin", "--proxy http://172.19.1.1:8181", "rm -f join.env"} {
+		if !strings.HasSuffix(got, `PROXY_URL='http://user:p%40ss'\''w$rd@proxy.example.com:8080'`+"\n") {
+			t.Fatalf("proxy is not shell-quoted: %q", got)
+		}
+	})
+
+	t.Run("rejects a proxy with a line break", func(t *testing.T) {
+		if _, err := params.envFileContent("http://proxy\nTOKEN=x"); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+}
+
+func TestBuildJoinCommand(t *testing.T) {
+	t.Run("keeps secrets out of the arguments and removes the env file", func(t *testing.T) {
+		command, err := buildJoinCommand(clusterconfig.Node{Username: "admin", NodeType: clusterconfig.NodeTypeVMExisting, Proxy: "http://user:secret@172.19.1.1:8181"})
+
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		for _, expected := range []string{`"$TOKEN"`, `${PROXY_URL:+--proxy "$PROXY_URL"}`, "--node-type VM-EXISTING", "--ssh-user admin", "rm -f join.env"} {
 			if !strings.Contains(command, expected) {
 				t.Errorf("command %q does not contain %q", command, expected)
 			}
+		}
+		if strings.Contains(command, "secret") {
+			t.Errorf("command %q must not contain the proxy", command)
 		}
 		if strings.Contains(command, "--host-ip") {
 			t.Errorf("command %q must leave --host-ip to the discovery of the script", command)
@@ -69,7 +93,6 @@ func TestBuildJoinCommand(t *testing.T) {
 	for name, node := range map[string]clusterconfig.Node{
 		"user with option syntax": {Username: "-oProxyCommand=x", NodeType: clusterconfig.NodeTypeHost},
 		"unknown node type":       {Username: "admin", NodeType: "other"},
-		"proxy with a quote":      {Username: "admin", NodeType: clusterconfig.NodeTypeHost, Proxy: "http://p'; id"},
 	} {
 		t.Run("rejects "+name, func(t *testing.T) {
 			if _, err := buildJoinCommand(node); err == nil {

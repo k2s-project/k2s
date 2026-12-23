@@ -15,6 +15,7 @@ const ShowLogsEnvVar = "K2S_SHOW_LOGS"
 type scriptBuilder struct {
 	script   string
 	args     []string
+	env      []string
 	showLogs bool
 	writer   output.StreamWriter
 }
@@ -25,6 +26,13 @@ func NewScript(script string) *scriptBuilder {
 
 func (builder *scriptBuilder) WithArgs(args ...string) *scriptBuilder {
 	builder.args = append(builder.args, args...)
+	return builder
+}
+
+// WithEnv sets an environment variable for the script. The assignment is logged, so it must not
+// carry sensitive information.
+func (builder *scriptBuilder) WithEnv(name, value string) *scriptBuilder {
+	builder.env = append(builder.env, name+"="+value)
 	return builder
 }
 
@@ -48,8 +56,12 @@ func (builder *scriptBuilder) Exec() error {
 	}
 
 	cmdArgs := []string{}
+	env := append([]string{}, builder.env...)
 	if builder.showLogs {
-		cmdArgs = append(cmdArgs, "env", ShowLogsEnvVar+"=true")
+		env = append(env, ShowLogsEnvVar+"=true")
+	}
+	if len(env) > 0 {
+		cmdArgs = append(append(cmdArgs, "env"), env...)
 	}
 	cmdArgs = append(cmdArgs, "bash", builder.script)
 

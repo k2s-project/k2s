@@ -152,7 +152,8 @@ function Invoke-PullOnLinuxControlPlane {
 
     $success = $false
     try {
-        $success = (Invoke-CmdOnControlPlaneViaSSHKey "sudo HTTPS_PROXY=http://${proxyAddr} HTTP_PROXY=http://${proxyAddr} buildah pull $Image 2>&1" -Retries 5 -Timeout 600).Success
+        $pullCmd = Get-LinuxContainerRuntimeImagePullCommand -Image $Image -EnvironmentPrefix "HTTPS_PROXY=http://${proxyAddr} HTTP_PROXY=http://${proxyAddr} "
+        $success = (Invoke-CmdOnControlPlaneViaSSHKey $pullCmd -Retries 5 -Timeout 600).Success
     }
     finally {
         if ($null -ne $tunnelProc) {
@@ -187,7 +188,7 @@ function Invoke-PullOnNode {
                 Ensure-LinuxRegistryHostResolution -NodeInfo $NodeInfo -RegistryHost 'k2s.registry.local'
             }
 
-            $primaryCmd = "sudo buildah pull --tls-verify=false $Image 2>&1"
+            $primaryCmd = Get-LinuxContainerRuntimeImagePullCommand -Image $Image -Insecure
             if ($NodeInfo.Kind -eq 'ControlPlane') {
                 $result = Invoke-CmdOnControlPlaneViaSSHKey $primaryCmd -IgnoreErrors -Timeout 600 -Retries 5
             }
@@ -197,11 +198,11 @@ function Invoke-PullOnNode {
 
             if (-not $result.Success) {
                 $resultOutput = ($result.Output | Out-String)
-                Write-Log "[Pull] buildah pull failed on '$($NodeInfo.Name)': $resultOutput"
+                Write-Log "[Pull] Image pull failed on '$($NodeInfo.Name)': $resultOutput"
                 $fallbackImage = Get-LinuxPullFallbackImage -Image $Image
-                if (-not [string]::IsNullOrWhiteSpace($fallbackImage) -and $resultOutput -match 'lookup k2s\.registry\.local|Temporary failure in name resolution|invalid status code from registry 404|x509|connection refused|dial tcp .*:80: connect: connection refused') {
+                if (-not [string]::IsNullOrWhiteSpace($fallbackImage) -and $resultOutput -match 'lookup k2s\.registry\.local|Temporary failure in name resolution|invalid status code from registry 404|404 Not Found|failed to resolve reference .* not found|x509|connection refused|dial tcp .*:80: connect: connection refused') {
                     Write-Log "[Pull] Retrying Linux pull on '$($NodeInfo.Name)' via control-plane NodePort image '$fallbackImage'" -Console
-                    $fallbackCmd = "sudo buildah pull --tls-verify=false $fallbackImage 2>&1"
+                    $fallbackCmd = Get-LinuxContainerRuntimeImagePullCommand -Image $fallbackImage -Insecure
                     if ($NodeInfo.Kind -eq 'ControlPlane') {
                         $result = Invoke-CmdOnControlPlaneViaSSHKey $fallbackCmd -IgnoreErrors -Timeout 600 -Retries 5
                     }
@@ -210,7 +211,7 @@ function Invoke-PullOnNode {
                     }
                     if (-not $result.Success) {
                         $fallbackOutput = ($result.Output | Out-String)
-                        Write-Log "[Pull] Fallback buildah pull also failed on '$($NodeInfo.Name)': $fallbackOutput"
+                        Write-Log "[Pull] Fallback image pull also failed on '$($NodeInfo.Name)': $fallbackOutput"
                     }
                 }
             }
@@ -224,7 +225,8 @@ function Invoke-PullOnNode {
 
         if ($NodeInfo.Kind -eq 'LinuxWorker') {
             $proxyCmd = Get-LinuxTransparentProxyPrefix -LogPrefix 'Pull' -NodeName $NodeInfo.Name -Reference $Image
-            return (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo ${proxyCmd}buildah pull $Image 2>&1" -IpAddress $NodeInfo.IpAddress -UserName $NodeInfo.Username -NoLog -IgnoreErrors).Success
+            $pullCmd = Get-LinuxContainerRuntimeImagePullCommand -Image $Image -EnvironmentPrefix $proxyCmd
+            return (Invoke-CmdOnVmViaSSHKey -CmdToExecute $pullCmd -IpAddress $NodeInfo.IpAddress -UserName $NodeInfo.Username -NoLog -IgnoreErrors).Success
         }
     }
 

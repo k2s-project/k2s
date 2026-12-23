@@ -52,7 +52,8 @@ foreach ($containerImage in $allContainerImages) {
     $dedupKey = "$($containerImage.ImageId)::$($containerImage.Node)"
     $alreadyDeleted = $deletedImageKeys | Where-Object { $_ -eq $dedupKey }
     if ($alreadyDeleted.Count -eq 0) {
-        $errorString = Remove-Image -ContainerImage $containerImage
+        # by ID: the image goes with all its names, which the dedup key below then skips
+        $errorString = Remove-Image -ContainerImage $containerImage -ById
         if ($null -eq $errorString) {
             $deletedImageKeys += $dedupKey
         }

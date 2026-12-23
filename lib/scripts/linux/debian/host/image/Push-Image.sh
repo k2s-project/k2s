@@ -10,6 +10,7 @@ export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/command.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/containerd.sh"
 
 image_id=""
 image_name=""
@@ -54,8 +55,22 @@ else
   exit 1
 fi
 
+k2s_runtime_load || exit 1
+
 k2s_log INFO "Pushing container image $ref"
-if command -v buildah >/dev/null 2>&1; then
+if [[ "$(k2s_runtime_name)" == containerd ]]; then
+  if [[ -z "$image_name" ]]; then
+    # nerdctl knows an image by its names, not by the ID that the image list of the node shows; a push needs a name
+    resolved_ref="$(crictl inspecti "$image_id" 2>/dev/null | jq -r '.status.repoTags[0] // empty' || true)"
+    if [[ -z "$resolved_ref" ]]; then
+      k2s_log ERROR "No image with ID $image_id and a name to push it to was found on this node"
+      exit 1
+    fi
+    ref="$resolved_ref"
+  fi
+  # the image store of containerd that the kubelet reads; Buildah works on the store of CRI-O
+  k2s_run k2s_containerd_nerdctl push "$ref"
+elif command -v buildah >/dev/null 2>&1; then
   if [[ "$ref" != localhost/* ]] && ! buildah inspect "$ref" >/dev/null 2>&1 && buildah inspect "localhost/$ref" >/dev/null 2>&1; then
     ref="localhost/$ref"
   fi

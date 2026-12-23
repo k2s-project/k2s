@@ -7,6 +7,7 @@
 package provider
 
 import (
+	"archive/tar"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -936,6 +937,148 @@ func TestLinuxImageProvider_DelegatesToScripts(t *testing.T) {
 	}
 	if err := p.Tag(ImageTagConfig{ImageName: "test", TargetImageName: "test2"}); err != nil {
 		t.Fatalf("Tag() failed: %v", err)
+	}
+}
+
+func TestLinuxContainerRuntime_ReadsTheSetupOfTheCluster(t *testing.T) {
+	for name, test := range map[string]struct {
+		setup string
+		want  string
+	}{
+		"containerd cluster":      {setup: `{"LinuxContainerRuntime":"containerd"}`, want: definitions.LinuxRuntimeContainerd},
+		"CRI-O cluster":           {setup: `{"LinuxContainerRuntime":"crio"}`, want: definitions.LinuxRuntimeCrio},
+		"setup without a runtime": {setup: `{"SetupType":"k2s"}`, want: definitions.LinuxRuntimeCrio},
+		"no setup":                {want: definitions.LinuxRuntimeCrio},
+	} {
+		t.Run(name, func(t *testing.T) {
+			configDir := t.TempDir()
+			if test.setup != "" {
+				if err := os.WriteFile(filepath.Join(configDir, definitions.K2sRuntimeConfigFileName), []byte(test.setup), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if got := linuxContainerRuntime(configDir); got != test.want {
+				t.Fatalf("linuxContainerRuntime() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestContainerdImageName(t *testing.T) {
+	for reference, want := range map[string]string{
+		"app:1":                               "docker.io/library/app:1",
+		"app":                                 "docker.io/library/app:latest",
+		"team/app:1":                          "docker.io/team/app:1",
+		"index.docker.io/team/app:1":          "docker.io/team/app:1",
+		"localhost/app:1":                     "localhost/app:1",
+		"registry.local:5000/app":             "registry.local:5000/app:latest",
+		"ghcr.io/k2s-project/app@sha256:feed": "ghcr.io/k2s-project/app@sha256:feed",
+	} {
+		if got := containerdImageName(reference); got != want {
+			t.Errorf("containerdImageName(%q) = %q, want %q", reference, got, want)
+		}
+	}
+}
+
+func TestContainerdArchiveImageNames_TakesTheNamesThatCtrGivesTheImagesOfTheArchive(t *testing.T) {
+	archive := writeImageTestArchive(t,
+		"manifest.json", `[{"RepoTags":["app:1","example.local/team/tool:2"]}]`,
+		"./index.json", `{"manifests":[{"annotations":{"io.containerd.image.name":"ghcr.io/k2s-project/x:1","org.opencontainers.image.ref.name":"1"}},`+
+			`{"annotations":{"org.opencontainers.image.ref.name":"docker.io/library/y:3"}},{"annotations":{"org.opencontainers.image.ref.name":"v2"}},{}]}`,
+	)
+
+	names, tagOnly := containerdArchiveImageNames(archive)
+
+	wantNames := []string{"docker.io/library/app:1", "example.local/team/tool:2", "ghcr.io/k2s-project/x:1", "docker.io/library/y:3"}
+	if !reflect.DeepEqual(names, wantNames) || !reflect.DeepEqual(tagOnly, []string{"v2"}) {
+		t.Fatalf("containerdArchiveImageNames() = %v, %v; want %v, [v2]", names, tagOnly, wantNames)
+	}
+	want := `'docker.io/library/app:1'|'example.local/team/tool:2'|'ghcr.io/k2s-project/x:1'|'docker.io/library/y:3'|import-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]':v2'`
+	if got := containerdArchiveNamePatterns(archive); got != want {
+		t.Fatalf("containerdArchiveNamePatterns() = %s, want %s", got, want)
+	}
+}
+
+func TestContainerdArchiveImageNames_AnArchiveThatCannotBeReadHasNoNames(t *testing.T) {
+	notAnArchive := filepath.Join(t.TempDir(), "image.tar")
+	if err := os.WriteFile(notAnArchive, []byte("tar-data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{notAnArchive, filepath.Join(t.TempDir(), "missing.tar")} {
+		if patterns := containerdArchiveNamePatterns(path); patterns != "" {
+			t.Errorf("containerdArchiveNamePatterns(%q) = %q, want none", path, patterns)
+		}
+	}
+}
+
+func TestContainerdExportName_ChoosesTheStoredNameAsExportImageShDoes(t *testing.T) {
+	tags := []string{"k2s.registry.local/app:1", "docker.io/library/app:1"}
+	for name, tc := range map[string]struct {
+		requested string
+		repoTags  []string
+		want      string
+	}{
+		"requested name is stored":          {requested: "k2s.registry.local/app:1", repoTags: tags, want: "k2s.registry.local/app:1"},
+		"short name completed by docker.io": {requested: "app:1", repoTags: tags, want: "docker.io/library/app:1"},
+		"name without tag":                  {requested: "app", repoTags: []string{"docker.io/library/app:latest"}, want: "docker.io/library/app:latest"},
+		"name that ends a stored name":      {requested: "team/app:1", repoTags: []string{"registry.local/team/app:1"}, want: "registry.local/team/app:1"},
+		"other name of the image":           {requested: "sha256:0123", repoTags: tags, want: "k2s.registry.local/app:1"},
+		"no requested name":                 {repoTags: tags, want: "k2s.registry.local/app:1"},
+		"image not inspected":               {requested: "app:1", want: "app:1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := containerdExportName(tc.requested, tc.repoTags); got != tc.want {
+				t.Fatalf("containerdExportName(%q, %v) = %q, want %q", tc.requested, tc.repoTags, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLinuxImageProvider_TellsTheScriptsTheRuntimeOfTheCluster(t *testing.T) {
+	p := &linuxImageProvider{installDir: t.TempDir(), configDir: t.TempDir()}
+	writeSetupWithLinuxRuntime(t, p.configDir, definitions.LinuxRuntimeContainerd)
+	record := filepath.Join(t.TempDir(), "runtime")
+	writeExecutable(t, p.scriptPath("Pull-Image.sh"), "#!/usr/bin/env bash\nprintf '%s' \"$K2S_LINUX_RUNTIME\" > '"+record+"'\n")
+
+	if err := p.Pull(ImagePullConfig{ImageName: "test"}); err != nil {
+		t.Fatalf("Pull() failed: %v", err)
+	}
+
+	got, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != definitions.LinuxRuntimeContainerd {
+		t.Fatalf("the script got the runtime %q, want %q", got, definitions.LinuxRuntimeContainerd)
+	}
+}
+
+func TestLinuxImageProvider_UsesBuildahOnlyOnTheImageStoreOfCrio(t *testing.T) {
+	stubs := t.TempDir()
+	writeExecutable(t, filepath.Join(stubs, "buildah"), "#!/bin/sh\n")
+	t.Setenv("PATH", stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	for runtime, want := range map[string]bool{definitions.LinuxRuntimeContainerd: false, definitions.LinuxRuntimeCrio: true} {
+		p := &linuxImageProvider{installDir: t.TempDir(), configDir: t.TempDir()}
+		writeSetupWithLinuxRuntime(t, p.configDir, runtime)
+
+		if got := p.usesBuildah(); got != want {
+			t.Fatalf("usesBuildah() on a %s cluster = %t, want %t", runtime, got, want)
+		}
+	}
+}
+
+func TestListLinuxImages_WithoutBuildahReportsAFailingCrictl(t *testing.T) {
+	stubs := t.TempDir()
+	writeExecutable(t, filepath.Join(stubs, "crictl"), "#!/bin/sh\necho 'connect: connection refused' >&2\nexit 1\n")
+	t.Setenv("PATH", stubs)
+
+	images, err := listLinuxImages("node", false)
+
+	if err == nil || !strings.Contains(err.Error(), "crictl") {
+		t.Fatalf("listLinuxImages() = %v, %v; want the crictl failure", images, err)
 	}
 }
 
@@ -1884,4 +2027,197 @@ func TestLinuxImageProvider_PR3473Fixes(t *testing.T) {
 			t.Fatalf("expected 2 scp calls (1 import + 1 export) for remote Linux worker, got %d", len(scpCalls))
 		}
 	})
+}
+
+func TestLinuxImageProvider_ContainerdMultiNode(t *testing.T) {
+	homeDir := t.TempDir()
+	khPath := filepath.Join(homeDir, ".ssh", "known_hosts")
+	if err := os.MkdirAll(filepath.Dir(khPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(khPath, []byte("10.0.0.20 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var localCommands []string
+	var remoteSSHCommands []string
+	var remoteSSHStdins []string
+	remoteCrictlJSON := `{"images":[{"id":"sha256:fedcba9876543210","repoTags":["myrepo/worker-app:v1"],"size":"200"}]}`
+
+	runner := &stdinMockCmdRunner{
+		fn: func(ctx context.Context, name string, args []string, stdin string, stdout, stderr io.Writer) error {
+			switch name {
+			case "kubectl":
+				_, _ = io.WriteString(stdout, testKubectlNodesMultiLinuxJSON)
+			case "ssh":
+				remoteCmd := args[len(args)-1]
+				remoteSSHCommands = append(remoteSSHCommands, remoteCmd)
+				remoteSSHStdins = append(remoteSSHStdins, stdin)
+				switch {
+				case strings.Contains(remoteCmd, "crictl images -o json"):
+					_, _ = io.WriteString(stdout, remoteCrictlJSON)
+				case strings.HasPrefix(remoteCmd, "mktemp -d"):
+					_, _ = io.WriteString(stdout, "/tmp/k2s-test-dir\n")
+				case strings.Contains(remoteCmd, "/etc/containerd/certs.d/*/hosts.toml"):
+					_, _ = io.WriteString(stdout, "remote.reg:5000\n")
+				}
+			case "scp":
+				return nil
+			default:
+				localCommands = append(localCommands, name+" "+strings.Join(args, " "))
+			}
+			return nil
+		},
+	}
+
+	p, _, configDir := setupTestProvider(t, true, nil)
+	setupCfg := map[string]any{
+		"LinuxOnly":             true,
+		"LinuxContainerRuntime": "containerd",
+	}
+	if err := kjson.ToFile(filepath.Join(configDir, "setup.json"), &setupCfg); err != nil {
+		t.Fatal(err)
+	}
+	clusterCfg := map[string]any{
+		"nodes": []map[string]any{
+			{"Name": "debian-worker-01", "IpAddress": "10.0.0.20", "Username": "k2sworker", "OS": "linux", "Role": "worker"},
+		},
+	}
+	if err := kjson.ToFile(filepath.Join(configDir, "cluster.json"), &clusterCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	p.winWorker.runner = runner
+	p.localRunner = runner
+	p.winWorker.getenvFn = func(k string) string {
+		if k == "HOME" {
+			return homeDir
+		}
+		return ""
+	}
+	p.runScriptFn = func(script string, showOutput bool, args ...string) error { return nil }
+	p.linuxImagesFn = func(nodeName string) ([]ContainerImage, error) {
+		return []ContainerImage{{ImageId: "111122223333", Repository: "myrepo/local-app", Tag: "v1", Node: nodeName}}, nil
+	}
+	cdRegDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cdRegDir, "local.reg:5000"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cdRegDir, "local.reg:5000", "hosts.toml"), []byte("[host.\"https://local.reg:5000\"]\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p.containerdRegistriesDir = cdRegDir
+
+	tarPath := filepath.Join(t.TempDir(), "img.tar")
+	if err := os.WriteFile(tarPath, []byte("tar-data"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Import(ImageImportConfig{TarPath: tarPath, Nodes: "debian-worker-01"}); err != nil {
+		t.Fatalf("Import(remote containerd) failed: %v", err)
+	}
+	exportOut := filepath.Join(t.TempDir(), "exported.tar")
+	if err := p.Export(ImageExportConfig{ImageName: "myrepo/worker-app:v1", OutputPath: exportOut}); err != nil {
+		t.Fatalf("Export(remote containerd) failed: %v", err)
+	}
+	if err := p.Tag(ImageTagConfig{ImageName: "myrepo/worker-app:v1", TargetImageName: "myrepo/worker-app:v2"}); err != nil {
+		t.Fatalf("Tag(remote containerd) failed: %v", err)
+	}
+	if err := p.Tag(ImageTagConfig{ImageId: "111122223333", TargetImageName: "myrepo/worker-app:v3", Nodes: "debian-worker-01"}); err != nil {
+		t.Fatalf("Tag(remote containerd, by ID) failed: %v", err)
+	}
+	if err := p.Push(ImagePushConfig{ImageName: "myrepo/worker-app:v1"}); err != nil {
+		t.Fatalf("Push(remote containerd) failed: %v", err)
+	}
+	if err := p.Push(ImagePushConfig{ImageId: "111122223333", Nodes: "debian-worker-01"}); err != nil {
+		t.Fatalf("Push(remote containerd, by ID) failed: %v", err)
+	}
+	if err := p.RegistryAdd(ImageRegistryAddConfig{
+		RegistryName: "remote.reg:5000",
+		Username:     "bob",
+		Password:     "remote-secret",
+		SkipVerify:   true,
+	}); err != nil {
+		t.Fatalf("RegistryAdd(remote containerd) failed: %v", err)
+	}
+	regs, err := p.RegistryList(context.Background(), ImageRegistryListConfig{Nodes: []string{"debian-host", "debian-worker-01"}})
+	if err != nil {
+		t.Fatalf("RegistryList(containerd) failed: %v", err)
+	}
+	if !reflect.DeepEqual(regs, []string{"local.reg:5000", "remote.reg:5000"}) {
+		t.Fatalf("RegistryList(containerd) = %v, want [local.reg:5000 remote.reg:5000]", regs)
+	}
+	if err := p.RegistryRemove(ImageRegistryRemoveConfig{RegistryName: "remote.reg:5000"}); err != nil {
+		t.Fatalf("RegistryRemove(remote containerd) failed: %v", err)
+	}
+	if err := p.Repair(ImageRepairConfig{}); err != nil {
+		t.Fatalf("Repair(containerd) failed: %v", err)
+	}
+
+	allLocal := strings.Join(localCommands, "\n")
+	if !strings.Contains(allLocal, "systemctl is-active --quiet containerd") {
+		t.Errorf("expected local CheckStorage to check containerd, got:\n%s", allLocal)
+	}
+	if strings.Contains(allLocal, "crio") {
+		t.Errorf("local CheckStorage must not check crio on containerd, got:\n%s", allLocal)
+	}
+
+	allRemote := strings.Join(remoteSSHCommands, "\n")
+	for _, want := range []string{
+		"ctr -n k8s.io images import --local --sync-fs '/tmp/k2s-test-dir/image.tar'",
+		// without the image names of the node a failed import could not tell its own names from those of the node
+		"before=$(sudo ctr -n k8s.io images ls -q) || {",
+		"ctr -n k8s.io images export --platform",
+		// the content that an image lacks is fetched from its repository, also for a name with a digest or a registry port
+		`repo=${img%%@*}; case ${repo##*/} in *:*) repo=${repo%:*} ;; esac`,
+		"nerdctl -n k8s.io tag 'myrepo/worker-app:v1' 'myrepo/worker-app:v2'",
+		// nerdctl gets the proxy of the containerd service of the node, which it does not read by itself
+		`containerd.service.d/http-proxy.conf`,
+		`exec nerdctl -n k8s.io "$@"' _ 'push' '-q' 'myrepo/worker-app:v1'`,
+		`exec nerdctl -n k8s.io "$@"' _ 'pull' '--unpack=false' '-q' "$repo@$digest"`,
+		// nerdctl knows an image by its names, not by the ID of the image list
+		`id='111122223333'; src=$(sudo crictl inspecti "$id"`,
+		`nerdctl -n k8s.io tag "$src" 'myrepo/worker-app:v3'`,
+		`id='111122223333'; src=$(sudo crictl inspecti "$id" 2>/dev/null | jq -r '.status.repoTags[0] // empty')`,
+		`exec nerdctl -n k8s.io "$@"' _ 'push' '-q' "$src"`,
+		"/etc/containerd/certs.d/remote.reg:5000/hosts.toml",
+		"nerdctl -n k8s.io ${flag:+$flag} login",
+		"sudo systemctl is-active --quiet containerd",
+	} {
+		if !strings.Contains(allRemote, want) {
+			t.Errorf("expected remote containerd SSH commands to contain %q", want)
+		}
+	}
+	for _, forbidden := range []string{"buildah", "systemctl restart crio", "is-active --quiet crio", "remote-secret"} {
+		if strings.Contains(allRemote, forbidden) {
+			t.Errorf("remote containerd SSH commands must NOT contain %q", forbidden)
+		}
+	}
+	if !strings.Contains(strings.Join(remoteSSHStdins, "\n"), "remote-secret\n") {
+		t.Error("expected remote registry password to be piped via stdin")
+	}
+}
+
+// writeImageTestArchive writes a tar archive with the given member names and contents, in the given order.
+func writeImageTestArchive(t *testing.T, namesAndContents ...string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "image.tar")
+	file, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	writer := tar.NewWriter(file)
+	for i := 0; i+1 < len(namesAndContents); i += 2 {
+		content := []byte(namesAndContents[i+1])
+		if err := writer.WriteHeader(&tar.Header{Name: namesAndContents[i], Mode: 0o644, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Write(content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

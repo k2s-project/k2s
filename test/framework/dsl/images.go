@@ -236,10 +236,15 @@ func isReadableFile(path string) bool {
 }
 
 func (k2s *K2s) getImagesFromLinuxNode() (images []string) {
+	if k2s.linuxNodesUseContainerd() {
+		return k2s.getImagesFromContainerdLinuxNode()
+	}
+
 	var output []byte
 	var err error
 
-	if k2s.isLinuxOnly() || runtime.GOOS == "linux" {
+	// the tests query the node locally only on a Linux host; on a Windows host the control plane is a VM, also with --linux-only
+	if runtime.GOOS == "linux" {
 		output, err = exec.Command("sudo", "buildah", "images", "--json").Output()
 		if err != nil {
 			output, err = exec.Command("sudo", "crictl", "images", "-o", "json").Output()
@@ -279,6 +284,41 @@ func (k2s *K2s) getImagesFromLinuxNode() (images []string) {
 	return
 }
 
+// getImagesFromContainerdLinuxNode lists the image names in the image store of containerd. Buildah lists the image
+// store of CRI-O, which a containerd node does not use.
+func (k2s *K2s) getImagesFromContainerdLinuxNode() (images []string) {
+	var output []byte
+	var err error
+
+	// the tests query the node locally only on a Linux host; on a Windows host the control plane is a VM, also with --linux-only
+	if runtime.GOOS == "linux" {
+		output, err = exec.Command("sudo", "crictl", "images", "-o", "json").Output()
+	} else {
+		buf := new(bytes.Buffer)
+		connectionOptions := ssh.ConnectionOptions{
+			IpAddress:         k2s.suite.SetupInfo().Config.ControlPlane().IpAddress(),
+			Port:              definitions.SSHDefaultPort,
+			RemoteUser:        definitions.SSHRemoteUser,
+			SshPrivateKeyPath: k2s.suite.SetupInfo().Config.Host().SshConfig().CurrentPrivateKeyPath(),
+			Timeout:           time.Minute * 2,
+			StdOutWriter:      buf,
+		}
+
+		err = ssh.NewSSH(connectionOptions).Exec("sudo crictl images -o json")
+		output = buf.Bytes()
+	}
+	Expect(err).ToNot(HaveOccurred())
+
+	var imageResult crictlImagesResult
+	err = json.Unmarshal(output, &imageResult)
+	Expect(err).ToNot(HaveOccurred())
+
+	for _, imageEntry := range imageResult.Images {
+		images = append(images, imageEntry.RepoTags...)
+	}
+	return
+}
+
 func (k2s *K2s) isImageAvailableOnWindowsNode(ctx context.Context, fullName string) bool {
 	if k2s.isLinuxOnly() {
 		return false
@@ -298,6 +338,13 @@ func (k2s *K2s) isImageAvailableOnLinuxNode(fullName string) bool {
 func (k2s *K2s) isLinuxOnly() bool {
 	if installConfig := k2s.suite.SetupInfo().RuntimeConfig.InstallConfig(); installConfig != nil {
 		return installConfig.LinuxOnly()
+	}
+	return false
+}
+
+func (k2s *K2s) linuxNodesUseContainerd() bool {
+	if installConfig := k2s.suite.SetupInfo().RuntimeConfig.InstallConfig(); installConfig != nil {
+		return installConfig.LinuxContainerRuntime() == definitions.LinuxRuntimeContainerd
 	}
 	return false
 }

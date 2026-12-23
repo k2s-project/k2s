@@ -102,6 +102,7 @@ func bindFlags(cmd *cobra.Command) {
 	// convenience flag; not configurable in config file
 	cmd.Flags().Bool(ic.LinuxOnlyFlagName, false, ic.LinuxOnlyFlagUsage)
 
+	cmd.Flags().String(ic.LinuxRuntimeFlagName, "", ic.LinuxRuntimeFlagUsage)
 	cmd.Flags().Bool(ic.AppendLogFlagName, false, ic.AppendLogFlagUsage)
 	cmd.Flags().Bool(ic.SkipStartFlagName, false, ic.SkipStartFlagUsage)
 
@@ -234,6 +235,7 @@ func install(cmd *cobra.Command, args []string) error {
 		WorkerImagePath:                   installConfig.WorkerImagePath,
 		DynamicMemory:                     node.Resources.DynamicMemory,
 		LinuxOnly:                         installConfig.LinuxOnly,
+		LinuxRuntime:                      installConfig.LinuxRuntime,
 		WSL:                               installConfig.Behavior.Wsl,
 		ShowLogs:                          installConfig.Behavior.ShowOutput,
 		SkipStart:                         installConfig.Behavior.SkipStart,

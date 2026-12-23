@@ -8,7 +8,10 @@ package provider
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 
+	"github.com/k2s-project/k2s/internal/definitions"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -101,6 +104,19 @@ var _ = Describe("loadLinuxRunningState", Label("unit"), func() {
 
 		Expect(state.isRunning).To(BeTrue())
 		Expect(fakes.sshCalls).To(BeZero())
+	})
+
+	It("checks the container runtime of the cluster", func() {
+		probes := fakes.probes(true)
+		probes.configDir = GinkgoT().TempDir()
+		Expect(os.WriteFile(filepath.Join(probes.configDir, definitions.K2sRuntimeConfigFileName), []byte(`{"LinuxContainerRuntime":"containerd"}`), 0o644)).To(Succeed())
+		fakes.unitStates["crio.service"] = "inactive"
+		fakes.unitStates["containerd.service"] = "failed"
+
+		state := loadLinuxRunningState(probes)
+
+		Expect(state.isRunning).To(BeFalse())
+		Expect(state.issues).To(Equal([]string{"'containerd' not running (service)"}))
 	})
 })
 

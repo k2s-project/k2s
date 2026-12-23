@@ -308,10 +308,14 @@ func LogAirGapState(ctx context.Context, suite *framework.K2sTestSuite, k2sDsl *
 		GinkgoWriter.Println("[AirGapState] addon images not listed: addon folder is absent and its images were not determined earlier")
 	}
 
-	GinkgoWriter.Println("[AirGapState] --- registry mirror configuration (cfg/config.json, CRI-O drop-ins) ---")
+	GinkgoWriter.Println("[AirGapState] --- registry mirror configuration (cfg/config.json, registry files of the Linux container runtime) ---")
 	mirrors := ConfigJsonMirrorRegistries(suite)
 	GinkgoWriter.Printf("[AirGapState] configured mirror registries: %d\n", len(mirrors))
 	mirrorCmd := `grep -R "^[[:space:]]*\[\[registry\.mirror\]\]" /etc/containers/registries.conf.d 2>/dev/null || echo "no CRI-O mirror drop-ins"`
+	if linuxNodesUseContainerd(suite) {
+		// a registry with a mirror shows two hosts
+		mirrorCmd = `grep -H "^\[host\." /etc/containerd/certs.d/*/hosts.toml 2>/dev/null || echo "no containerd registry files"`
+	}
 	suite.K2sCli().Exec(ctx, "node", "exec", "-i", controlPlaneIP, "-u", "remote", "-c", mirrorCmd, "-r")
 
 	GinkgoWriter.Println("=== AIR-GAP STATE BEFORE IMPORT END ===")

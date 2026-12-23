@@ -7,6 +7,7 @@ package provider
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -121,6 +122,28 @@ func TestEnableGpuNode_AlreadyEnabled(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "already enabled") {
 		t.Fatalf("expected an already-enabled error, got: %v", err)
+	}
+}
+
+func TestEnableGpuNode_RejectsContainerdClusterBeforeRunningTheScript(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "ran")
+	p, configDir := newGpuNodeTestProvider(t, map[string]string{
+		"Enable-GpuNode.sh": "#!/usr/bin/env bash\ntouch '" + marker + "'\n",
+	})
+	if err := os.WriteFile(filepath.Join(configDir, "setup.json"), []byte(`{"LinuxContainerRuntime":"containerd"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	err := p.Enable(AddonEnableConfig{Name: "gpu-node", Params: map[string]string{"node": "gpu-1"}})
+
+	if !errors.Is(err, ErrNotSupported) || !strings.Contains(err.Error(), "CRI-O runtime only") {
+		t.Fatalf("expected a not-supported error naming CRI-O, got: %v", err)
+	}
+	if _, statErr := os.Stat(marker); statErr == nil {
+		t.Fatal("Enable-GpuNode.sh must not run on a containerd cluster")
+	}
+	if names := enabledAddonNames(t, configDir); len(names) != 0 {
+		t.Fatalf("expected no addon to be recorded as enabled, got %v", names)
 	}
 }
 

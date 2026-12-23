@@ -29,10 +29,13 @@ const (
 	systemdActiveStateActive  = "active"
 )
 
-var (
-	linuxK2sHostServices    = []string{"crio", "kubelet", "k2s-httpproxy", "k2s-dnsproxy"}
-	errWindowsWorkerUnnamed = errors.New("Windows worker state does not name a VM")
-)
+var errWindowsWorkerUnnamed = errors.New("Windows worker state does not name a VM")
+
+// linuxK2sHostServices returns the host services that a running cluster needs, led by the
+// container runtime of the cluster.
+func linuxK2sHostServices(configDir string) []string {
+	return []string{linuxRuntimeService(configDir), "kubelet", "k2s-httpproxy", "k2s-dnsproxy"}
+}
 
 func (s linuxUnitState) isActive() bool {
 	return s.LoadState == systemdLoadStateLoaded && s.ActiveState == systemdActiveStateActive

@@ -46,6 +46,9 @@ Param(
     [switch] $AppendLogFile = $false,
     [parameter(Mandatory = $false, HelpMessage = 'The path to local builds of Kubernetes binaries')]
     [string] $K8sBinsPath = '',
+    [parameter(Mandatory = $false, HelpMessage = 'Container runtime of the Linux nodes')]
+    [ValidateSet('containerd', 'crio')]
+    [string] $LinuxContainerRuntime = 'crio',
     [parameter(Mandatory = $true, HelpMessage = 'Internal normalized effective install configuration path')]
     [string] $EffectiveInstallConfigPath
 )
@@ -115,6 +118,7 @@ $controlPlaneNodeParams = @{
     CheckOnly = $CheckOnly
     ShowLogs = $ShowLogs
     WSL = $WSL
+    LinuxContainerRuntime = $LinuxContainerRuntime
     EffectiveInstallConfigPath = $EffectiveInstallConfigPath
 }
 & "$PSScriptRoot\..\..\..\control-plane\Install.ps1" @controlPlaneNodeParams

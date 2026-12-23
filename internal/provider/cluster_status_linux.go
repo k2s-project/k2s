@@ -54,7 +54,7 @@ func newLinuxRunningStateProbes(installDir, configDir string, stdWriter output.S
 
 // loadLinuxRunningState mirrors Get-RunningState on a Windows host: the cluster runs only if all checks pass.
 func loadLinuxRunningState(probes linuxRunningStateProbes) linuxRunningState {
-	issues := hostServiceIssues(probes.run)
+	issues := hostServiceIssues(probes.configDir, probes.run)
 
 	apiServerReachable := probes.apiServerReachable()
 	if !apiServerReachable {
@@ -74,9 +74,9 @@ func loadLinuxRunningState(probes linuxRunningStateProbes) linuxRunningState {
 	}
 }
 
-func hostServiceIssues(run func(string, ...string) ([]byte, error)) []string {
+func hostServiceIssues(configDir string, run func(string, ...string) ([]byte, error)) []string {
 	var issues []string
-	for _, service := range linuxK2sHostServices {
+	for _, service := range linuxK2sHostServices(configDir) {
 		state, output, err := probeLinuxUnit(run, service)
 		if err != nil {
 			issues = append(issues, fmt.Sprintf("'%s' state could not be determined: %s (service)", service, linuxProbeErrorDetail(output, err)))

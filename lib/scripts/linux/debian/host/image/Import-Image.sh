@@ -11,6 +11,7 @@ export K2S_LOG_FILE="${K2S_LOG_FILE:-/var/log/k2s.log}"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/logging.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/command.sh"
 source "$K2S_INSTALL_DIR/lib/modules/linux/common/validation.sh"
+source "$K2S_INSTALL_DIR/lib/modules/linux/node/runtime.sh"
 
 tar_path=""
 dir_path=""
@@ -40,6 +41,8 @@ if [[ -z "$tar_path" && -z "$dir_path" ]]; then
   k2s_log ERROR "Either tar file path (-t) or directory path (-d) must be specified"
   exit 1
 fi
+
+k2s_runtime_load || exit 1
 
 # Prints the top-level Docker manifest.json member names of an archive (tar member names that are manifest.json
 # after removing './' prefixes), one per line; fails when the archive cannot be listed
@@ -92,6 +95,46 @@ docker_archive_entry_count() {
   echo "$count"
 }
 
+# Prints a Docker reference as containerd stores it, e.g. 'app:1' as 'docker.io/library/app:1'.
+containerd_image_name() {
+  local reference="$1" domain='docker.io' remainder="$1" first
+  if [[ "$reference" == */* ]]; then
+    first="${reference%%/*}"
+    if [[ "$first" == *[.:]* || "$first" == localhost || "$first" != "${first,,}" ]]; then
+      domain="$first"
+      remainder="${reference#*/}"
+    fi
+  fi
+  [[ "$domain" != index.docker.io ]] || domain='docker.io'
+  [[ "$domain" != docker.io || "$remainder" == */* ]] || remainder="library/$remainder"
+  [[ "${remainder##*/}" == *[:@]* ]] || remainder="$remainder:latest"
+  printf '%s/%s\n' "$domain" "$remainder"
+}
+
+# Prints the names that 'ctr images import' gives the images of an archive, one Bash pattern per line: the tags of its
+# Docker manifest as containerd completes them and the names of its OCI index. ctr stores a name of the index that is
+# only a tag as 'import-<date>:<tag>'. An archive that cannot be read prints nothing.
+containerd_archive_name_patterns() {
+  local file="$1" content name
+  if content="$(docker_archive_manifest "$file")"; then
+    while IFS= read -r name; do
+      # a reference has no pattern characters; a name with them would match the names of other images
+      [[ -z "$name" || "$name" == *[][*?\\]* ]] || containerd_image_name "$name"
+    done < <(jq -r '.[]? | .RepoTags[]?' <<<"$content" 2>/dev/null || true)
+  fi
+  if content="$(tar -xOf "$file" index.json 2>/dev/null)"; then
+    while IFS= read -r name; do
+      if [[ -z "$name" || "$name" == *[][*?\\]* ]]; then
+        continue
+      elif [[ "$name" == *[/:@]* ]]; then
+        printf '%s\n' "$name"
+      else
+        printf 'import-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]:%s\n' "$name"
+      fi
+    done < <(jq -r '.manifests[]? | .annotations // {} | .["io.containerd.image.name"] // .["org.opencontainers.image.ref.name"] // empty' <<<"$content" 2>/dev/null || true)
+  fi
+}
+
 # Imports every entry of a multi-image Docker archive with its own Buildah selector ('@<index>' of manifest.json);
 # the entry's RepoTags are applied by Buildah. Successfully imported entries are kept when another entry fails.
 import_docker_archive_entries() {
@@ -126,7 +169,55 @@ import_docker_archive_entries() {
 import_single_tar() {
   local file="$1"
   k2s_log INFO "Importing container image from $file"
-  if command -v buildah >/dev/null 2>&1; then
+  if [[ "$(k2s_runtime_name)" == containerd ]]; then
+    # containerd imports all images of a Docker or OCI archive in one operation. An unusable Docker
+    # manifest is rejected first, because the import could skip images of the archive and still succeed.
+    docker_archive_entry_count "$file" >/dev/null || return 1
+    # Record existing image names so a failing '--local' unpack can remove only records this import added. Without
+    # them a name of the archive that the node had before would look added, so there is no import.
+    local names_before=""
+    if ! names_before="$(ctr -n "$K2S_CONTAINERD_NAMESPACE" images ls -q)"; then
+      k2s_log ERROR "The images of this node cannot be listed; $file is not imported"
+      return 1
+    fi
+    # the options keep a power loss during the import from leaving a layer without files, see k2s_runtime_image_import_command
+    if ! k2s_run ctr -n "$K2S_CONTAINERD_NAMESPACE" images import --local --sync-fs "$file"; then
+      local names_after="" added=() kept=() name="" patterns="" pattern="" own=false
+      names_after="$(ctr -n "$K2S_CONTAINERD_NAMESPACE" images ls -q 2>/dev/null || true)"
+      # other imports and image pulls of the kubelet can add names meanwhile; only the names of this archive are removed
+      patterns="$(containerd_archive_name_patterns "$file")"
+      while IFS= read -r name; do
+        [[ -n "$name" ]] || continue
+        if printf '%s\n' "$names_before" | grep -Fxq "$name"; then
+          continue
+        fi
+        own=false
+        while IFS= read -r pattern; do
+          # shellcheck disable=SC2053 # the pattern is matched as a pattern
+          if [[ -n "$pattern" && "$name" == $pattern ]]; then
+            own=true
+            break
+          fi
+        done <<< "$patterns"
+        if [[ "$own" == true ]]; then
+          added+=("$name")
+        else
+          kept+=("$name")
+        fi
+      done <<< "$names_after"
+      if ((${#kept[@]} > 0)); then
+        k2s_log WARN "Keeping ${#kept[@]} image record(s) that were added during the failed import but are not named by $file: ${kept[*]}"
+      fi
+      if ((${#added[@]} > 0)); then
+        k2s_log WARN "Removing ${#added[@]} image record(s) left by failed containerd import"
+        ctr -n "$K2S_CONTAINERD_NAMESPACE" images rm "${added[@]}" >/dev/null 2>&1 || true
+      fi
+      return 1
+    fi
+    # containerd does not write the files that it unpacked to the disk by itself
+    k2s_runtime_sync_image_store
+    k2s_log INFO "Successfully imported image archive: $file"
+  elif command -v buildah >/dev/null 2>&1; then
     if [[ "$file" == *:* ]]; then
       # ':' separates the path from the image in Buildah transport references; containers/image rejects such paths
       k2s_log ERROR "The archive path $file contains ':', which Buildah does not support in archive paths; rename or move the archive and import again"

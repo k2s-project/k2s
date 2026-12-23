@@ -582,7 +582,8 @@ func (p *linuxAddonProvider) registryScript(name string) string {
 
 // runRegistryScript is best-effort: the script logs to the K2s log file itself, so only the failure is noted here.
 func (p *linuxAddonProvider) runRegistryScript(name string, args ...string) {
-	if err := bash.NewScript(p.registryScript(name)).WithArgs(args...).Exec(); err != nil {
+	script := bash.NewScript(p.registryScript(name)).WithArgs(args...).WithEnv(linuxRuntimeEnvVar, linuxContainerRuntime(p.configDir))
+	if err := script.Exec(); err != nil {
 		slog.Warn("[Addon] Registry script failed", "script", name, "error", err)
 	}
 }
@@ -1122,7 +1123,9 @@ const addonScriptExitNotSupported = 3
 func (p *linuxAddonProvider) runAddonScript(name, operation string, args []string, showOutput bool) error {
 	scriptOut := &scriptOutput{next: p.stdWriter}
 	script := filepath.Join(p.installDir, "lib", "scripts", "linux", "debian", "host", "addon", name)
-	err := bash.NewScript(script).WithArgs(args...).WithShowLogs(showOutput).WithStdWriter(scriptOut).Exec()
+	// the scripts load and export the images with the tools of the container runtime of the cluster
+	err := bash.NewScript(script).WithArgs(args...).WithEnv(linuxRuntimeEnvVar, linuxContainerRuntime(p.configDir)).
+		WithShowLogs(showOutput).WithStdWriter(scriptOut).Exec()
 	if err == nil {
 		return nil
 	}

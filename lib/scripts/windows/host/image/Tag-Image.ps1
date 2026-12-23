@@ -92,11 +92,14 @@ function Invoke-TagOnNode {
     )
 
     if ($NodeInfo.OS -eq 'linux') {
+        # nerdctl fetches the content that the image lacks from its registry before it tags the image
+        $proxyPrefix = if ((Get-ConfigLinuxContainerRuntime) -eq 'containerd') { Get-LinuxTransparentProxyPrefix -LogPrefix 'Tag' -NodeName $NodeInfo.Name -Reference $SourceImage } else { '' }
+        $tagCmd = Get-LinuxContainerRuntimeImageTagCommand -SourceImage $SourceImage -TargetImage $TargetImage -EnvironmentPrefix $proxyPrefix
         if ($NodeInfo.Kind -eq 'ControlPlane') {
-            return (Invoke-CmdOnControlPlaneViaSSHKey "sudo buildah tag $SourceImage $TargetImage 2>&1" -Retries 5).Success
+            return (Invoke-CmdOnControlPlaneViaSSHKey $tagCmd -Retries 5).Success
         }
         if ($NodeInfo.Kind -eq 'LinuxWorker') {
-            return (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo buildah tag $SourceImage $TargetImage 2>&1" -IpAddress $NodeInfo.IpAddress -UserName $NodeInfo.Username -NoLog -IgnoreErrors).Success
+            return (Invoke-CmdOnVmViaSSHKey -CmdToExecute $tagCmd -IpAddress $NodeInfo.IpAddress -UserName $NodeInfo.Username -NoLog -IgnoreErrors).Success
         }
     }
 

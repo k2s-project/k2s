@@ -203,9 +203,8 @@ if ($foundLinuxImages.Count -eq 1) {
         exit 1
     }
 
-    $archiveFormat = if ($DockerArchive) { 'docker-archive' } else { 'oci-archive' }
     $remoteTarPath = "/tmp/${imageId}.tar"
-    $exportCmd = "sudo buildah push ${imageId} ${archiveFormat}:${remoteTarPath}:${imageFullName} 2>&1"
+    $exportCmd = Get-LinuxContainerRuntimeImageExportCommand -Image $imageFullName -ImageId $imageId -ArchivePath $remoteTarPath -DockerArchive:$DockerArchive
 
     if ($linuxNodeInfo.Kind -eq 'ControlPlane') {
         $pushResult = Invoke-CmdOnControlPlaneViaSSHKey $exportCmd -NoLog -IgnoreErrors
@@ -217,6 +216,11 @@ if ($foundLinuxImages.Count -eq 1) {
 
     if (-not $pushResult.Success) {
         $errMsg = "Failed to export Linux image '${imageFullName}' on node '$($linuxNodeInfo.Name)'."
+        # a containerd node says so if it lacks content of the image and could not fetch it
+        $contentHint = @($pushResult.Output) | Where-Object { "$_" -like '*`[ImageContent`]*' } | Select-Object -First 1
+        if ($contentHint) {
+            $errMsg = "$errMsg $(("$contentHint" -replace '^.*\[ImageContent\]\s*', '').Trim()). Make the registry of the image reachable and export the image again."
+        }
         Write-Log $errMsg -Error
         if ($EncodeStructuredOutput -eq $true) {
             $err = New-Error -Severity Warning -Code 'image-export-failed' -Message $errMsg

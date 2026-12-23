@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+
+	"github.com/k2s-project/k2s/internal/definitions"
 )
 
 const (
@@ -45,6 +47,12 @@ func (p *linuxAddonProvider) gpuNodeEnableArgs(params map[string]string, preserv
 // variants of the time-slicing ConfigMap and the DCGM exporter, which is not deployed. Enable-GpuNode.sh applies
 // exactly the manifests the addon needs.
 func (p *linuxAddonProvider) enableGpuNode(cfg AddonEnableConfig) error {
+	// the GPU setup of a worker configures CRI-O and would start it beside another runtime
+	if runtime := linuxContainerRuntime(p.configDir); runtime != definitions.LinuxRuntimeCrio {
+		return NotSupportedError("addon gpu-node enable",
+			fmt.Sprintf("addon 'gpu-node' is available with the CRI-O runtime only; the Linux nodes of this cluster run '%s'", runtime))
+	}
+
 	alreadyEnabled := p.isAddonEnabledInConfig(gpuNodeAddonName)
 	if alreadyEnabled && strings.TrimSpace(cfg.Params[gpuNodeNodeParam]) == "" {
 		return errors.New("addon 'gpu-node' is already enabled, nothing to do")

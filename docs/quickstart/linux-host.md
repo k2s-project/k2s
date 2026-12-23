@@ -19,7 +19,8 @@ This guide sets up a single-node *K2s* cluster on a *Linux* machine. In the [Lin
     ```
     Also remove or comment out the swap entries in `/etc/fstab` so that swap stays disabled after a reboot. `swapon --show` must not print anything.
 - No existing *Kubernetes* installation on the host. The installer stops if `/etc/kubernetes/admin.conf` already exists.
-- Internet access, either directly or through an HTTP proxy. The installer downloads version-pinned *Kubernetes* and *CRI-O* *Debian* packages.
+- Internet access, either directly or through an HTTP proxy. The installer downloads version-pinned *Kubernetes*, *CRI-O* and *Buildah* *Debian* packages. With `--linux-runtime containerd`, it also downloads the version-pinned releases of *containerd*, *runc*, *nerdctl* and *BuildKit*.
+- For an installation with `--linux-runtime containerd`: no *containerd* on the host that *K2s* did not install, for example the one of *Docker*. The installer stops before it changes the host if it finds one.
 - The tools used by the build and the installer:
     ```console
     sudo apt-get update
@@ -51,7 +52,7 @@ Behind a corporate proxy, pass it to the installer:
 sudo ./k2s install --linux-only --proxy http://proxy.example:8080 --no-proxy localhost,127.0.0.1
 ```
 
-The installer provisions the *Kubernetes* and *CRI-O* packages, initializes the control plane with *kubeadm*, deploys *Flannel*, and starts the *K2s* HTTP proxy and DNS proxy services. Progress is logged to `/var/log/k2s.log`. See [Installing *K2s*](../op-manual/installing-k2s.md#experimental-linux-host) for all options.
+The installer provisions the *Kubernetes* packages and the container runtime, initializes the control plane with *kubeadm*, deploys *Flannel*, and starts the *K2s* HTTP proxy and DNS proxy services. Progress is logged to `/var/log/k2s.log`. See [Installing *K2s*](../op-manual/installing-k2s.md#experimental-linux-host) for all options, for example `--linux-runtime containerd` to use *containerd* instead of *CRI-O*.
 
 !!! warning
     The installer copies the cluster's kubeconfig to `~/.kube/config` of the user who runs `sudo`, replacing any existing file. Back it up first if you use other clusters.

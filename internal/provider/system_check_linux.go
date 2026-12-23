@@ -48,7 +48,7 @@ func linuxHealthChecks(cfg SystemCheckConfig, installDir, configDir string, func
 			ClusterName:    cfg.ClusterName,
 		}),
 	}
-	for _, service := range linuxK2sHostServices {
+	for _, service := range linuxK2sHostServices(configDir) {
 		checks = append(checks, linuxServiceCheck(service, funcs.run))
 	}
 

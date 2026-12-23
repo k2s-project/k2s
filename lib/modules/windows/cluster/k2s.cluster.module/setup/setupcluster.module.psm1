@@ -8,11 +8,12 @@ $pathModule = "$PSScriptRoot\..\..\..\infra\k2s.infra.module\path\path.module.ps
 $hooksModule = "$PSScriptRoot\..\..\..\infra\k2s.infra.module\hooks\hooks.module.psm1"
 $vmModule = "$PSScriptRoot\..\..\..\node\k2s.node.module\linuxnode\vm\vm.module.psm1"
 $vmNodeModule = "$PSScriptRoot\..\..\..\node\k2s.node.module\vmnode\vmnode.module.psm1"
+$containerRuntimeModule = "$PSScriptRoot\..\..\..\node\k2s.node.module\linuxnode\runtime\container-runtime.module.psm1"
 $kubeToolsModule = "$PSScriptRoot\..\..\..\node\k2s.node.module\windowsnode\downloader\artifacts\kube-tools\kube-tools.module.psm1"
 $imageModule = "$PSScriptRoot\..\image\image.module.psm1"
 $k8sApiModule = "$PSScriptRoot\..\k8s-api\k8s-api.module.psm1"
 
-Import-Module $configModule, $logModule, $pathModule, $vmModule, $hooksModule, $kubeToolsModule, $imageModule, $vmNodeModule, $k8sApiModule
+Import-Module $configModule, $logModule, $pathModule, $vmModule, $hooksModule, $kubeToolsModule, $imageModule, $vmNodeModule, $k8sApiModule, $containerRuntimeModule
 
 $kubePath = Get-KubePath
 $kubeConfigDir = Get-ConfiguredKubeConfigDir
@@ -932,11 +933,14 @@ function Join-LinuxNode {
     if ( !($nodefound) ) {
         Write-Log "Host $NodeName not yet available as worker node."
 
+        # the node can carry both container runtimes, so kubeadm is told which one the cluster uses
+        $criSocket = Get-LinuxContainerRuntimeCriSocket
+
         (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo rm -f /etc/kubernetes/kubelet.conf' -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
         (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo rm -rf /etc/kubernetes/pki' -UserName $NodeUserName -IpAddress $NodeIpAddress -IgnoreErrors).Output | Write-Log
         (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo rm -rf /var/lib/kubelet/pki' -UserName $NodeUserName -IpAddress $NodeIpAddress -IgnoreErrors).Output | Write-Log
         (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo systemctl stop kubelet' -UserName $NodeUserName -IpAddress $NodeIpAddress -IgnoreErrors).Output | Write-Log
-        (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo kubeadm reset --force' -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
+        (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo kubeadm reset --force --cri-socket $criSocket" -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
 
         Write-Log "Preparing kubelet prerequisites on node '$NodeIpAddress'"
         (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo mkdir -p /etc/kubernetes/kubelet.conf.d' -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
@@ -972,7 +976,7 @@ function Join-LinuxNode {
         Write-Log 'Create config file for join command'
         $joinConfigurationTemplateFilePath = "$kubePath\cfg\kubeadm\joinnode-linux.template.yaml"
         $content = (Get-Content -path $joinConfigurationTemplateFilePath -Raw)
-        $content.Replace('__CA_CERT__', $caCertFilePath).Replace('__API__', $apiServerEndpoint).Replace('__TOKEN__', $token).Replace('__SHA__', $hash).Replace('__CRI_SOCKET__', 'unix:///run/crio/crio.sock').Replace('__NODE_IP__', $NodeIpAddress) | Set-Content -Path "$joinConfigurationFilePath"
+        $content.Replace('__CA_CERT__', $caCertFilePath).Replace('__API__', $apiServerEndpoint).Replace('__TOKEN__', $token).Replace('__SHA__', $hash).Replace('__CRI_SOCKET__', $criSocket).Replace('__NODE_IP__', $NodeIpAddress) | Set-Content -Path "$joinConfigurationFilePath"
 
         Write-Log "Copy config file for join command to node '$NodeIpAddress'"
         $source = $joinConfigurationFilePath
@@ -982,7 +986,7 @@ function Join-LinuxNode {
         $joinCommand = "sudo kubeadm join $apiServerEndpoint" + ' --node-name ' + $NodeName + ' --ignore-preflight-errors IsPrivilegedUser,SystemVerification' + " --config `"$target`""
         Write-Log "Created join command: $joinCommand"
 
-        (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo systemctl start crio' -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
+        (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo systemctl start $(Get-LinuxContainerRuntimeServiceName)" -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
         
         Write-Log "Invoke join command in node '$NodeName'"
         (Invoke-CmdOnVmViaSSHKey -CmdToExecute $joinCommand -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
@@ -1042,7 +1046,7 @@ function Remove-LinuxNode {
     
     (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo systemctl stop kubelet' -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
     (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo rm -rf /etc/kubernetes' -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
-    (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo kubeadm reset --force' -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
+    (Invoke-CmdOnVmViaSSHKey -CmdToExecute "sudo kubeadm reset --force --cri-socket $(Get-LinuxContainerRuntimeCriSocket)" -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
 
     (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo rm -rf /etc/cni' -UserName $NodeUserName -IpAddress $NodeIpAddress).Output | Write-Log
 

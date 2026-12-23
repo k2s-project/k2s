@@ -19,6 +19,8 @@ This page describes how to build a container image using *K2s*.
 * [CRI-O](https://cri-o.io/){target="_blank"} - Used as the container runtime on *Linux*.
 * *Buildah* - Used only for building container images on *Linux*.
 
+On a cluster installed with `k2s install --linux-runtime containerd`, the *Linux* node uses *containerd* as the container runtime, and [nerdctl](https://github.com/containerd/nerdctl){target="_blank"} with [BuildKit](https://github.com/moby/buildkit){target="_blank"} for building container images. *BuildKit* is started for the first build and stopped with `k2s stop`.
+
 Usage:
 ```console
 k2s image build [flags]
@@ -103,6 +105,9 @@ k2s image build --input-folder C:\s\examples\albums-golang --image-name local/ex
 ```
 
 In the above example, the *k2s* CLI is used with `build` command to build a *Go*-based application under a particular folder with image name and tag set accordingly.
+
+!!! note "Image names without a registry"
+    An image name without a registry, like `local/example.albums-golang` above, is completed by the build tool. With *CRI-O*, the image is stored as `localhost/local/example.albums-golang:99`. With *containerd*, it is stored as `docker.io/local/example.albums-golang:99` (a name without any path as `docker.io/library/<name>`), like *Windows* images. `k2s image ls` shows the stored name. Workloads that reference a locally built image by its `localhost/` name have to be changed for a *containerd* cluster; an image name with a registry, for example `k2s.registry.local/example.albums-golang`, is stored unchanged with both runtimes.
 
 ## Pushing to a Registry
 In order to push your container image, you need to label it with the appropriate version number and push it to the registry:

@@ -3426,6 +3426,15 @@ Windows worker.</p>
 <a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="gp"># </span>Install<span class="w"> </span>the<span class="w"> </span>native<span class="w"> </span>control<span class="w"> </span>plane<span class="w"> </span>and<span class="w"> </span>a<span class="w"> </span>managed<span class="w"> </span>Windows<span class="w"> </span>worker<span class="w"> </span>from<span class="w"> </span>a<span class="w"> </span>prepared<span class="w"> </span>QCOW2<span class="w"> </span>image.
 <a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="go">sudo ./k2s install --worker-cpus 4 --worker-memory 8GB --worker-disk 64GB --worker-image /path/to/WindowsWorker-Base.qcow2</span>
 </code></pre></div>
+<p>The installation links <code>/usr/local/bin/k2s</code> to the <code>k2s</code> executable of the installation folder and
+removes the link on uninstall. Afterwards <code>k2s</code> and <code>sudo k2s</code> work from any directory, like <code>kubectl</code>.
+An existing file at that path is left untouched. For an installation made before this, create the
+link once with <code>sudo ln -s &lt;installation folder&gt;/k2s /usr/local/bin/k2s</code>.</p>
+<p>The installation also creates the short kubectl commands known from a Windows host in <code>/usr/local/bin</code>:
+<code>k</code>, <code>ka</code>, <code>kaf</code>, <code>kd</code>, <code>kdp</code>, <code>kdpn</code>, <code>kg</code>, <code>kgn</code>, <code>kgp</code>, <code>kl</code>, <code>krp</code>, <code>kcp</code>, <code>ks</code> (<code>k2s status -o wide</code>)
+and <code>c</code> (<code>crictl</code>). They are small scripts, so they also work with <code>sudo</code> (<code>sudo kgp</code>), and are removed on
+uninstall. A command of the same name that was not created by K2s is not replaced. The Windows-only
+shortcuts (<code>d</code>, <code>bi</code>, <code>bgo*</code>, <code>InstallK8s</code>, ...) have no counterpart.</p>
 <p>The installer requires <code>ssh</code> and <code>ssh-keygen</code> (Debian package <code>openssh-client</code>) and fails
 the prerequisite check before changing the host if it is missing. It creates the
 K2s <abbr title="Secure Shell">SSH</abbr> key pair <code>~/.ssh/k2s/id_ed25519</code> (<code>.pub</code>) of the user running <code>k2s</code>
@@ -3447,7 +3456,9 @@ K2s services; the installer does not change global proxy environment settings.</
 <p>For workload pods and the managed Windows worker, the same proxy is available at the configured
 <code>smallsetup.kubeSwitch</code> address from <a href="https://github.com/k2s-project/k2s/blob/main/cfg/config.json" target="_blank" rel="noopener">cfg/config.json</a>
 on port <code>8181</code>. The Linux implementation creates a K2s-owned <code>k2s-switch</code>
-libvirt <abbr title="Network Address Translation">NAT</abbr> network with the same addressing contract as KubeSwitch. The proxy
+libvirt <abbr title="Network Address Translation">NAT</abbr> network with the same addressing contract as KubeSwitch. libvirt lets only traffic of that
+subnet cross the bridge, so K2s adds three <code>FORWARD</code> rules (comment <code>k2s-pod-forward</code>) that allow pod-<abbr title="Classless Inter-Domain Routing">CIDR</abbr>
+traffic from and to the bridge; they are re-applied on every start and removed with the worker. The proxy
 only accepts loopback, pod-<abbr title="Classless Inter-Domain Routing">CIDR</abbr>, service-<abbr title="Classless Inter-Domain Routing">CIDR</abbr>, and K2s-switch clients.</p>
 <p>The managed worker requires nested virtualization, <code>/dev/kvm</code>, a running
 <code>libvirtd</code> or <code>virtqemud</code>, <code>virsh</code>, <code>qemu-img</code>, OpenSSH tools, and a minimum remaining host

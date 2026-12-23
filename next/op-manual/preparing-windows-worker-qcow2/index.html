@@ -2807,6 +2807,28 @@ You're not viewing the latest release version.
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#tuning-the-worker-on-nested-virtualization" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Tuning the Worker on Nested Virtualization
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#evaluation-licence-of-the-worker-image" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Evaluation Licence of the Worker Image
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2936,6 +2958,115 @@ not need a preinstalled K2s directory.</p>
 <code>Match Group administrators</code> rule. K2s installs the generated key in
 <code>C:\ProgramData\ssh\administrators_authorized_keys</code> with the <abbr title="Access Control List">ACL</abbr> required by
 that rule; it does not use <code>C:\Users\remote\.ssh\authorized_keys</code>.</p>
+<h2 id="tuning-the-worker-on-nested-virtualization">Tuning the Worker on Nested Virtualization</h2>
+<p>When the Linux host is itself a virtual machine (for example a <abbr title="Continuous Integration">CI</abbr> VMI), the worker
+runs under nested virtualization and is slow: a step that takes seconds on
+bare metal can take many minutes, and <abbr title="Secure Shell">SSH</abbr> may stop answering for over a minute.
+K2s therefore applies the following by default:</p>
+<ul>
+<li>The worker's join script excludes only the K2s installation directory from
+  Microsoft Defender scanning; real-time and behavior monitoring stay enabled.
+  When no <code>WindowsNodeArtifacts.zip</code> is staged, it moves the downloaded Windows
+  node artifacts into place instead of compressing and expanding them
+  (<code>Invoke-DeployWinArtifacts -SkipArchive</code>); a staged archive is reused.</li>
+<li>The libvirt domain uses the Hyper-V enlightenments <code>reset</code>, <code>frequencies</code>,
+  <code>tlbflush</code> and <code>ipi</code>, the <code>rtc</code> (<code>catchup</code>) and <code>pit</code> (<code>delay</code>) timers, and
+  hides the <code>svm</code>/<code>vmx</code> <abbr title="Central Processing Unit">CPU</abbr> flags so that Windows cannot start Hyper-V as a
+  third nesting level.</li>
+<li>While the worker joins and starts, K2s follows the worker's own K2s log when the
+  <abbr title="Secure Shell">SSH</abbr> session drops, and fails early if the worker script has died or the domain is
+  no longer running. Each poll is bounded by the remaining idle and phase timeouts.</li>
+<li>Before the l2 bridge (<code>cbr0</code>) is created, the worker's <abbr title="Dynamic Host Configuration Protocol">DHCP</abbr> address is converted to a
+  static address (the libvirt network reserves it for the worker's MAC anyway). The
+  bridge moves the NIC's <abbr title="Internet Protocol">IP</abbr> configuration to a new host vNIC; relying on a fresh <abbr title="Dynamic Host Configuration Protocol">DHCP</abbr>
+  exchange there was observed to stall, leaving the worker without a network. A hook
+  re-applies the address if the new vNIC does not carry it.</li>
+</ul>
+<p>The following environment variables, set in the process environment of
+<code>k2s install</code> like <code>K2S_WINDOWS_WORKER_PASSWORD</code>, adjust this behavior:</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Default</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>K2S_WINDOWS_WORKER_NIC_MODEL</code></td>
+<td><code>e1000</code></td>
+<td>NIC model: <code>e1000</code>, <code>e1000e</code> or <code>virtio</code>.</td>
+</tr>
+<tr>
+<td><code>K2S_WINDOWS_WORKER_DISK_BUS</code></td>
+<td><code>sata</code></td>
+<td>Disk bus: <code>sata</code> or <code>virtio</code>.</td>
+</tr>
+<tr>
+<td><code>K2S_WINDOWS_WORKER_EXPOSE_VIRTUALIZATION</code></td>
+<td><code>false</code></td>
+<td>Set to <code>true</code> to keep <code>svm</code>/<code>vmx</code> visible to the worker.</td>
+</tr>
+<tr>
+<td><code>K2S_WINDOWS_WORKER_IDLE_TIMEOUT_SECONDS</code></td>
+<td><code>1800</code></td>
+<td>Fail a join/start phase when the worker's K2s log has not grown for this long.</td>
+</tr>
+<tr>
+<td><code>K2S_WINDOWS_WORKER_PHASE_TIMEOUT_SECONDS</code></td>
+<td><code>3600</code></td>
+<td>Fail a join/start phase that takes longer than this in total.</td>
+</tr>
+</tbody>
+</table>
+<p><code>virtio</code> for the NIC or the disk is much cheaper to emulate than <code>e1000</code>/<code>sata</code>, but
+Windows can only use it if the image was built with the virtio drivers (see the
+<code>-VirtioDrivers</code> switch of the base image build). With a disk bus of <code>virtio</code> and an image
+without the <code>viostor</code> driver the worker does not boot, so keep the defaults unless you
+know the image contains the drivers.</p>
+<h2 id="evaluation-licence-of-the-worker-image">Evaluation Licence of the Worker Image</h2>
+<p>An image built from a Windows <em>Evaluation</em> ISO stops working when the evaluation period
+(90 days from the first start, counted from the build) has expired: <code>wlms.exe</code> then shuts the
+operating system down about one hour after every boot ("The license period for this
+installation of Windows has expired"). A worker that outlives that hour disappears in the
+middle of a run.</p>
+<p>K2s checks the licence after the worker boots (during install and start):</p>
+<ul>
+<li>A non-evaluation installation, or an evaluation with at least
+  <code>K2S_WINDOWS_WORKER_LICENSE_MIN_MINUTES</code> (default <code>240</code>) left, is left alone.</li>
+<li>Otherwise K2s runs <code>slmgr /rearm</code>, restarts the worker and checks again. The worker disk is
+  an overlay on the cached base image, so the re-arm only affects this worker; the re-arm
+  count of the base image is not used up, and the next worker starts from the base image
+  again and is re-armed again.</li>
+<li>If the licence still has less than 60 minutes left (or is expired), the install fails with
+  a clear message instead of losing the worker an hour later. With 60 minutes or more left it
+  continues with a warning.</li>
+</ul>
+<p>Re-arming requires that the image still has re-arms left (K2s logs the count). When it
+reports none, or the install reports an expired licence that cannot be re-armed, rebuild the
+base image from a new evaluation ISO or use a licensed ISO.</p>
+<table>
+<thead>
+<tr>
+<th>Variable</th>
+<th>Default</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>K2S_WINDOWS_WORKER_LICENSE_MIN_MINUTES</code></td>
+<td><code>240</code></td>
+<td>Remaining evaluation time that is considered healthy.</td>
+</tr>
+<tr>
+<td><code>K2S_WINDOWS_WORKER_LICENSE_REARM</code></td>
+<td><code>true</code></td>
+<td>Set to <code>false</code> to only report the licence state and never re-arm.</td>
+</tr>
+</tbody>
+</table>
 <!--
 SPDX-FileCopyrightText: © 2026 The K2s Authors
 SPDX-License-Identifier: Apache-2.0

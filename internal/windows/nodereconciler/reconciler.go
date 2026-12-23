@@ -313,10 +313,14 @@ func (r *Reconciler) Run(ctx context.Context, client kubernetes.Interface) error
 	ticker := time.NewTicker(r.cfg.ResyncPeriod)
 	defer ticker.Stop()
 
+	staleCleaned := false
 	backoff := minRetryBackoff
 	for ctx.Err() == nil {
 		resourceVersion, err := r.listAndReconcile(ctx, client, known)
 		if err == nil {
+			if !staleCleaned {
+				staleCleaned = r.cleanupStaleCachedNodes(ctx, client, known)
+			}
 			backoff = minRetryBackoff
 			err = r.watchNodes(ctx, client, resourceVersion, known, ticker.C)
 		}
@@ -332,6 +336,52 @@ func (r *Reconciler) Run(ctx context.Context, client kubernetes.Interface) error
 		backoff = min(backoff*2, maxRetryBackoff)
 	}
 	return nil
+}
+
+// cleanupStaleCachedNodes removes the host networking of workers that were deleted while no reconciler was running.
+// A restarted reconciler has no memory of them, but the cluster.json cache keeps every node the host once knew
+// until 'k2s node remove' succeeds, and the routes and VFP rules are named after those nodes. The cache is
+// therefore the record of what this controller may own: base routes and rules of the installation are never in it.
+// A cached node counts as deleted only if the API answers NotFound; a node that exists without the managed label
+// (not yet migrated) and a node that is merely stopped keep their networking. It reports whether every cached
+// node could be judged; false asks for another try after the next successful list.
+func (r *Reconciler) cleanupStaleCachedNodes(ctx context.Context, client kubernetes.Interface, known map[string]*corev1.Node) bool {
+	if r.cfg.ConfigDir == "" {
+		return true
+	}
+	cluster, err := clusterconfig.Read(r.cfg.ConfigDir)
+	if err != nil {
+		slog.Warn("[NodeReconciler] Cannot read cluster.json to find stale nodes; will retry", "err", err)
+		return false
+	}
+	if cluster == nil {
+		return true
+	}
+
+	complete := true
+	for _, cached := range cluster.Nodes {
+		if cached.Role == clusterconfig.RoleControlPlane || cached.Name == "" {
+			continue
+		}
+		if _, listed := known[cached.Name]; listed {
+			continue
+		}
+		_, err := client.CoreV1().Nodes().Get(ctx, cached.Name, metav1.GetOptions{})
+		switch {
+		case err == nil:
+			continue
+		case apierrors.IsNotFound(err):
+			slog.Info("[NodeReconciler] Node was deleted while the reconciler was not running; removing its host networking", "node", cached.Name, "podCIDR", cached.PodCIDR)
+			r.deleteNode(&corev1.Node{
+				ObjectMeta: metav1.ObjectMeta{Name: cached.Name},
+				Spec:       corev1.NodeSpec{PodCIDR: cached.PodCIDR},
+			})
+		default:
+			slog.Warn("[NodeReconciler] Cannot check whether a cached node still exists; will retry", "node", cached.Name, "err", err)
+			complete = false
+		}
+	}
+	return complete
 }
 
 const (

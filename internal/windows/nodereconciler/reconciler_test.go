@@ -477,6 +477,94 @@ var _ = Describe("Run recovery", func() {
 	})
 })
 
+var _ = Describe("Run after a restart", func() {
+	var (
+		tempDir      string
+		vfpRulesPath string
+		configDir    string
+		fakeNet      *fakeHostNetworking
+		reconciler   *nodereconciler.Reconciler
+	)
+
+	const baseAndStaleVfp = `{"routes":[` +
+		`{"name":"PA_ROUTE_k2s_1","subnet":"172.19.1.0/24","gateway":"172.20.1.2","priority":"200"},` +
+		`{"name":"stale-worker","subnet":"172.20.20.0/24","gateway":"172.20.1.2","priority":"201"}],"vfpapi":[]}`
+	const cachedStaleWorker = `{"nodes":[{"Name":"stale-worker","IpAddress":"192.168.10.80","Username":"remote","NodeType":"HOST","Role":"worker","OS":"linux","PodCIDR":"172.20.20.0/24"}]}`
+
+	BeforeEach(func() {
+		tempDir = GinkgoT().TempDir()
+		vfpRulesPath = filepath.Join(tempDir, "vfprules.json")
+		Expect(os.WriteFile(vfpRulesPath, []byte(baseAndStaleVfp), 0644)).To(Succeed())
+		configDir = filepath.Join(tempDir, "cfg")
+		Expect(os.MkdirAll(configDir, 0755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(configDir, clusterconfig.ConfigFileName), []byte(cachedStaleWorker), 0644)).To(Succeed())
+
+		fakeNet = newFakeHostNetworking()
+		reconciler = nodereconciler.New(nodereconciler.Config{
+			VfpRulesPath: vfpRulesPath,
+			VfpGatewayIP: "172.20.1.2",
+			ConfigDir:    configDir,
+		}, fakeNet)
+	})
+
+	runUntilStopped := func(client *fake.Clientset, until func() bool) {
+		client.PrependWatchReactor("nodes", k8stesting.DefaultWatchReactor(watch.NewFake(), nil))
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- reconciler.Run(ctx, client) }()
+		Eventually(until, 5*time.Second).Should(BeTrue())
+		cancel()
+		Eventually(done).Should(Receive(BeNil()))
+	}
+
+	It("removes the networking of a node that was deleted while the reconciler was stopped, but keeps base routes and the cache entry", func() {
+		client := fake.NewSimpleClientset(newManagedNode("kept-worker", "172.20.21.0/24", "192.168.10.81"))
+
+		runUntilStopped(client, func() bool { return len(fakeNet.snapshotDeletedRoutes()) > 0 })
+
+		Expect(fakeNet.snapshotDeletedRoutes()).To(Equal([]string{"172.20.20.0/24"}))
+		Expect(fakeNet.deletedVfpRules).To(Equal([]string{"stale-worker"}))
+		vfp, err := os.ReadFile(vfpRulesPath)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(vfp)).To(ContainSubstring("PA_ROUTE_k2s_1"))
+		Expect(string(vfp)).NotTo(ContainSubstring("stale-worker"))
+		cached, err := clusterconfig.Read(configDir)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cached.Nodes).To(ContainElement(HaveField("Name", "stale-worker")), "the cache entry stays until 'k2s node remove' succeeds")
+	})
+
+	It("keeps the networking of a cached node that still exists without the managed label", func() {
+		legacy := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "stale-worker"}, Spec: corev1.NodeSpec{PodCIDR: "172.20.20.0/24"}}
+		client := fake.NewSimpleClientset(newManagedNode("kept-worker", "172.20.21.0/24", "192.168.10.81"), legacy)
+
+		runUntilStopped(client, func() bool { return fakeNet.hasRoute("172.20.21.0/24") })
+
+		Expect(fakeNet.snapshotDeletedRoutes()).To(BeEmpty())
+		Expect(fakeNet.deletedVfpRules).To(BeEmpty())
+	})
+
+	It("removes nothing as long as the nodes cannot be listed", func() {
+		client := fake.NewSimpleClientset()
+		client.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewServiceUnavailable("api server is down")
+		})
+		var listCalls atomic.Int32
+		client.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+			listCalls.Add(1)
+			return false, nil, nil
+		})
+		client.PrependWatchReactor("nodes", k8stesting.DefaultWatchReactor(watch.NewFake(), nil))
+
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- reconciler.Run(ctx, client) }()
+		Eventually(func() int32 { return listCalls.Load() }, 5*time.Second).Should(BeNumerically(">=", 1))
+		Consistently(func() []string { return fakeNet.snapshotDeletedRoutes() }, 1500*time.Millisecond).Should(BeEmpty())
+		cancel()
+		Eventually(done).Should(Receive(BeNil()))
+	})
+})
+
 func newFakeHostNetworking() *fakeHostNetworking {
 	return &fakeHostNetworking{
 		addedRoutes: map[string]string{},

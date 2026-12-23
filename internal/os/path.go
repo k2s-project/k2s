@@ -24,12 +24,18 @@ func ExecutableFileName(baseName string) string {
 //
 // Non-existing PATH entries are silently skipped. The returned slice preserves
 // PATH order.
+//
+// On non-Windows platforms symbolic links are resolved: a link like /usr/local/bin/k2s that
+// points into the installation directory denotes the installed executable, not a different
+// one, and the directory of the result is the installation directory. Entries that resolve
+// to the same file are returned once.
 func FindExecutablesInPath(exeName string) ([]string, error) {
 	pathEnv := bos.Getenv("PATH")
 	if pathEnv == "" {
 		return nil, nil
 	}
 	var found []string
+	seen := map[string]bool{}
 	for _, dir := range filepath.SplitList(pathEnv) {
 		if dir == "" || dir == "." {
 			continue
@@ -39,9 +45,20 @@ func FindExecutablesInPath(exeName string) ([]string, error) {
 		if err != nil {
 			continue
 		}
-		if info, err := bos.Stat(absExePath); err == nil && !info.IsDir() {
-			found = append(found, absExePath)
+		info, err := bos.Stat(absExePath)
+		if err != nil || info.IsDir() {
+			continue
 		}
+		if runtime.GOOS != "windows" {
+			if resolved, err := filepath.EvalSymlinks(absExePath); err == nil {
+				absExePath = resolved
+			}
+			if seen[absExePath] {
+				continue
+			}
+			seen[absExePath] = true
+		}
+		found = append(found, absExePath)
 	}
 	return found, nil
 }

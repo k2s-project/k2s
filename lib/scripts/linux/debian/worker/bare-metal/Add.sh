@@ -147,6 +147,9 @@ fi
 
 k2s_node_join
 k2s_node_wait_registered "$node_name"
+k2s_node_wait_pod_cidr "$node_name"
+k2s_node_sync_host_routes
+k2s_node_host_routes_watch_start
 k2s_node_label_worker "$node_name"
 if [[ $gpu_ready == true ]]; then
   k2s_node_gpu_label "$node_name" "$gpu_platform" \

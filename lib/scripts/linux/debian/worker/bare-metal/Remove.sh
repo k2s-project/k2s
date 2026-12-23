@@ -58,7 +58,9 @@ else
   k2s_log WARN "Cannot reach $K2S_NODE_USER@$K2S_NODE_IP. Removing $node_name from the cluster and the configuration only."
 fi
 
+pod_cidr=$(KUBECONFIG="$K2S_NODE_KUBECONFIG" kubectl get node "$node_name" --ignore-not-found -o jsonpath='{.spec.podCIDR}' 2>/dev/null || true)
 k2s_node_remove_from_cluster "$node_name"
+k2s_node_remove_host_route "$pod_cidr"
 cleanup_complete=$reachable
 if [[ $reachable == true ]]; then
   k2s_node_reset || { cleanup_complete=false; k2s_log WARN "Removing Kubernetes from $K2S_NODE_IP did not complete; see $K2S_LOG_FILE."; }

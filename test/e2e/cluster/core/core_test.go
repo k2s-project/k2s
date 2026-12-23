@@ -607,7 +607,8 @@ func expectLinuxOnlyNetworkResetCleanup(devices ...string) {
 }
 
 // expectLinuxOnlyInstallArtifacts verifies that 'k2s install --linux-only'
-// recreated the Kubernetes admin kubeconfig and the flannel/CNI network devices
+// recreated the Kubernetes admin kubeconfig and the pod bridge cni0. Flannel runs with the
+// host-gw backend, so there is no flannel.1 VXLAN device
 // on the native Linux host. The CNI devices appear once pods are scheduled, so
 // the check is retried within the configured test step timeout.
 func expectLinuxOnlyInstallArtifacts() {
@@ -618,7 +619,7 @@ func expectLinuxOnlyInstallArtifacts() {
 			return fmt.Errorf("/etc/kubernetes/admin.conf not present: %w", err)
 		}
 
-		for _, device := range []string{"cni0", "flannel.1"} {
+		for _, device := range []string{"cni0"} {
 			output, err := exec.Command("ip", "link", "show", device).CombinedOutput()
 			if err != nil {
 				return fmt.Errorf("network device %s not present: %w; output: %s", device, err, strings.TrimSpace(string(output)))
@@ -627,7 +628,7 @@ func expectLinuxOnlyInstallArtifacts() {
 
 		return nil
 	}).WithTimeout(suite.TestStepTimeout()).WithPolling(suite.TestStepPollInterval()).Should(Succeed(),
-		"expected native Linux-only install to recreate admin.conf and flannel/CNI devices")
+		"expected native Linux-only install to recreate admin.conf and the cni0 bridge")
 
 	GinkgoWriter.Println("Native Linux-only install artifacts verified")
 }

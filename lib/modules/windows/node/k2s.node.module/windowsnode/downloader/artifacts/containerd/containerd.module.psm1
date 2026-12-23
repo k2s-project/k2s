@@ -237,7 +237,15 @@ timeout: 30
         # replace local ip in cni template config
         Write-Log 'Create CNI config file'
         mkdir "$kubePath\cfg\containerd\cni\conf" -ErrorAction SilentlyContinue | Out-Null
-        Copy-Item "$kubePath\cfg\containerd\flannel-l2bridge.conf.template" "$kubePath\cfg\containerd\flannel-l2bridge.conf" -Force
+
+        # The delegate is the bridge plugin of the setup: 'bridge' (K2s build, VFP rules) on the
+        # Windows host, 'win-bridge' (upstream) on the Linux-host worker. The two take different
+        # options, so each has its own template. 'win-bridge' must run in API v2 (HCN): in v1 it
+        # expects the endpoint to exist already (dockershim model), which never holds for containerd.
+        $bridgePlugin = Get-ConfigCniBridgePlugin
+        Write-Log "Using CNI bridge plugin '$bridgePlugin' for the pod network"
+        $templateName = if ($bridgePlugin -eq 'win-bridge') { 'flannel-l2bridge-win-bridge.conf.template' } else { 'flannel-l2bridge.conf.template' }
+        Copy-Item "$kubePath\cfg\containerd\$templateName" "$kubePath\cfg\containerd\flannel-l2bridge.conf" -Force
 
         $adapterName = Get-L2BridgeName
         Write-Log "Using network adapter '$adapterName'"
@@ -280,6 +288,17 @@ timeout: 30
             }
 
             $content | ForEach-Object { $_ -replace $natExceptions, $configuredExceptions } | Set-Content "$kubePath\cfg\containerd\flannel-l2bridge.conf"
+        }
+
+        # 'win-bridge' only: send the traffic to the Windows service addresses through the host, where the
+        # load balancer of kube-proxy runs (SDNRoute with NeedEncap, the HNS counterpart of the K2s
+        # 'bridge' plugin's VFP route for that subnet). Without it a Windows pod cannot reach a Windows
+        # service whose backend runs on the same node (curl timeout), also not its own service.
+        if ((Get-Content "$kubePath\cfg\containerd\flannel-l2bridge.conf" -Raw) -match 'SERVICES\.CIDR\.WINDOWS') {
+            $servicesCIDRWindows = $setupConfigRoot.psobject.properties['servicesCIDRWindows'].value
+            Write-Log "Route the Windows service network $servicesCIDRWindows through the host"
+            (Get-Content "$kubePath\cfg\containerd\flannel-l2bridge.conf" -Raw).Replace('SERVICES.CIDR.WINDOWS', $servicesCIDRWindows) |
+                Set-Content "$kubePath\cfg\containerd\flannel-l2bridge.conf" -NoNewline
         }
         Move-Item -Path "$kubePath\cfg\containerd\flannel-l2bridge.conf" -Destination "$kubePath\cfg\containerd\cni\conf" -ErrorAction SilentlyContinue
     }

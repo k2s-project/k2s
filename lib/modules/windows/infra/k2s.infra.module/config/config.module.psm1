@@ -492,6 +492,30 @@ function Set-ConfigLinuxOnly {
     Set-ConfigValue -Path $SetupJsonFile -Key 'LinuxOnly' -Value $Value
 }
 
+<#
+.SYNOPSIS
+Returns the CNI plugin that the flannel delegate uses for the pod bridge, or 'bridge' when unset.
+.DESCRIPTION
+The normal Windows-host setup uses 'bridge' (K2s build, with the VFP rules). The Linux-host
+(reverted) setup has no use for VFP and uses the upstream 'win-bridge' plugin instead. Stored
+as 'CniBridgePlugin' in setup.json.
+#>
+function Get-ConfigCniBridgePlugin {
+    $value = Get-ConfigValue -Path $SetupJsonFile -Key 'CniBridgePlugin'
+    if ([string]::IsNullOrWhiteSpace($value)) {
+        return 'bridge'
+    }
+    return $value
+}
+
+function Set-ConfigCniBridgePlugin {
+    param (
+        [ValidateSet('bridge', 'win-bridge')]
+        [string] $Value = $(throw 'Please provide the CNI bridge plugin: bridge or win-bridge.')
+    )
+    Set-ConfigValue -Path $SetupJsonFile -Key 'CniBridgePlugin' -Value $Value
+}
+
 function Set-ConfigUsedStorageLocalDriveLetter {
     param (
         [object] $Value = $(throw 'Please provide the config value.')
@@ -543,6 +567,34 @@ function Get-ConfigControlPlaneNodeHostname () {
 function Set-ConfigControlPlaneNodeHostname($hostname) {
     Set-ConfigValue -Path $SetupJsonFile -Key 'ControlPlaneNodeHostname' -Value $hostname
     Write-Log "Saved VM hostname '$hostname' in file '$SetupJsonFile'"
+}
+
+<#
+.SYNOPSIS
+Returns the additional hosts/subnets persisted in setup.json (key 'AdditionalNoProxy') that must
+bypass the HTTP proxy, or an empty array when none are set.
+.DESCRIPTION
+Get-K2sHosts derives the NO_PROXY value of the Windows services from cfg\config.json, where the
+control plane is the VM of a Windows host (ipControlPlane). A Windows worker of a Linux host has
+no such VM: its control plane is the Linux host, which the worker reaches at addresses config.json
+does not know. Without them in NO_PROXY, kubelet, kube-proxy and flanneld send their API server
+traffic through the host's HTTP proxy, which answers '502 Bad Gateway'.
+#>
+function Get-ConfigAdditionalNoProxy {
+    $value = Get-ConfigValue -Path $SetupJsonFile -Key 'AdditionalNoProxy'
+    if ([string]::IsNullOrWhiteSpace($value)) {
+        return @()
+    }
+    return @(($value -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+
+function Set-ConfigAdditionalNoProxy {
+    param (
+        [string[]] $Value = $(throw 'Please provide the hosts and subnets.')
+    )
+    $entries = @($Value | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+    Set-ConfigValue -Path $SetupJsonFile -Key 'AdditionalNoProxy' -Value ($entries -join ',')
+    Write-Log "Saved additional NO_PROXY entries '$($entries -join ',')' in file '$SetupJsonFile'"
 }
 
 <#
@@ -700,6 +752,8 @@ Get-ConfigWslFlag,
 Set-ConfigWslFlag,
 Get-ConfigLinuxOnly,
 Set-ConfigLinuxOnly,
+Get-ConfigCniBridgePlugin,
+Set-ConfigCniBridgePlugin,
 Get-RootConfigk2s,
 Set-ConfigUsedStorageLocalDriveLetter,
 Set-ConfigInstalledKubernetesVersion,
@@ -712,6 +766,8 @@ Set-ConfigHostGW,
 Get-ConfigL2BridgeAdapterName,
 Set-ConfigL2BridgeAdapterName,
 Set-ConfigControlPlaneNodeHostname,
+Get-ConfigAdditionalNoProxy,
+Set-ConfigAdditionalNoProxy,
 Get-ConfigLogRoot,
 Set-ConfigLogRoot,
 Get-ControlPlaneNodeDefaultSwitchName,

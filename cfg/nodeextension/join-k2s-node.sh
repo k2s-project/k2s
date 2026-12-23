@@ -510,6 +510,19 @@ configure_bootstrap_api_route() {
   fi
 }
 
+# Without --host-ip the script learns the gateway from the API (k2s-cluster-info), so the API has to be reachable
+# before any route exists. A node outside the control-plane network cannot do that and must get the gateway explicitly.
+require_api_or_host_ip() {
+  [[ -z $HOST_IP ]] || return 0
+  local api_host="${API_SERVER%:*}" api_port="${API_SERVER##*:}"
+  if timeout 10 bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ "$api_host" "$api_port" 2>/dev/null; then
+    return 0
+  fi
+  echo "[K2sJoin] ERROR: The API server ${API_SERVER} is not reachable from this node, and no --host-ip was given to reach it." >&2
+  echo "[K2sJoin] ERROR: A node outside the control-plane network has to pass --host-ip <K2s host IP> (the Windows host's LAN IP, or 172.19.1.1 for a VM on KubeSwitch)." >&2
+  exit 1
+}
+
 configure_routes() {
   local cp_cidr="${CONTROL_PLANE_CIDR:-172.19.1.0/24}"
   local pod_cidr="${POD_CIDR:-172.20.0.0/16}"
@@ -612,6 +625,7 @@ detect_node_ip() {
 }
 
 join_cluster() {
+  require_api_or_host_ip
   if [[ -n $HOST_IP ]]; then
     configure_bootstrap_api_route
   fi

@@ -449,32 +449,47 @@ K2s node packages created with `k2s system package --node-package` bundle the of
         sudo kubeadm token create --ttl 30m --print-join-command --kubeconfig /etc/kubernetes/admin.conf
         ```
 
-2. Copy and extract the node package on the Linux target, then run `join-k2s-node.sh` as root. The values for `--api-server`, `--token` and `--discovery-token-ca-cert-hash` come from the join command of step 1:
+2. Copy and extract the node package on the Linux target, then run `join-k2s-node.sh` as root. The values for `--api-server`, `--token` and `--discovery-token-ca-cert-hash` come from the join command of step 1. Which of the following commands applies depends on where the node is:
 
-```console
-sudo bash join-k2s-node.sh \
-  --api-server <ControlPlaneIP>:6443 \
-  --token <Token> \
-  --discovery-token-ca-cert-hash sha256:<Hash> \
-  --ssh-user <UserName>
-```
+    === "Windows host, node on the LAN"
 
-`--host-ip` is optional. Without it the script reads the address from `kube-public/k2s-cluster-info`: the Windows host's LAN IP for `HOST` nodes, or the KubeSwitch IP (`172.19.1.1`) for `VM-EXISTING` nodes. Pass it only to override that value, for example when the host has several LAN addresses.
+        The control plane is behind `KubeSwitch`, so the node cannot reach its API server before it has a route. Pass the LAN IP of the Windows host as `--host-ip`; the script installs the route to the API server from it. Without `--host-ip` the script stops with an error when it cannot reach the API server.
 
-For a Hyper-V VM that is attached to `KubeSwitch`, add `--node-type VM-EXISTING`. The default is `HOST` (physical machine or VM outside of K2s):
+        ```console
+        sudo bash join-k2s-node.sh \
+          --api-server <ControlPlaneIP>:6443 \
+          --token <Token> \
+          --discovery-token-ca-cert-hash sha256:<Hash> \
+          --host-ip <WindowsHostLanIP> \
+          --ssh-user <UserName>
+        ```
 
-```console
-sudo bash join-k2s-node.sh \
-  --api-server <ControlPlaneIP>:6443 \
-  --token <Token> \
-  --discovery-token-ca-cert-hash sha256:<Hash> \
-  --node-type VM-EXISTING \
-  --ssh-user <UserName>
-```
+    === "Windows host, Hyper-V VM on KubeSwitch"
 
-On a Linux K2s host, omit `--host-ip`: the script reads `flannelBackend` from `k2s-cluster-info` and takes the address of the host only when the backend is not `vxlan`.
+        The VM is in the network of the control plane, so it reaches the API server directly and `--host-ip` is optional. The script then reads the KubeSwitch IP (`172.19.1.1`) from `kube-public/k2s-cluster-info`. Add `--node-type VM-EXISTING`; the default is `HOST`.
 
-For pre-baked golden images (e.g., automated factory or appliance provisioning), you can split preparation and joining into two phases:
+        ```console
+        sudo bash join-k2s-node.sh \
+          --api-server <ControlPlaneIP>:6443 \
+          --token <Token> \
+          --discovery-token-ca-cert-hash sha256:<Hash> \
+          --node-type VM-EXISTING \
+          --ssh-user <UserName>
+        ```
+
+    === "Linux host (experimental)"
+
+        The node is in the network of the control plane and reaches the API server directly. Omit `--host-ip`: the script reads `flannelBackend` from `k2s-cluster-info` and takes the address of the host only when the backend is not `vxlan`.
+
+        ```console
+        sudo bash join-k2s-node.sh \
+          --api-server <ControlPlaneIP>:6443 \
+          --token <Token> \
+          --discovery-token-ca-cert-hash sha256:<Hash> \
+          --ssh-user <UserName>
+        ```
+
+For pre-baked golden images (e.g., automated factory or appliance provisioning), you can split preparation and joining into two phases. The join phase takes the same options as above, including `--host-ip` for a node on the LAN of a Windows host:
 
 ```console
 # Phase 1 — offline image build (no cluster connectivity or token required):
@@ -485,6 +500,7 @@ sudo bash join-k2s-node.sh --join-only \
   --api-server <ControlPlaneIP>:6443 \
   --token <Token> \
   --discovery-token-ca-cert-hash sha256:<Hash> \
+  --host-ip <WindowsHostLanIP> \
   --ssh-user <UserName>
 ```
 

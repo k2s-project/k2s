@@ -114,8 +114,7 @@ For details, see [Debian 13 Node Hardening](../security/security-features.md#deb
 
     - The target is a physical machine or a VM outside of K2s, for example in the host's LAN. The node IP must not be in one of the K2s networks (`masterNetworkCIDR`, `podNetworkCIDR`, `servicesCIDR` in `cfg/config.json`).
     - The node reaches the API server on the host's primary IP address (TCP 6443), and the host reaches the node on TCP 22 (SSH) and TCP 10250 (kubelet).
-    - With `k2s install --linux-only`, Flannel uses VXLAN: UDP 8472 must be open in both directions between host and node. The node may be in another subnet if it is routed.
-    - With the default install (managed Windows worker), Flannel uses `host-gw`: the node must be in a subnet directly connected to the host (same layer-2 network). `k2s node add` checks this before it changes the node, and installs the `k2s-routes` service on the node, which routes the K2s switch and pod networks via the host.
+    - Flannel always uses `host-gw` on a Linux host, with or without `--linux-only` (no VXLAN): the node must be in a subnet directly connected to the host (same layer-2 network). `k2s node add` checks this before it changes the node, and installs the `k2s-routes` service on the node, which routes the K2s switch and pod networks via the host.
     - Verify reachability from the K2s host before continuing (`nc` is in the Debian package `netcat-openbsd`):
 
         ```bash

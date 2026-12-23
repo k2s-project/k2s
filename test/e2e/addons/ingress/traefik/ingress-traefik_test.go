@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path"
+	"runtime"
 	"testing"
 	"time"
 
@@ -112,18 +113,18 @@ var _ = Describe("'ingress traefik' addon", Ordered, func() {
 		k2s.VerifyAddonIsEnabled("ingress", "traefik")
 
 		suite.Cluster().ExpectDeploymentToBeAvailable("traefik", "ingress-traefik")
-		if !suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
+		if windowsHostToolingExpected() {
 			suite.Cluster().ExpectDeploymentToBeAvailable("external-dns", "kube-system")
 		}
 
 		suite.Cluster().ExpectPodsUnderDeploymentReady(ctx, "app.kubernetes.io/name", "traefik", "ingress-traefik")
-		if !suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
+		if windowsHostToolingExpected() {
 			suite.Cluster().ExpectPodsUnderDeploymentReady(ctx, "app", "external-dns", "kube-system")
 		}
 	})
 
 	It("installs cmctl.exe, the cert-manager CLI", func(ctx context.Context) {
-		if suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
+		if !windowsHostToolingExpected() {
 			Skip("cmctl.exe is a Windows-only binary")
 		}
 		cmCtlPath := path.Join(suite.RootDir(), "bin", "cmctl.exe")
@@ -230,12 +231,12 @@ var _ = Describe("'ingress-traefik' addon with --omitCertMgr", Ordered, func() {
 		k2s.VerifyAddonIsEnabled("ingress", "traefik")
 
 		suite.Cluster().ExpectDeploymentToBeAvailable("traefik", "ingress-traefik")
-		if !suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
+		if windowsHostToolingExpected() {
 			suite.Cluster().ExpectDeploymentToBeAvailable("external-dns", "kube-system")
 		}
 
 		suite.Cluster().ExpectPodsUnderDeploymentReady(ctx, "app.kubernetes.io/name", "traefik", "ingress-traefik")
-		if !suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly() {
+		if windowsHostToolingExpected() {
 			suite.Cluster().ExpectPodsUnderDeploymentReady(ctx, "app", "external-dns", "kube-system")
 		}
 	})
@@ -292,3 +293,9 @@ var _ = Describe("'ingress-traefik' addon with --omitCertMgr", Ordered, func() {
 		suite.Cluster().ExpectDeploymentToBeRemoved(ctx, "app.kubernetes.io/name", "traefik", "ingress-traefik")
 	})
 })
+
+// windowsHostToolingExpected reports whether external-dns and cmctl.exe have to be present. Only the
+// Windows host implementation of the addon installs them, and not on a Linux-only setup.
+func windowsHostToolingExpected() bool {
+	return runtime.GOOS == "windows" && !suite.SetupInfo().RuntimeConfig.InstallConfig().LinuxOnly()
+}

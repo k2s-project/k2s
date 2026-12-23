@@ -52,6 +52,10 @@ func (p *linuxAddonProvider) enableMetrics(cfg AddonEnableConfig) error {
 	if p.isAddonEnabledInConfig(metricsAddonName) {
 		return p.metricsAlreadyEnabledError(selector)
 	}
+	selector, err := p.incompleteMetricsInstallSelector(selector)
+	if err != nil {
+		return err
+	}
 
 	p.console(cfg.ShowOutput, "Installing Kubernetes Metrics Server")
 	manifest := p.metricsManifest()
@@ -72,13 +76,23 @@ func (p *linuxAddonProvider) enableMetrics(cfg AddonEnableConfig) error {
 		manifest = renderedManifest
 	}
 
+	// The record stays until the installation is complete: disable then removes what a failed
+	// installation left behind, and a retry does not change the placement of a remaining workload.
+	intent := map[string]any{"Name": metricsAddonName, "Implementation": ""}
+	if selector != "" {
+		intent[infraNodeSelectorOption] = selector
+	}
+	if err := p.setAddonInstallIntent(metricsAddonName, intent); err != nil {
+		return fmt.Errorf("recording the installation of addon 'metrics' as started: %w", err)
+	}
+
 	if err := p.installMetricsServer(manifest, hasMatchingNodes, cfg.ShowOutput); err != nil {
 		failure := fmt.Errorf("installation of metrics-server failed: %w", err)
 		// As on a Windows host, a failed installation does not leave a metrics-server behind.
 		if _, rollbackErr := p.addonKubectl(addonDeleteTimeout, cfg.ShowOutput, "delete", "deployment", metricsDeployment, "-n", metricsNamespace, "--ignore-not-found"); rollbackErr != nil {
-			return fmt.Errorf("%w; rollback failed, remaining workloads have to be cleaned up before retrying: %v", failure, rollbackErr)
+			return fmt.Errorf("%w; rollback failed (%v). Retry, or run 'k2s addons disable metrics' to remove the remaining resources", failure, rollbackErr)
 		}
-		return failure
+		return fmt.Errorf("%w. Retry, or run 'k2s addons disable metrics' to remove the remaining resources", failure)
 	}
 
 	if err := p.addAddonToConfig(metricsAddonName, ""); err != nil {
@@ -88,6 +102,9 @@ func (p *linuxAddonProvider) enableMetrics(cfg AddonEnableConfig) error {
 		if err := p.setAddonOptionInConfig(metricsAddonName, "", infraNodeSelectorOption, selector); err != nil {
 			return fmt.Errorf("recording the infrastructure node selector of addon 'metrics': %w", err)
 		}
+	}
+	if err := p.setAddonInstallIntent(metricsAddonName, nil); err != nil {
+		return fmt.Errorf("recording the installation of addon 'metrics' as completed: %w", err)
 	}
 	if !hasMatchingNodes {
 		p.console(cfg.ShowOutput, fmt.Sprintf("[Placement] Addon 'metrics' was enabled with selector '%s'; no nodes currently match, so its Pods will remain Pending until a matching node is available.", selector))
@@ -135,12 +152,34 @@ func (p *linuxAddonProvider) metricsAlreadyEnabledError(requestedSelector string
 	return errors.New("addon 'metrics' is already enabled, nothing to do")
 }
 
+// incompleteMetricsInstallSelector returns the selector to install with. A placement recorded by an
+// installation that was not completed is kept, as Get-AddonEffectiveInfrastructureSelector does on
+// a Windows host.
+func (p *linuxAddonProvider) incompleteMetricsInstallSelector(requestedSelector string) (string, error) {
+	intent, found := p.addonInstallIntent(metricsAddonName)
+	if !found {
+		return requestedSelector, nil
+	}
+	saved, _ := intent[infraNodeSelectorOption].(string)
+	if saved == "" {
+		return requestedSelector, nil
+	}
+	if requestedSelector != "" && canonicalInfraNodeSelector(requestedSelector) != canonicalInfraNodeSelector(saved) {
+		return "", fmt.Errorf("addon 'metrics' has incomplete installation intent '%s'. Retry with that selector or disable the addon before changing it", saved)
+	}
+	return saved, nil
+}
+
 func (p *linuxAddonProvider) disableMetrics(cfg AddonDisableConfig) error {
 	if err := p.requireRunningSystem(cfg.ShowOutput); err != nil {
 		return err
 	}
-	if !p.isAddonEnabledInConfig(metricsAddonName) && !p.addonNamespaceHasPods(metricsNamespace) {
+	_, incomplete := p.addonInstallIntent(metricsAddonName)
+	if !p.isAddonEnabledInConfig(metricsAddonName) && !incomplete && !p.addonNamespaceHasPods(metricsNamespace) {
 		return errors.New("addon 'metrics' is already disabled, nothing to do")
+	}
+	if incomplete {
+		p.console(cfg.ShowOutput, "Addon 'metrics' has an incomplete installation intent; cleaning up any partial resources")
 	}
 
 	p.console(cfg.ShowOutput, "Uninstalling Kubernetes Metrics Server")
@@ -148,6 +187,9 @@ func (p *linuxAddonProvider) disableMetrics(cfg AddonDisableConfig) error {
 		return fmt.Errorf("removing the metrics-server manifests failed: %w", err)
 	}
 	if err := p.removeAddonFromConfig(metricsAddonName, ""); err != nil {
+		return fmt.Errorf("recording addon 'metrics' as disabled: %w", err)
+	}
+	if err := p.setAddonInstallIntent(metricsAddonName, nil); err != nil {
 		return fmt.Errorf("recording addon 'metrics' as disabled: %w", err)
 	}
 

@@ -6,8 +6,12 @@
 package provider
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
+
+	"github.com/k2s-project/k2s/internal/definitions"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -148,6 +152,61 @@ var _ = Describe("Linux metrics addon", func() {
 			Expect(enabledAddonEntries(p)).To(BeEmpty())
 		})
 
+		It("keeps a failed installation recorded so that disable removes what it left behind", func() {
+			t := newAddonBackupTestT()
+			p := newBackupTestProvider(t)
+			kubectl := stubAddonCommands(t, func(args []string) ([]byte, error) {
+				if args[0] == "rollout" {
+					return nil, errors.New("timed out waiting for the condition")
+				}
+				return nil, nil
+			})
+
+			Expect(p.Enable(AddonEnableConfig{Name: "metrics"})).To(MatchError(ContainSubstring("k2s addons disable metrics")))
+			Expect(addonInstallIntents(p)).To(Equal([]map[string]any{{"Name": "metrics", "Implementation": ""}}))
+
+			Expect(p.Disable(AddonDisableConfig{Name: "metrics"})).To(Succeed())
+
+			Expect(nativeAddonKubectlCalls(kubectl)).To(ContainElement("delete -f " + p.metricsManifest() + " --ignore-not-found"))
+			Expect(addonInstallIntents(p)).To(BeEmpty())
+		})
+
+		It("retries an installation that was not completed with its recorded placement only", func() {
+			t := newAddonBackupTestT()
+			p := newBackupTestProvider(t)
+			writeTestFile(t, p.metricsManifest(), metricsServerTestManifest)
+			var applied []string
+			becomesReady := false
+			kubectl := stubAddonCommands(t, func(args []string) ([]byte, error) {
+				switch {
+				case args[0] == "get" && args[1] == "nodes":
+					return []byte("node/infra-1\n"), nil
+				case args[0] == "apply" && args[1] == "-f":
+					content, err := os.ReadFile(args[2])
+					Expect(err).NotTo(HaveOccurred())
+					applied = append(applied, string(content))
+				case args[0] == "rollout" && !becomesReady:
+					return nil, errors.New("timed out waiting for the condition")
+				}
+				return nil, nil
+			})
+			Expect(p.Enable(AddonEnableConfig{Name: "metrics", Params: map[string]string{"infranodeselector": "pool=infra"}})).NotTo(Succeed())
+			callsOfFailedInstallation := len(kubectl.calls)
+
+			err := p.Enable(AddonEnableConfig{Name: "metrics", Params: map[string]string{"infranodeselector": "pool=other"}})
+
+			Expect(err).To(MatchError(ContainSubstring("incomplete installation intent 'pool=infra'")))
+			Expect(kubectl.calls).To(HaveLen(callsOfFailedInstallation))
+
+			becomesReady = true
+			Expect(p.Enable(AddonEnableConfig{Name: "metrics"})).To(Succeed())
+
+			Expect(applied).To(HaveLen(2))
+			Expect(applied[1]).To(ContainSubstring("pool: infra"))
+			Expect(enabledAddonEntries(p)).To(Equal([]map[string]any{{"Name": "metrics", "Implementation": "", "InfraNodeSelector": "pool=infra"}}))
+			Expect(addonInstallIntents(p)).To(BeEmpty())
+		})
+
 		DescribeTable("does not change the placement of the enabled addon",
 			func(savedSelector, requestedSelector, expectedMessage string) {
 				t := newAddonBackupTestT()
@@ -248,3 +307,14 @@ var _ = Describe("Linux metrics addon", func() {
 		})
 	})
 })
+
+func addonInstallIntents(p *linuxAddonProvider) []map[string]any {
+	GinkgoHelper()
+	data, err := os.ReadFile(filepath.Join(p.configDir, definitions.K2sRuntimeConfigFileName))
+	Expect(err).NotTo(HaveOccurred())
+	var config struct {
+		AddonPlacementIntents []map[string]any
+	}
+	Expect(json.Unmarshal(data, &config)).To(Succeed())
+	return config.AddonPlacementIntents
+}

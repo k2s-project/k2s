@@ -829,6 +829,62 @@ func (p *linuxAddonProvider) removeAddonFromConfig(addonName string, impl ...str
 	return kjson.ToFile(configPath, cfgMap)
 }
 
+// addonInstallIntentsKey is the setup.json list of addon installations that were started but not
+// completed, as on a Windows host.
+const addonInstallIntentsKey = "AddonPlacementIntents"
+
+// addonInstallIntent returns the entry of an addon installation that was started but not completed.
+func (p *linuxAddonProvider) addonInstallIntent(addonName string) (map[string]any, bool) {
+	cfgMap, err := kjson.FromFile[map[string]any](filepath.Join(p.setupConfigDir(), definitions.K2sRuntimeConfigFileName))
+	if err != nil {
+		return nil, false
+	}
+	intents, _ := (*cfgMap)[addonInstallIntentsKey].([]any)
+	for _, raw := range intents {
+		if intent, ok := raw.(map[string]any); ok {
+			if name, _ := intent["Name"].(string); strings.EqualFold(name, addonName) {
+				return intent, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// setAddonInstallIntent records that the installation of an addon was started; a nil intent
+// removes the record again.
+func (p *linuxAddonProvider) setAddonInstallIntent(addonName string, intent map[string]any) error {
+	configPath := filepath.Join(p.setupConfigDir(), definitions.K2sRuntimeConfigFileName)
+	cfgMap, err := kjson.FromFile[map[string]any](configPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("loading setup config: %w", err)
+	}
+	recorded, _ := (*cfgMap)[addonInstallIntentsKey].([]any)
+	intents := []any{}
+	for _, raw := range recorded {
+		if other, ok := raw.(map[string]any); ok {
+			if name, _ := other["Name"].(string); strings.EqualFold(name, addonName) {
+				continue
+			}
+		}
+		intents = append(intents, raw)
+	}
+	if intent == nil && len(intents) == len(recorded) {
+		return nil
+	}
+	if intent != nil {
+		intents = append(intents, intent)
+	}
+	if len(intents) == 0 {
+		delete(*cfgMap, addonInstallIntentsKey)
+	} else {
+		(*cfgMap)[addonInstallIntentsKey] = intents
+	}
+	return kjson.ToFile(configPath, cfgMap)
+}
+
 func updateHostsContent(content, hostname, ip string) string {
 	lines := strings.Split(content, "\n")
 	var newLines []string

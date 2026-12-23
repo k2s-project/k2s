@@ -7,7 +7,7 @@
         "dnsCapabilities": true
     },
     "delegate": {
-        "type": "CNI_BRIDGE_PLUGIN",
+        "type": "bridge",
         "dns":  {
             "Nameservers":  [
                                 "NAME.SERVERS"

@@ -1,0 +1,31 @@
+{
+    "cniVersion": "0.2.0",
+    "name": "cbr0",
+    "type": "flannel",
+    "capabilities": {
+        "portMappings": true,
+        "dnsCapabilities": true
+    },
+    "delegate": {
+        "type": "win-bridge",
+        "apiVersion": 2,
+        "dns":  {
+            "Nameservers":  [
+                                "NAME.SERVERS"
+                            ]
+        },
+        "policies": [
+            {
+                "name": "EndpointPolicy",
+                "value": {
+                    "Type": "OutBoundNAT",
+                    "Settings": {
+                        "Exceptions":  [
+                            "NAT.EXCEPTIONS"
+                        ]
+                    }
+                }
+            }
+        ]
+    }
+}

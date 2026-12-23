@@ -13,6 +13,12 @@
 # - 'k2s node remove' removes it (cluster, cluster.json, Kubernetes packages on the worker). Then the worker is added
 #   again online (without --node-package: it downloads its packages and pulls its images itself, the runner NATs the
 #   guests to the internet) and removed once more. Offline runs first because it fails faster.
+# - Finally the worker joins by itself, without 'k2s node add': the control plane creates a join token, and
+#   join-k2s-node.sh from the node package runs on the worker without --host-ip, so it has to discover it from the
+#   kube-public/k2s-cluster-info ConfigMap that the Linux host publishes. The node must be Ready with the K2s labels
+#   and the SSH user annotation, and an arm64 pod on it must resolve a cluster DNS name (CoreDNS runs on the control
+#   plane). 'k2s node remove' then finds the node from its labels and annotations and cleans the worker. The nodereconciler
+#   is Windows-only, so the pickup by the Windows host is covered by test/e2e/cluster/nodeselfjoin instead.
 #
 # The arm64 package is built without GPU packages: the worker has no GPU and the test does not need them.
 #
@@ -422,6 +428,169 @@ jobs:
             echo "::error::$node is still part of the cluster"; exit 1
           fi
           if sudo jq -e --arg name "$node" '.nodes // [] | any(.Name == $name)' /var/lib/k2s/cluster.json >/dev/null; then
+            echo "::error::$node is still in /var/lib/k2s/cluster.json"; exit 1
+          fi
+          EOF
+          } | cp_vm exec
+
+      - name: Check the worker is cleaned up
+        if: ${{ steps.kvm.outputs.available == 'true' }}
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-arm64-env.sh
+          wk_vm exec <<'EOF'
+          set -euo pipefail
+          for tool in kubelet kubeadm crio; do
+            if command -v "$tool" >/dev/null; then echo "::error::$tool is still installed on the worker"; exit 1; fi
+          done
+          for file in /etc/kubernetes/kubelet.conf /etc/apt/sources.list.d/kubernetes.list /etc/apt/sources.list.d/cri-o.list; do
+            test ! -e "$file" || { echo "::error::$file is still on the worker"; exit 1; }
+          done
+          EOF
+
+      - name: Copy the node package to the worker and unpack it
+        if: ${{ steps.kvm.outputs.available == 'true' }}
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-arm64-env.sh
+          zip_path="$(find "$RUNNER_TEMP/node-package" -maxdepth 1 -name 'k2s-*-node-debian13-arm64.zip' | head -n 1)"
+          test -n "$zip_path" || { echo '::error::arm64 node package not found in the artifact'; exit 1; }
+          wk_vm push "$zip_path" node-package.zip
+          wk_vm exec <<'EOF'
+          set -euo pipefail
+          rm -rf ~/k2s-selfjoin && mkdir ~/k2s-selfjoin
+          unzip -q ~/node-package.zip -d ~/k2s-selfjoin
+          rm -f ~/node-package.zip
+          test -f ~/k2s-selfjoin/join-k2s-node.sh || { echo '::error::the node package has no join-k2s-node.sh'; exit 1; }
+          EOF
+
+      - name: Trust the SSH host key of the worker on the control plane
+        if: ${{ steps.kvm.outputs.available == 'true' }}
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-arm64-env.sh
+          # 'k2s node remove' forgot the host key, and a self-join does not enroll it. As documented, trust it through a
+          # secure channel: the keys the control plane scans must be host keys that the worker itself reports.
+          fingerprints="$(wk_vm exec <<'EOF'
+          set -euo pipefail
+          for key in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$key" | awk '{print $2}'; done
+          EOF
+          )"
+          test -n "$fingerprints" || { echo '::error::the worker reports no SSH host keys'; exit 1; }
+          {
+            printf 'worker_ip=%q\nexpected=%q\n' "$WK_IP" "$fingerprints"
+            cat <<'EOF'
+          set -euo pipefail
+          scanned="$(mktemp)"
+          ssh-keyscan -T 10 "$worker_ip" > "$scanned" 2>/dev/null
+          test -s "$scanned" || { echo "::error::no SSH host key scanned from $worker_ip"; exit 1; }
+          while read -r fingerprint; do
+            grep -qxF "$fingerprint" <<< "$expected" || { echo "::error::scanned host key $fingerprint is not a host key of the worker"; exit 1; }
+          done < <(ssh-keygen -lf "$scanned" | awk '{print $2}')
+          sudo install -d -m 700 /root/.ssh
+          sudo tee -a /root/.ssh/known_hosts < "$scanned" > /dev/null
+          sudo chmod 600 /root/.ssh/known_hosts
+          rm -f "$scanned"
+          EOF
+          } | cp_vm exec
+
+      - name: Join the arm64 worker by itself with join-k2s-node.sh
+        if: ${{ steps.kvm.outputs.available == 'true' }}
+        timeout-minutes: 120
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-arm64-env.sh
+          # No --host-ip: the script has to discover it from kube-public/k2s-cluster-info, which the Linux host publishes.
+          join_command="$(cp_vm exec <<'EOF'
+          sudo kubeadm token create --ttl 30m --print-join-command --kubeconfig /etc/kubernetes/admin.conf
+          EOF
+          )"
+          flat="$(tr '\n\\' '  ' <<< "$join_command")"
+          api_server="$(grep -oE 'kubeadm join [0-9.]+:[0-9]+' <<< "$flat" | awk '{print $3}' || true)"
+          token="$(grep -oE -- '--token [a-z0-9]{6}\.[a-z0-9]{16}' <<< "$flat" | awk '{print $2}' || true)"
+          ca_hash="$(grep -oE -- '--discovery-token-ca-cert-hash sha256:[0-9a-f]{64}' <<< "$flat" | awk '{print $2}' || true)"
+          test -n "$api_server" && test -n "$token" && test -n "$ca_hash" || { echo '::error::could not read the join command of kubeadm'; exit 1; }
+          echo "::add-mask::$token"
+          {
+            printf 'api_server=%q\ntoken=%q\nca_hash=%q\n' "$api_server" "$token" "$ca_hash"
+            cat <<'EOF'
+          set -euo pipefail
+          cd ~/k2s-selfjoin
+          sudo bash ./join-k2s-node.sh --api-server "$api_server" --token "$token" --discovery-token-ca-cert-hash "$ca_hash" \
+            --node-type HOST --ssh-user debian 2>&1 | tee ~/self-join.log
+          EOF
+          } | wk_vm exec
+
+      - name: Check the self-joined arm64 node
+        if: ${{ steps.kvm.outputs.available == 'true' }}
+        timeout-minutes: 60
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-arm64-env.sh
+          wk_vm exec <<'EOF'
+          set -euo pipefail
+          if grep -q 'skipping automatic k2s-cluster-info discovery' ~/self-join.log; then
+            echo '::error::join-k2s-node.sh could not discover the cluster information'; exit 1
+          fi
+          EOF
+          {
+            printf 'node=%q\n' "$WK_NAME"
+            cat <<'EOF'
+          set -euo pipefail
+          kube() { sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl "$@"; }
+
+          kube wait --for=condition=Ready "node/$node" --timeout=900s
+          node_json="$(kube get node "$node" -o json)"
+          jq -e '.metadata.labels["k2s.io/managed"] == "true" and .metadata.labels["k2s.io/node-type"] == "HOST" and .metadata.labels["kubernetes.io/arch"] == "arm64"' <<< "$node_json" >/dev/null \
+            || { echo "::error::unexpected labels: $(jq -c .metadata.labels <<< "$node_json")"; exit 1; }
+          test "$(jq -r '.metadata.annotations["k2s.io/ssh-user"] // ""' <<< "$node_json")" = debian \
+            || { echo '::error::the node has no k2s.io/ssh-user=debian annotation'; exit 1; }
+
+          # What the script discovered is what the control plane published
+          info_json="$(kube -n kube-public get configmap k2s-cluster-info -o json)"
+          jq '.data' <<< "$info_json"
+          jq -e '.data | (.clusterPodCIDR // "") != "" and (.controlPlaneCIDR // "") != "" and (.flannelBackend // "") != ""' <<< "$info_json" >/dev/null \
+            || { echo '::error::k2s-cluster-info is incomplete'; exit 1; }
+
+          running=0
+          for attempt in $(seq 1 40); do
+            running="$(kube get pods -A --field-selector "spec.nodeName=$node" --no-headers | awk '$4=="Running"' | wc -l)"
+            if [ "$running" -ge 2 ]; then break; fi
+            sleep 15
+          done
+          test "$running" -ge 2 || { echo "::error::expected flannel and kube-proxy running on $node, found $running running pods"; kube get pods -A -o wide; exit 1; }
+
+          # The DNS lookup crosses the pod network: the pod runs on the new node, CoreDNS on the control plane
+          kube run selfjoin-dns --image=docker.io/library/busybox:1.37 --restart=Never \
+            --overrides="{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"$node\"}}}" \
+            -- sh -c 'uname -m && nslookup kubernetes.default.svc.cluster.local'
+          kube wait --for=jsonpath='{.status.phase}'=Succeeded pod/selfjoin-dns --timeout=900s \
+            || { kube describe pod selfjoin-dns; kube logs selfjoin-dns || true; exit 1; }
+          kube logs selfjoin-dns | grep -qx aarch64 || { echo '::error::workload did not report aarch64'; exit 1; }
+          kube delete pod selfjoin-dns --wait=true
+          EOF
+          } | cp_vm exec
+
+      - name: Remove the self-joined arm64 worker
+        if: ${{ steps.kvm.outputs.available == 'true' }}
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          source .github/scripts/linux-cluster-arm64-env.sh
+          {
+            printf 'node=%q\n' "$WK_NAME"
+            cat <<'EOF'
+          set -euo pipefail
+          cd ~/k2s
+          # The IP address and the SSH user come from the labels and annotations of the Node, not from cluster.json
+          sudo ./k2s node remove --name "$node" --output
+          if sudo env KUBECONFIG=/etc/kubernetes/admin.conf kubectl get node "$node" >/dev/null 2>&1; then
+            echo "::error::$node is still part of the cluster"; exit 1
+          fi
+          if sudo jq -e --arg name "$node" '.nodes // [] | any(.Name == $name)' /var/lib/k2s/cluster.json >/dev/null 2>&1; then
             echo "::error::$node is still in /var/lib/k2s/cluster.json"; exit 1
           fi
           EOF

@@ -101,7 +101,7 @@ if [[ -z "${KUBECONFIG:-}" ]]; then
     fi
   done
 fi
-internal_no_proxy="localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,.svc,.cluster.local"
+internal_no_proxy="localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,.svc,.cluster.local,k2s.registry.local"
 export NO_PROXY="${NO_PROXY:+$NO_PROXY,}$internal_no_proxy"
 export no_proxy="${no_proxy:+$no_proxy,}$internal_no_proxy"
 if [[ -n "$proxy" ]]; then

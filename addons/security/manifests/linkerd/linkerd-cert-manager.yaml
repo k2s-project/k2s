@@ -70,6 +70,7 @@ spec:
   privateKey:
     rotationPolicy: Always
     algorithm: ECDSA
+    size: 256
 ---
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer
@@ -110,6 +111,7 @@ spec:
   privateKey:
     rotationPolicy: Always
     algorithm: ECDSA
+    size: 256
 ---
 apiVersion: trust.cert-manager.io/v1alpha1
 kind: Bundle

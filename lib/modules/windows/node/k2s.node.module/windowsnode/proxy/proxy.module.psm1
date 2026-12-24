@@ -53,7 +53,10 @@ function Get-K2sHosts {
     $k2sHosts += $clusterCIDRServices
        
     $k2sHosts += @('.local', '.cluster.local')
-    
+
+    # Control plane addresses that cfg\config.json does not know, e.g. the Linux host of a Windows worker.
+    $k2sHosts += @(Get-ConfigAdditionalNoProxy)
+
     $k2sHosts = $k2sHosts | Where-Object { ![string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique
     
     return $k2sHosts

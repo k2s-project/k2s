@@ -26,7 +26,7 @@ spec:
             - ../../common/manifests/certmanager/cert-manager.yaml
         windows:
           curl:
-            - url: https://github.com/cert-manager/cmctl/releases/download/v2.6.2/cmctl_windows_amd64.exe
+            - url: https://github.com/cert-manager/cmctl/releases/download/v2.7.0/cmctl_windows_amd64.exe
               destination: bin\cmctl.exe
       commands:
         enable:
@@ -79,7 +79,7 @@ spec:
             - ../../common/manifests/certmanager/cert-manager.yaml
         windows:
           curl: 
-            - url: https://github.com/cert-manager/cmctl/releases/download/v2.6.2/cmctl_windows_amd64.exe
+            - url: https://github.com/cert-manager/cmctl/releases/download/v2.7.0/cmctl_windows_amd64.exe
               destination: bin\cmctl.exe
       commands:
         enable:
@@ -133,7 +133,7 @@ spec:
           - ../../common/manifests/certmanager/cert-manager.yaml
         windows:
           curl:
-            - url: https://github.com/cert-manager/cmctl/releases/download/v2.6.2/cmctl_windows_amd64.exe
+            - url: https://github.com/cert-manager/cmctl/releases/download/v2.7.0/cmctl_windows_amd64.exe
               destination: bin\cmctl.exe
       commands:
         enable:

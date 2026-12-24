@@ -19,6 +19,38 @@ function Get-WindowsExporterManifestDir {
 
 <#
 .DESCRIPTION
+Deletes the Prometheus and Alertmanager custom resources while the operator is still running.
+If the operator does not remove them in time, this function will remove their finalizers to ensure deletion.
+#>
+function Remove-MonitoringWorkloadResources {
+    param (
+        [Parameter(Mandatory = $false)]
+        [int] $TimeoutSeconds = 120
+    )
+
+    $kinds = 'prometheus', 'alertmanager'
+
+    $result = Invoke-Kubectl -Params 'delete', ($kinds -join ','), '--all', '-n', 'monitoring', '--ignore-not-found', '--wait=true', "--timeout=$($TimeoutSeconds)s"
+    if ($result.Success) {
+        return
+    }
+
+    Write-Log "[Monitoring] Prometheus/Alertmanager were not removed by the operator in time, removing finalizers: $($result.Output)" -Console
+
+    foreach ($kind in $kinds) {
+        $names = Invoke-Kubectl -Params 'get', $kind, '-n', 'monitoring', '-o', 'name', '--ignore-not-found'
+        if (-not $names.Success) {
+            continue
+        }
+
+        foreach ($name in @($names.Output) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) {
+            (Invoke-Kubectl -Params 'patch', "$name", '-n', 'monitoring', '--type=merge', '-p', '{"metadata":{"finalizers":null}}').Output | Write-Log
+        }
+    }
+}
+
+<#
+.DESCRIPTION
 Writes the usage notes for dashboard for the user.
 #>
 function Write-UsageForUser {

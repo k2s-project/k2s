@@ -29,7 +29,10 @@ k2s_load_operation() {
   K2S_VERSION=$(jq -r '.version // empty' "$2") || return 2
   K2S_CLUSTER_NAME=$(jq -r '.clusterName // "k2s-cluster"' "$2") || return 2
   K2S_CONTROL_PLANE_HOSTNAME=$(jq -r '.controlPlaneHostname // empty' "$2") || return 2
+  # Kubernetes node and static pod names are always lower case (kubeadm lowercases the host name), so the
+  # name stored in setup.json and on the worker must be, too: tests and tools derive pod names from it.
   K2S_CONTROL_PLANE_HOSTNAME=${K2S_CONTROL_PLANE_HOSTNAME:-$(hostname)}
+  K2S_CONTROL_PLANE_HOSTNAME=${K2S_CONTROL_PLANE_HOSTNAME,,}
   K2S_PROXY=$(jq -r '.proxy // empty' "$2") || return 2
   K2S_NO_PROXY=$(jq -r '.noProxy // [] | join(",")' "$2") || return 2
   K2S_SKIP_START=$(jq -r '.skipStart // false' "$2") || return 2
@@ -241,6 +244,86 @@ k2s_deploy_clusterip_webhook() {
   k2s_clusterip_webhook_verify
 }
 
+# Makes 'k2s' available on the PATH of every user, also in 'sudo k2s' (sudo's secure_path contains
+# /usr/local/bin), the way kubectl is. A link keeps the executable in the installation directory, which
+# the CLI derives from its resolved location. A different file already at that path is left alone.
+K2S_CLI_LINK=/usr/local/bin/k2s
+
+k2s_cli_link_install() {
+  local target="$K2S_INSTALL_DIR/k2s"
+  if [[ ! -x "$target" ]]; then
+    k2s_log WARN "Not linking k2s into /usr/local/bin: $target is not an executable."
+    return 0
+  fi
+  if [[ -e "$K2S_CLI_LINK" ]] && [[ "$(readlink -f "$K2S_CLI_LINK")" != "$(readlink -f "$target")" ]]; then
+    k2s_log WARN "Not linking k2s into /usr/local/bin: $K2S_CLI_LINK already exists and points elsewhere."
+    return 0
+  fi
+  ln -sfn "$target" "$K2S_CLI_LINK" || { k2s_log WARN "Could not create $K2S_CLI_LINK."; return 0; }
+  k2s_log INFO "Linked $K2S_CLI_LINK to $target."
+}
+
+# Removes only the link made by k2s_cli_link_install, never a file or a link to another installation.
+k2s_cli_link_remove() {
+  [[ -L "$K2S_CLI_LINK" && "$(readlink -f "$K2S_CLI_LINK")" == "$(readlink -f "$K2S_INSTALL_DIR/k2s")" ]] || return 0
+  rm -f "$K2S_CLI_LINK"
+}
+
+# Short commands for the everyday kubectl calls, the Linux counterpart of the batch files in bin\ on a
+# Windows host (kgp, kd, kl, ...). They are small scripts and not shell aliases, so that they also work
+# with sudo and from scripts. Each one carries the marker below; a command of that name that does not
+# carry it is not ours and is left alone.
+K2S_SHORTCUT_DIR=/usr/local/bin
+K2S_SHORTCUT_MARKER='# k2s-shortcut: created by the K2s installation, removed on uninstall'
+K2S_SHORTCUT_NAMES=(k ka kaf kd kdp kdpn kg kgn kgp kl krp kcp ks c)
+
+k2s_shortcut_body() {
+  case "$1" in
+    k)    echo 'exec kubectl "$@"' ;;
+    ka)   echo 'exec kubectl apply "$@"' ;;
+    kaf)  echo 'exec kubectl apply -f "$@"' ;;
+    kd)   echo 'exec kubectl describe "$@"' ;;
+    kdp)  echo 'exec kubectl describe pod "$@"' ;;
+    kdpn) echo 'exec kubectl describe pod -n "$@"' ;;
+    kg)   echo 'exec kubectl get "$@"' ;;
+    kgn)  echo 'exec kubectl get nodes -o wide "$@"' ;;
+    kgp)  echo 'exec kubectl get pods -o wide -A "$@"' ;;
+    kl)   echo 'exec kubectl logs "$@"' ;;
+    krp)  echo 'echo "removing pod $*"'; echo 'exec kubectl delete pod "$@" --force' ;;
+    kcp)  echo 'echo "cleanup of all succeeded pods..."'
+          echo 'kubectl delete pod --field-selector=status.phase==Succeeded -A'
+          echo "kubectl get pods -A --field-selector=status.phase==Failed -o json | jq -r '.items[] | select(.status.reason == \"Evicted\") | [.metadata.namespace, .metadata.name] | @tsv' | while read -r ns name; do kubectl delete pod -n \"\$ns\" \"\$name\"; done" ;;
+    ks)   echo 'exec k2s status -o wide' ;;
+    c)    echo 'exec crictl "$@"' ;;
+    *)    return 1 ;;
+  esac
+}
+
+k2s_shortcuts_install() {
+  local name path skipped=()
+  for name in "${K2S_SHORTCUT_NAMES[@]}"; do
+    path="$K2S_SHORTCUT_DIR/$name"
+    if [[ -e "$path" || -L "$path" ]] && ! grep -qxF "$K2S_SHORTCUT_MARKER" "$path" 2>/dev/null; then
+      skipped+=("$name")
+      continue
+    fi
+    { printf '#!/bin/sh\n%s\n' "$K2S_SHORTCUT_MARKER"; k2s_shortcut_body "$name"; } > "$path" || { k2s_log WARN "Could not create $path."; continue; }
+    chmod 755 "$path"
+  done
+  [[ ${#skipped[@]} -eq 0 ]] || k2s_log WARN "Shortcuts not created, a different command of that name exists in $K2S_SHORTCUT_DIR: ${skipped[*]}"
+  k2s_log INFO "Installed the kubectl shortcuts in $K2S_SHORTCUT_DIR."
+}
+
+k2s_shortcuts_remove() {
+  local name path
+  for name in "${K2S_SHORTCUT_NAMES[@]}"; do
+    path="$K2S_SHORTCUT_DIR/$name"
+    if [[ -f "$path" && ! -L "$path" ]] && grep -qxF "$K2S_SHORTCUT_MARKER" "$path" 2>/dev/null; then
+      rm -f "$path"
+    fi
+  done
+}
+
 k2s_install_cluster() {
   [[ ! -e /etc/kubernetes/admin.conf ]] || return 5
   k2s_log INFO 'Validating native Debian 13 host prerequisites.'
@@ -272,9 +355,21 @@ k2s_install_cluster() {
   local flannel="$K2S_INSTALL_DIR/lib/modules/windows/node/k2s.node.module/linuxnode/distros/containernetwork/masternode/flannel.template.yml"
   [[ -f "$flannel" ]] || return 1
   k2s_log INFO 'Deploying Flannel CNI.'
-  local flannel_backend='vxlan'
-  [[ "$K2S_LINUX_ONLY" == true ]] || flannel_backend='host-gw'
-  sed -e 's|NETWORK.NAME|cbr0|g' -e "s|NETWORK.ADDRESS|$(k2s_cfg '.smallsetup.podNetworkCIDR')|g" -e "s|NETWORK.TYPE|$flannel_backend|g" "$flannel" | k2s_kubectl apply -f - || return 1
+  # Flannel always uses host-gw (also for --linux-only): no VXLAN encapsulation anywhere in K2s.
+  local flannel_backend='host-gw'
+  # With a managed Windows worker, the worker is reachable only through the K2s switch (libvirt bridge),
+  # like the Windows host's KubeMaster VM, whose Flannel interface is its NIC on the KubeSwitch. host-gw
+  # adds the route to the worker's pod subnet on Flannel's interface, so Flannel must use the switch:
+  # on the primary NIC that route fails ('network is unreachable') and replaces, and thereby removes,
+  # the route the install added. --iface-can-reach selects the interface that reaches the worker. This
+  # is the switch on the control plane and an ordinary NIC on a node added with 'k2s node add', which
+  # has no K2s switch, so the DaemonSet needs no per-node settings. Without a worker there is no switch.
+  local flannel_iface_args=() worker_ip
+  if [[ "$K2S_LINUX_ONLY" != true ]]; then
+    worker_ip=$(k2s_windows_worker_ip) || return 1
+    flannel_iface_args=(-e "s|^\\( *\\)- --kube-subnet-mgr\$|&\\n\\1- --iface-can-reach=$worker_ip|")
+  fi
+  sed -e 's|NETWORK.NAME|cbr0|g' -e "s|NETWORK.ADDRESS|$(k2s_cfg '.smallsetup.podNetworkCIDR')|g" -e "s|NETWORK.TYPE|$flannel_backend|g" "${flannel_iface_args[@]}" "$flannel" | k2s_kubectl apply -f - || return 1
   k2s_log INFO 'Waiting for Flannel CNI to become ready.'
   if ! k2s_kubectl -n kube-flannel rollout status daemonset/kube-flannel-ds --timeout=120s; then
     k2s_log ERROR 'Flannel did not become ready. Capturing pod and event diagnostics.'
@@ -295,6 +390,8 @@ k2s_install_cluster() {
     source "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh"
     k2s_node_publish_cluster_info || k2s_log WARN '[ClusterConfig] Could not publish kube-public/k2s-cluster-info ConfigMap.'
   fi
+  k2s_cli_link_install
+  k2s_shortcuts_install
   jq -n --arg v "$K2S_VERSION" --arg n "$K2S_CLUSTER_NAME" --arg h "$K2S_CONTROL_PLANE_HOSTNAME" --argjson linux_only "$K2S_LINUX_ONLY" '{SetupType:"k2s",LinuxOnly:$linux_only,Version:$v,ClusterName:$n,ControlPlaneNodeHostname:$h,WSL:false}' > "$K2S_CONFIG_DIR/setup.json"; chmod 644 "$K2S_CONFIG_DIR/setup.json"
 }
 
@@ -310,6 +407,9 @@ k2s_start_cluster() {
   systemctl start crio || return 1
   systemctl start kubelet || return 1
   k2s_wait_for_api_server || return 1
+  source "$K2S_INSTALL_DIR/lib/modules/linux/node/worker-node.module.sh"
+  k2s_node_sync_host_routes
+  k2s_node_host_routes_watch_start
   k2s_dns_start
   if [[ "$K2S_LINUX_ONLY" != true && "$start_worker" == true ]]; then
     k2s_windows_worker_start || return $?
@@ -369,6 +469,7 @@ k2s_wait_for_control_plane_pods() {
 k2s_stop_cluster() {
   [[ "$K2S_LINUX_ONLY" == true ]] || k2s_windows_worker_stop_gracefully || true
   k2s_dns_stop
+  systemctl stop k2s-host-routes.timer k2s-host-routes.service 2>/dev/null || true
   systemctl stop kubelet 2>/dev/null || true
   k2s_log INFO 'Stopping all pods.'
   k2s_crio_stop_pods
@@ -563,6 +664,7 @@ k2s_stop_cluster_for_uninstall() {
     k2s_crictl rmp -fa 2>/dev/null || true
   fi
   systemctl disable --now crio 2>/dev/null || true
+  systemctl stop k2s-host-routes.timer k2s-host-routes.service 2>/dev/null || true
   systemctl stop k2s-httpproxy k2s-proxy-network 2>/dev/null || true
 
   if ! k2s_wait_for_api_port_release; then
@@ -592,6 +694,8 @@ k2s_uninstall_cluster() {
   k2s_crio_remove_mirror_registries
   k2s_proxy_cleanup || return $?
   [[ "$K2S_SKIP_PURGE" == true ]] || k2s_ssh_remove_key || true
+  k2s_cli_link_remove
+  k2s_shortcuts_remove
   rm -rf "$K2S_CONFIG_DIR"
 }
 

@@ -9,7 +9,7 @@ BeforeAll {
     if ($errors.Count -gt 0) { throw ($errors | Out-String) }
     foreach ($name in @('Invoke-NetshNlm', 'Test-NetshNlmHiddenSupported', 'Set-K2sInterfaceHidden', 'Test-K2sInterfaceFirewallPosture', 'Set-K2sInterfaceHiddenOrPrivate',
             'Get-K2sHidableInterfaceAliases', 'Test-K2sInterfaceRegistryHidingAllowed', 'Get-K2sAdapterRegistryKey', 'Get-K2sAdapterHiddenFlag',
-            'Set-K2sAdapterHiddenFlag', 'Clear-K2sAdapterHiddenFlag', 'Restart-K2sNetAdapter', 'Set-K2sInterfaceHiddenViaRegistry')) {
+            'Set-K2sAdapterHiddenFlag', 'Clear-K2sAdapterHiddenFlag', 'Restart-K2sNetAdapter', 'Set-K2sInterfaceHiddenViaRegistry', 'Get-VfpRulesFilePath', 'Add-VfpRulesToWindowsNode')) {
         $function = $ast.Find({
             param($node)
             $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name
@@ -664,5 +664,33 @@ Describe 'Get-K2sHidableInterfaceAliases' -Tag 'unit', 'ci', 'network' {
         Mock Get-L2BridgeName { 'Loopbackk2s' }
         Get-K2sHidableInterfaceAliases | Should -Not -Contain 'vEthernet (Loopbackk2s)'
         Get-K2sHidableInterfaceAliases | Should -Contain 'vEthernet (cbr0_ep)'
+    }
+}
+
+Describe 'Add-VfpRulesToWindowsNode' -Tag 'unit', 'ci', 'network' {
+    BeforeAll {
+        function Get-ConfigCniBridgePlugin { 'bridge' }
+        function Get-VfpRulesFilePath { 'C:\k2s\bin\cni\vfprules.json' }
+    }
+
+    It 'writes the VFP rules for the K2s bridge plugin' {
+        Mock Get-ConfigCniBridgePlugin { 'bridge' }
+        Mock Remove-Item { }
+        Mock Out-File { }
+
+        Add-VfpRulesToWindowsNode -VfpRulesInJsonFormat '{"routes":[]}'
+
+        Should -Invoke Out-File -Exactly 1
+    }
+
+    It 'does not write VFP rules for the win-bridge plugin and leaves the file absent' {
+        Mock Get-ConfigCniBridgePlugin { 'win-bridge' }
+        Mock Remove-Item { }
+        Mock Out-File { }
+
+        Add-VfpRulesToWindowsNode -VfpRulesInJsonFormat '{"routes":[]}'
+
+        Should -Invoke Remove-Item -Exactly 1 -ParameterFilter { $Path -eq 'C:\k2s\bin\cni\vfprules.json' }
+        Should -Invoke Out-File -Exactly 0
     }
 }

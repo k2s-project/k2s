@@ -1152,6 +1152,13 @@ function Add-VfpRulesToWindowsNode {
     Remove-Item -Path $file -Force -ErrorAction SilentlyContinue
     Write-Log "Removed file '$file'"
 
+    # The VFP rules only serve the K2s 'bridge' plugin. A pod network that uses 'win-bridge'
+    # (the Linux-host worker) has no use for them, so the file stays absent.
+    if ((Get-ConfigCniBridgePlugin) -eq 'win-bridge') {
+        Write-Log "Not adding VFP rules: the pod bridge plugin is 'win-bridge'."
+        return
+    }
+
     $VfpRulesInJsonFormat | Out-File "$file" -Encoding ascii
     Write-Log "Added file '$file' with vfp rules"
 }

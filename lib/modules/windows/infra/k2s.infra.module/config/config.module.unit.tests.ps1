@@ -152,3 +152,99 @@ Describe "Get-SshConfigDir" {
         }
     }
 }
+
+Describe 'AdditionalNoProxy' -Tag 'unit', 'ci' {
+    BeforeAll {
+        Import-Module "$PSScriptRoot\config.module.psm1" -Force
+        InModuleScope config.module {
+            function script:Write-Log { }
+        }
+    }
+
+    AfterAll {
+        InModuleScope config.module {
+            Remove-Item function:script:Write-Log
+        }
+    }
+
+    Context 'Get-ConfigAdditionalNoProxy' {
+        It 'returns an empty array when the key is not set' {
+            Mock -ModuleName config.module Get-ConfigValue { return $null }
+
+            $result = Get-ConfigAdditionalNoProxy
+
+            @($result).Count | Should -Be 0
+        }
+
+        It 'splits and trims the persisted comma separated value' {
+            Mock -ModuleName config.module Get-ConfigValue { return '172.19.1.1, 172.22.8.221 ,' }
+
+            $result = Get-ConfigAdditionalNoProxy
+
+            $result | Should -Be @('172.19.1.1', '172.22.8.221')
+            Should -Invoke Get-ConfigValue -ModuleName config.module -ParameterFilter { $Key -eq 'AdditionalNoProxy' }
+        }
+    }
+
+    Context 'Set-ConfigAdditionalNoProxy' {
+        It 'persists the unique entries as one comma separated value' {
+            Mock -ModuleName config.module Write-Log { }
+            Mock -ModuleName config.module Set-ConfigValue { }
+
+            Set-ConfigAdditionalNoProxy -Value @('172.19.1.1', '172.22.8.221,172.19.1.1')
+
+            Should -Invoke Set-ConfigValue -ModuleName config.module -Exactly 1 -ParameterFilter {
+                $Key -eq 'AdditionalNoProxy' -and $Value -eq '172.19.1.1,172.22.8.221'
+            }
+        }
+    }
+}
+
+Describe 'CniBridgePlugin' -Tag 'unit', 'ci' {
+    BeforeAll {
+        Import-Module "$PSScriptRoot\config.module.psm1" -Force
+        InModuleScope config.module {
+            function script:Write-Log { }
+        }
+    }
+
+    AfterAll {
+        InModuleScope config.module {
+            Remove-Item function:script:Write-Log
+        }
+    }
+
+    Context 'Get-ConfigCniBridgePlugin' {
+        It 'defaults to bridge when the key is not set' {
+            Mock -ModuleName config.module Get-ConfigValue { return $null }
+
+            Get-ConfigCniBridgePlugin | Should -Be 'bridge'
+        }
+
+        It 'returns the persisted plugin' {
+            Mock -ModuleName config.module Get-ConfigValue { return 'win-bridge' }
+
+            Get-ConfigCniBridgePlugin | Should -Be 'win-bridge'
+            Should -Invoke Get-ConfigValue -ModuleName config.module -ParameterFilter { $Key -eq 'CniBridgePlugin' }
+        }
+    }
+
+    Context 'Set-ConfigCniBridgePlugin' {
+        It 'persists the plugin name under CniBridgePlugin' {
+            Mock -ModuleName config.module Set-ConfigValue { }
+
+            Set-ConfigCniBridgePlugin -Value 'win-bridge'
+
+            Should -Invoke Set-ConfigValue -ModuleName config.module -Exactly 1 -ParameterFilter {
+                $Key -eq 'CniBridgePlugin' -and $Value -eq 'win-bridge'
+            }
+        }
+
+        It 'rejects any other plugin name' {
+            Mock -ModuleName config.module Set-ConfigValue { }
+
+            { Set-ConfigCniBridgePlugin -Value 'vfp-bridge' } | Should -Throw
+            Should -Invoke Set-ConfigValue -ModuleName config.module -Exactly 0
+        }
+    }
+}

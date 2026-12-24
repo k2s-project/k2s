@@ -118,6 +118,8 @@ if k2s_windows_worker_wait_for_node 300 >/dev/null; then fail 'worker node wait 
 
 mkdir -p "$scratch/install/lib/modules/linux/node"
 cat > "$scratch/install/lib/modules/linux/node/worker-node.module.sh" <<'EOF'
+k2s_node_sync_host_routes() { :; }
+k2s_node_host_routes_watch_start() { :; }
 k2s_node_publish_cluster_info() { echo publish >> "$start_calls"; }
 k2s_node_migrate_legacy_config() { printf 'migrate %s\n' "$1" >> "$start_calls"; }
 EOF

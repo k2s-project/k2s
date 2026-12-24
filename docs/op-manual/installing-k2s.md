@@ -249,6 +249,17 @@ sudo ./k2s install --linux-only --proxy http://proxy.example:8080 --no-proxy loc
 sudo ./k2s install --worker-cpus 4 --worker-memory 8GB --worker-disk 64GB --worker-image /path/to/WindowsWorker-Base.qcow2
 ```
 
+The installation links `/usr/local/bin/k2s` to the `k2s` executable of the installation folder and
+removes the link on uninstall. Afterwards `k2s` and `sudo k2s` work from any directory, like `kubectl`.
+An existing file at that path is left untouched. For an installation made before this, create the
+link once with `sudo ln -s <installation folder>/k2s /usr/local/bin/k2s`.
+
+The installation also creates the short kubectl commands known from a Windows host in `/usr/local/bin`:
+`k`, `ka`, `kaf`, `kd`, `kdp`, `kdpn`, `kg`, `kgn`, `kgp`, `kl`, `krp`, `kcp`, `ks` (`k2s status -o wide`)
+and `c` (`crictl`). They are small scripts, so they also work with `sudo` (`sudo kgp`), and are removed on
+uninstall. A command of the same name that was not created by K2s is not replaced. The Windows-only
+shortcuts (`d`, `bi`, `bgo*`, `InstallK8s`, ...) have no counterpart.
+
 The installer requires `ssh` and `ssh-keygen` (Debian package `openssh-client`) and fails
 the prerequisite check before changing the host if it is missing. It creates the
 K2s SSH key pair `~/.ssh/k2s/id_ed25519` (`.pub`) of the user running `k2s`
@@ -273,7 +284,9 @@ K2s services; the installer does not change global proxy environment settings.
 For workload pods and the managed Windows worker, the same proxy is available at the configured
 `smallsetup.kubeSwitch` address from [cfg/config.json](https://github.com/k2s-project/k2s/blob/main/cfg/config.json){target="_blank"}
 on port `8181`. The Linux implementation creates a K2s-owned `k2s-switch`
-libvirt NAT network with the same addressing contract as KubeSwitch. The proxy
+libvirt NAT network with the same addressing contract as KubeSwitch. libvirt lets only traffic of that
+subnet cross the bridge, so K2s adds three `FORWARD` rules (comment `k2s-pod-forward`) that allow pod-CIDR
+traffic from and to the bridge; they are re-applied on every start and removed with the worker. The proxy
 only accepts loopback, pod-CIDR, service-CIDR, and K2s-switch clients.
 
 The managed worker requires nested virtualization, `/dev/kvm`, a running

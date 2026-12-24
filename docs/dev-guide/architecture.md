@@ -408,6 +408,7 @@ rejects tracked legacy paths or active references.
 | `config.json` | `cfg/` | Network CIDRs, registries, VFP rules, backup exclusions |
 | `config.toml.template` | `cfg/containerd/` | Containerd runtime configuration template |
 | `flannel-l2bridge.conf.template` | `cfg/containerd/` | Flannel l2bridge CNI configuration template for containerd |
+| `flannel-l2bridge-win-bridge.conf.template` | `cfg/containerd/` | Same for the Windows worker of a Linux host: delegates to the upstream `win-bridge` plugin in HCN (`apiVersion` 2) mode instead of the K2s `bridge` |
 | `net-conf.json.template` | `cfg/cni/` | Flannel host-gw CNI backend |
 | `net-conf-vxlan.json.template` | `cfg/cni/` | Flannel VXLAN CNI backend |
 | `applockerrules.xml` | `cfg/applocker/` | AppLocker policies for container accounts |

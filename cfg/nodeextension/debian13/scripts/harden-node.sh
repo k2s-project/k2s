@@ -28,12 +28,21 @@ package_is_protected() {
     return 1
 }
 
+# True when this script runs inside cloud-init itself (e.g. runcmd), where waiting for cloud-init
+# to finish would deadlock until the timeout. K2S_INVOKED_FROM_CLOUD_INIT=true forces the decision.
+invoked_from_cloud_init() {
+    [[ "${K2S_INVOKED_FROM_CLOUD_INIT:-}" == true ]] && return 0
+    grep -Eq 'cloud-(init|config|final)\.service' /proc/self/cgroup 2>/dev/null
+}
+
 wait_for_package_work() {
     local max_wait="${1:-300}" deadline=$((SECONDS + ${1:-300})) state busy
+    local -a units=(apt-daily.service apt-daily-upgrade.service)
     command -v fuser >/dev/null || { fail 'fuser is required to inspect package locks'; return 1; }
+    invoked_from_cloud_init || units+=(cloud-final.service)
     while :; do
         busy=false
-        for unit in apt-daily.service apt-daily-upgrade.service cloud-final.service; do
+        for unit in "${units[@]}"; do
             state="$(systemctl show "$unit" --property=ActiveState --value)"
             case "$state" in activating|deactivating) busy=true ;; esac
             if [[ "$unit" != cloud-final.service && "$state" == active ]]; then busy=true; fi
@@ -58,7 +67,9 @@ prepare_node() {
     if [[ "$(systemctl show motd-news.timer --property=LoadState --value)" != not-found ]]; then
         systemctl disable --now motd-news.timer
     fi
-    if command -v cloud-init >/dev/null; then
+    if invoked_from_cloud_init; then
+        log 'Running from cloud-init; not waiting for cloud-init to finish'
+    elif command -v cloud-init >/dev/null; then
         log 'Waiting for cloud-init (maximum 300s)'
         local cloud_init_status=0
         timeout 300 cloud-init status --wait --long || cloud_init_status=$?

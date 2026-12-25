@@ -297,11 +297,28 @@ function Get-NodeRenameLocalIPs {
 
 function Resolve-NodeRenameTarget {
     Param([string] $OldName, [string] $NewName, $Old, $Replacement)
-    $managed = @()
-    $descriptorPath = Get-ClusterDescriptorFilePath
-    if ($descriptorPath -and (Test-Path -LiteralPath $descriptorPath -PathType Leaf)) {
-        $descriptor = Get-Content -LiteralPath $descriptorPath -Raw | ConvertFrom-Json
-        $managed = @($descriptor.nodes | Where-Object { $_.Name -in @($OldName, $NewName) })
+    $managed = @(Get-AllNodeConfigs -SkipCacheSync | Where-Object { $_.Name -in @($OldName, $NewName) })
+    if ($managed.Count -eq 0) {
+        $descriptorPath = Get-ClusterDescriptorFilePath
+        if ($descriptorPath -and (Test-Path -LiteralPath $descriptorPath -PathType Leaf)) {
+            $descriptor = Get-Content -LiteralPath $descriptorPath -Raw | ConvertFrom-Json
+            $managed = @($descriptor.nodes | Where-Object {
+                $entryName = $_.Name
+                if ($entryName -notin @($OldName, $NewName)) { return $false }
+                $live = if ($entryName -eq $OldName) { $Old } else { $Replacement }
+                if (-not $live) { return $true }
+                $entryUid = if ($_.PSObject.Properties['Uid']) { [string]$_.Uid } else { '' }
+                if ([string]::IsNullOrWhiteSpace($entryUid)) { return $true }
+                # A UID-bearing cache entry only describes the same Node object that is still managed
+                $liveManaged = $live.metadata.labels -and $live.metadata.labels.'k2s.io/managed' -eq 'true'
+                return ($liveManaged -and $live.metadata.uid -eq $entryUid)
+            })
+        }
+    }
+    if ($managed.Count -gt 1 -and $Old -and $Replacement -and
+        $Replacement.metadata.annotations -and
+        $Replacement.metadata.annotations.'k2s.io/rename-source-uid' -eq $Old.metadata.uid) {
+        $managed = @($managed | Where-Object { $_.Name -eq $OldName })
     }
     if ($managed.Count -gt 1) { throw '[NodeRename] Both the old and the new name are registered as managed workers' }
     if ($managed.Count -eq 1) {
@@ -758,6 +775,9 @@ fi
             Invoke-NodeRenameKubectl @('annotate', 'node', $OldName, 'flannel.alpha.coreos.com/kube-subnet-manager-') | Out-Null
             Invoke-NodeRenameObject -Object @{ apiVersion = 'v1'; kind = 'DeleteOptions'; preconditions = @{ uid = $old.metadata.uid } } -Arguments @('delete', "--raw=/api/v1/nodes/$OldName")
             Invoke-NodeRenameKubectl @('wait', '--for=delete', "node/$OldName", "--timeout=$(Get-NodeRenameRemainingSeconds)s") | Out-Null
+            if ($target.Kind -eq 'linux') {
+                Remove-CachedNodeConfigEntry -Name $OldName -Uid ([string]$old.metadata.uid)
+            }
         }
         $phase = 'restoring scheduling'
         $saved = $ready.metadata.annotations.'k2s.io/rename-original-unschedulable'

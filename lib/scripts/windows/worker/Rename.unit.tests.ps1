@@ -18,7 +18,9 @@ BeforeAll {
     function Copy-ToRemoteComputerViaSshKey { param($Source, $Target, $UserName, $IpAddress, $ExecutionTimeoutSeconds) }
     function Write-Log { param([Parameter(ValueFromPipeline)] $Message, [switch] $Console) }
     function Get-ClusterDescriptorFilePath {}
+    function Get-AllNodeConfigs { param([switch] $SkipCacheSync) return @() }
     function Update-NodeConfig { param($Name, $Updates) }
+    function Remove-CachedNodeConfigEntry { param($Name, $Uid) }
     function Get-NodeConfig { param($NodeName) }
     function Start-LinuxWorkerNode { param($NodeName, $IpAddress) }
     function Stop-LinuxWorkerNode { param($NodeName) }

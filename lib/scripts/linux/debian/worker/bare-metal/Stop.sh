@@ -42,7 +42,19 @@ done
 [[ ${EUID} -eq 0 ]] || { k2s_log ERROR 'Stopping a node must be run as root (sudo).'; exit 1; }
 
 node_name="${node_name,,}"
-k2s_node_configure_from_config "$config_dir/cluster.json" "$node_name"
+entry="$(k2s_node_config_get "$config_dir/cluster.json" "$node_name")" || exit 1
+read -r cfg_ip cfg_user <<< "$entry"
+if [[ -z ${cfg_ip:-} ]]; then
+  k2s_log ERROR "Node $node_name was not found in the cluster API or $config_dir/cluster.json."
+  exit "$K2S_NODE_EXIT_NOT_FOUND"
+fi
+if [[ -z ${cfg_user:-} ]]; then
+  k2s_log INFO "[NodeStop] Node $node_name ($cfg_ip) has no SSH username configured (k2s.io/ssh-user); skipping remote service stop."
+  exit 0
+fi
+
+k2s_ssh_require_key || exit 1
+k2s_node_configure "$cfg_user" "$cfg_ip" "$(k2s_ssh_private_key)"
 k2s_log INFO "[NodeStop] Stopping worker node $node_name ($K2S_NODE_IP)."
 
 k2s_node_stop_services

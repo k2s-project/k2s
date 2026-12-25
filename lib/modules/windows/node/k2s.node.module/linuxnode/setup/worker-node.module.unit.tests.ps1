@@ -162,7 +162,7 @@ Describe 'Remove-LinuxWorkerNode robustness' -Tag 'unit', 'ci', 'worker-node' {
                 # Arrange: node absent from kubectl, remote cleanup would fail.
                 Mock Write-Log {}
                 Mock Get-NodeConfig { $null }
-                Mock Invoke-Kubectl { [pscustomobject]@{ Output = 'controlplane   Ready   control-plane' } }
+                Mock Invoke-Kubectl { [pscustomobject]@{ Success = $true; Output = '' } }
                 Mock Remove-LinuxNode { throw 'should not be called for absent node' }
                 Mock Remove-KubernetesArtifacts { throw 'node unreachable' }
                 Mock Remove-NodeConfig {}
@@ -189,7 +189,7 @@ Describe 'Remove-LinuxWorkerNode robustness' -Tag 'unit', 'ci', 'worker-node' {
                 # Arrange: node present in kubectl.
                 Mock Write-Log {}
                 Mock Get-NodeConfig { $null }
-                Mock Invoke-Kubectl { [pscustomobject]@{ Output = "controlplane   Ready`nscaleoutbox   Ready   worker" } }
+                Mock Invoke-Kubectl { [pscustomobject]@{ Success = $true; Output = 'node/scaleoutbox' } }
                 Mock Remove-LinuxNode {}
                 Mock Remove-KubernetesArtifacts {}
                 Mock Remove-NodeConfig {}
@@ -215,7 +215,7 @@ Describe 'Remove-LinuxWorkerNode robustness' -Tag 'unit', 'ci', 'worker-node' {
 
                 Mock Write-Log {}
                 Mock Get-NodeConfig { $null }
-                Mock Invoke-Kubectl { [pscustomobject]@{ Output = "controlplane   Ready`nscaleoutbox   Ready   worker" } }
+                Mock Invoke-Kubectl { [pscustomobject]@{ Success = $true; Output = 'node/scaleoutbox' } }
                 Mock Remove-LinuxNode { throw 'cluster removal failed' }
                 Mock Remove-KubernetesArtifacts {}
                 Mock Remove-NodeConfig {}
@@ -230,10 +230,10 @@ Describe 'Remove-LinuxWorkerNode robustness' -Tag 'unit', 'ci', 'worker-node' {
     }
 
     Context 'When the VM link is broken (-SkipRemoteCleanup)' {
-        It 'skips all remote/cluster steps but still clears the config entry' {
+        It 'cleans up the cluster node without remote steps and clears the config entry' {
             InModuleScope $moduleName {
                 function Get-NodeConfig { param([Parameter(ValueFromRemainingArguments)]$Rest) }
-                function Invoke-Kubectl { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+                function Invoke-Kubectl { param([string[]]$Params) }
                 function Remove-LinuxNode { param([Parameter(ValueFromRemainingArguments)]$Rest) }
                 function Remove-KubernetesArtifacts { param([Parameter(ValueFromRemainingArguments)]$Rest) }
                 function Remove-PersistentLinuxWorkerNodeRoutes { param([Parameter(ValueFromRemainingArguments)]$Rest) }
@@ -242,7 +242,8 @@ Describe 'Remove-LinuxWorkerNode robustness' -Tag 'unit', 'ci', 'worker-node' {
                 # Arrange: node is a HOST node but unreachable; any remote call would fail.
                 Mock Write-Log {}
                 Mock Get-NodeConfig { [pscustomobject]@{ NodeType = 'HOST' } }
-                Mock Invoke-Kubectl { throw 'kubectl unreachable' }
+                Mock Invoke-Kubectl { [pscustomobject]@{ Success = $true; Output = '' } }
+                Mock Invoke-Kubectl { [pscustomobject]@{ Success = $true; Output = 'node/scaleoutbox' } } -ParameterFilter { $Params[0] -eq 'get' }
                 Mock Remove-LinuxNode { throw 'should not be called' }
                 Mock Remove-KubernetesArtifacts { throw 'should not be called' }
                 Mock Remove-PersistentLinuxWorkerNodeRoutes { throw 'should not be called' }
@@ -251,12 +252,55 @@ Describe 'Remove-LinuxWorkerNode robustness' -Tag 'unit', 'ci', 'worker-node' {
                 # Act: caller knows the VM link is broken (matches PR #2781 Remove.ps1)
                 Remove-LinuxWorkerNode -NodeName 'scaleoutbox' -UserName 'remote' -IpAddress '172.19.1.100' -SkipRemoteCleanup
 
-                # Assert: no remote/cluster work attempted, but config entry cleared (AC3)
-                Should -Invoke Invoke-Kubectl -Times 0 -Exactly
+                Should -Invoke Invoke-Kubectl -Times 1 -Exactly -ParameterFilter { $Params[0] -eq 'get' }
+                Should -Invoke Invoke-Kubectl -Times 1 -Exactly -ParameterFilter { $Params[0] -eq 'drain' }
+                Should -Invoke Invoke-Kubectl -Times 1 -Exactly -ParameterFilter { $Params[0] -eq 'delete' }
                 Should -Invoke Remove-LinuxNode -Times 0 -Exactly
                 Should -Invoke Remove-KubernetesArtifacts -Times 0 -Exactly
                 Should -Invoke Remove-PersistentLinuxWorkerNodeRoutes -Times 0 -Exactly
                 Should -Invoke Remove-NodeConfig -Times 1 -Exactly -ParameterFilter { $Name -eq 'scaleoutbox' }
+            }
+        }
+    }
+
+    Context 'When Kubernetes API cleanup fails' {
+        It 'preserves node config when the API query fails (skip remote cleanup: <Skip>)' -ForEach @(
+            @{ Skip = $false }
+            @{ Skip = $true }
+        ) {
+            InModuleScope $moduleName -Parameters @{ Skip = $Skip } {
+                param($Skip)
+                function Get-NodeConfig { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+                function Invoke-Kubectl { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+                function Remove-NodeConfig { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+
+                Mock Write-Log {}
+                Mock Get-NodeConfig { $null }
+                Mock Invoke-Kubectl { [pscustomobject]@{ Success = $false; Output = 'API unavailable' } }
+                Mock Remove-NodeConfig {}
+
+                { Remove-LinuxWorkerNode -NodeName 'scaleoutbox' -SkipRemoteCleanup:$Skip } |
+                    Should -Throw '*Failed to query node*API unavailable*'
+                Should -Invoke Remove-NodeConfig -Times 0 -Exactly
+            }
+        }
+
+        It 'preserves node config when cluster-side deletion fails during skipped remote cleanup' {
+            InModuleScope $moduleName {
+                function Get-NodeConfig { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+                function Invoke-Kubectl { param([string[]]$Params) }
+                function Remove-NodeConfig { param([Parameter(ValueFromRemainingArguments)]$Rest) }
+
+                Mock Write-Log {}
+                Mock Get-NodeConfig { $null }
+                Mock Invoke-Kubectl { [pscustomobject]@{ Success = $true; Output = '' } }
+                Mock Invoke-Kubectl { [pscustomobject]@{ Success = $true; Output = 'node/scaleoutbox' } } -ParameterFilter { $Params[0] -eq 'get' }
+                Mock Invoke-Kubectl { [pscustomobject]@{ Success = $false; Output = 'delete failed' } } -ParameterFilter { $Params[0] -eq 'delete' }
+                Mock Remove-NodeConfig {}
+
+                { Remove-LinuxWorkerNode -NodeName 'scaleoutbox' -SkipRemoteCleanup } |
+                    Should -Throw '*Failed to delete node*delete failed*'
+                Should -Invoke Remove-NodeConfig -Times 0 -Exactly
             }
         }
     }

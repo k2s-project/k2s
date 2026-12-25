@@ -1179,37 +1179,42 @@ function Add-VfpRoute {
         [UInt32]$Priority = 0
     )
 
+    # Hold the vfprules.json lock for the whole read-modify-write; the nodereconciler service
+    # (internal/windows/nodereconciler) updates the same file under the same '<file>.lock'.
     $vfpFilePath = Get-VfpRulesFilePath
-    $json = Get-JsonContent -FilePath $vfpFilePath
-    if (-Not $json) { return }
+    Invoke-WithFileLock -FilePath $vfpFilePath -ScriptBlock {
+        $json = Get-JsonContent -FilePath $vfpFilePath
+        if (-Not $json) { return }
 
-    $existingRoute = $json.routes | Where-Object { $_.name -eq $Name }
-    if ($existingRoute) {
-        Write-Log "[WARN] A VFP route with the name '$Name' already exists."
-        return
+        $existingRoute = $json.routes | Where-Object { $_.name -eq $Name }
+        if ($existingRoute) {
+            Write-Log "[WARN] A VFP route with the name '$Name' already exists."
+            return
+        }
+
+        # Get the highest existing priority
+        $maxPriority = ($json.routes | Measure-Object -Property priority -Maximum).Maximum
+        $routePriority = $Priority
+        if (-Not $routePriority -or $routePriority -le $maxPriority) {
+            $routePriority = $maxPriority + 1
+        }
+
+        Write-Log 'Adding new VFP route:'
+        Write-Log "  Name: $Name"
+        Write-Log "  Subnet: $Subnet"
+        Write-Log "  Gateway: $Gateway"
+        Write-Log "  Priority: $routePriority"
+
+        $newRoute = @{
+            name     = $Name
+            subnet   = $Subnet
+            gateway  = $Gateway
+            priority = "$routePriority"
+        }
+        $json.routes += $newRoute
+        Save-JsonContent -JsonObject $json -FilePath $vfpFilePath
+        Write-Log "VFP Route '$Name' added successfully."
     }
-
-    # Get the highest existing priority
-    $maxPriority = ($json.routes | Measure-Object -Property priority -Maximum).Maximum
-    if (-Not $Priority -or $Priority -le $maxPriority) {
-        $Priority = $maxPriority + 1
-    }
-
-    Write-Log 'Adding new VFP route:'
-    Write-Log "  Name: $Name"
-    Write-Log "  Subnet: $Subnet"
-    Write-Log "  Gateway: $Gateway"
-    Write-Log "  Priority: $Priority"
-
-    $newRoute = @{
-        name     = $Name
-        subnet   = $Subnet
-        gateway  = $Gateway
-        priority = "$Priority"
-    }
-    $json.routes += $newRoute
-    Save-JsonContent -JsonObject $json -FilePath $vfpFilePath
-    Write-Log "VFP Route '$Name' added successfully."
 }
 
 function Remove-VfpRoute {
@@ -1217,18 +1222,20 @@ function Remove-VfpRoute {
         [string]$Name
     )
     $vfpFilePath = Get-VfpRulesFilePath
-    $json = Get-JsonContent -FilePath $vfpFilePath
-    if (-Not $json) { return }
+    Invoke-WithFileLock -FilePath $vfpFilePath -ScriptBlock {
+        $json = Get-JsonContent -FilePath $vfpFilePath
+        if (-Not $json) { return }
 
-    $routeToRemove = $json.routes | Where-Object { $_.name -eq $Name }
-    if (-Not $routeToRemove) {
-        Write-Log "No VFP route found with the name '$Name'."
-        return
+        $routeToRemove = $json.routes | Where-Object { $_.name -eq $Name }
+        if (-Not $routeToRemove) {
+            Write-Log "No VFP route found with the name '$Name'."
+            return
+        }
+
+        $json.routes = @($json.routes | Where-Object { $_.name -ne $Name })
+        Save-JsonContent -JsonObject $json -FilePath $vfpFilePath
+        Write-Log "VFP Route '$Name' removed successfully."
     }
-
-    $json.routes = $json.routes | Where-Object { $_.name -ne $Name }
-    Save-JsonContent -JsonObject $json -FilePath $vfpFilePath
-    Write-Log "VFP Route '$Name' removed successfully."
 }
 
 function Get-VirtualSwitchName {

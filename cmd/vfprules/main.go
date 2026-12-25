@@ -330,9 +330,8 @@ func getVfpRoutes() (*VfpRoutes, error) {
 }
 
 func addVfpRulesWithVfpCtrlExe(portid string, port string, vfpRoutes *VfpRoutes, logDir string) error {
-	// open file for adding commands
 	filename := filepath.Join(logDir, "vfp-rules-"+portid+".cmd")
-	fileCmds, errCmds := os.OpenFile(filename, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	fileCmds, errCmds := os.OpenFile(filename, os.O_TRUNC|os.O_CREATE|os.O_WRONLY, 0644)
 	if errCmds != nil {
 		log.Fatalf("AddVfpRulesWithVfpCtrlExe: Failed creating file: %s", errCmds)
 		return errCmds

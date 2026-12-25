@@ -121,13 +121,15 @@ else {
 
 # Clean up logging directory and sysctl config on all Linux worker nodes
 if ($DeleteImages) {
-    $clusterDescriptor = Get-JsonContent -FilePath (Get-ClusterDescriptorFilePath)
-    if ($clusterDescriptor -and $clusterDescriptor.nodes) {
-        @($clusterDescriptor.nodes) | Where-Object { $_.OS -eq 'linux' -and $_.Role -eq 'worker' } | ForEach-Object {
-            Write-Log "[Logging] Removing /logging on worker node $($_.Name) ($($_.IpAddress))" -Console
-            (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo rm -rf /logging' -IpAddress $_.IpAddress -UserName $_.Username -Timeout 2).Output | Write-Log
-            (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo rm -f /etc/sysctl.d/99-opensearch.conf' -IpAddress $_.IpAddress -UserName $_.Username -Timeout 2).Output | Write-Log
+    $workerNodes = @(Get-AllNodeConfigs | Where-Object { $_.OS -eq 'linux' -and $_.Role -eq 'worker' })
+    foreach ($workerNode in $workerNodes) {
+        if ([string]::IsNullOrWhiteSpace($workerNode.Username) -or [string]::IsNullOrWhiteSpace($workerNode.IpAddress)) {
+            Write-Log "[Logging] Skipping remote /logging cleanup on worker node $($workerNode.Name) (no SSH credentials configured)"
+            continue
         }
+        Write-Log "[Logging] Removing /logging on worker node $($workerNode.Name) ($($workerNode.IpAddress))" -Console
+        (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo rm -rf /logging' -IpAddress $workerNode.IpAddress -UserName $workerNode.Username -Timeout 2).Output | Write-Log
+        (Invoke-CmdOnVmViaSSHKey -CmdToExecute 'sudo rm -f /etc/sysctl.d/99-opensearch.conf' -IpAddress $workerNode.IpAddress -UserName $workerNode.Username -Timeout 2).Output | Write-Log
     }
 }
 

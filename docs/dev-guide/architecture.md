@@ -86,6 +86,25 @@ Linux host support is experimental: the Linux provider registry prints an `[EXPE
 - **Dual-platform host support** — the same CLI source is built for each platform via Go build tags (`k2s.exe` on Windows, `k2s` on Linux). Platform differences are encapsulated in the [Provider Architecture](#provider-architecture).
 - **Provider abstraction** — command handlers are platform-agnostic; all platform-specific logic lives behind provider interfaces (see below).
 
+### Worker Node Networking on a Windows Host
+
+For each additional worker node, the Windows host needs four pieces of node-specific state: IPv4 forwarding on the interface towards the node, a persistent static route (`route -p`) to the node's pod CIDR via the node IP, a VFP route named after the node in `bin\cni\vfprules.json` (applied to the `cbr0` HNS endpoints), and removal of a conflicting `Loopbackk2s` route for that pod CIDR. Who writes them:
+
+| Writer | When | Scope |
+|--------|------|-------|
+| PowerShell lifecycle (`k2s node add/remove/start/stop`, `worker-node.module.psm1`) | When the command runs | The node the command is about |
+| `nodereconciler` service (`internal/windows/nodereconciler`) | Continuously, from the Kubernetes API | Every `Node` labeled `k2s.io/managed=true`, including self-joined nodes that no `k2s` command has seen |
+
+Both writers are idempotent and may touch the same node. They share one lock on `vfprules.json` (`<file>.lock`), so the read-modify-write of the file never interleaves. The reconciler also refreshes the `cluster.json` cache. It programs only the Windows host. Routes on the Linux nodes belong to Flannel (host-gateway mode) and, for nodes outside the control-plane network, to `k2s-routes.service`, which `k2s node add` and `join-k2s-node.sh` install. The reconciler is a route programmer, not a policy engine: it does not inspect or filter pod traffic.
+
+The Kubernetes API is the source of truth:
+
+- A node without the managed label is ignored. The routes and VFP rules of the installation itself (for example `PA_ROUTE_k2s_1`) are never touched.
+- A node with the annotation `k2s.io/stopped=true` loses its route and VFP rule but is still known. They are programmed again when the annotation is removed.
+- A deleted node loses its host networking, but its `cluster.json` entry stays until `k2s node remove` succeeds, so that command still finds the SSH details.
+- The reconciler lists all managed nodes when it starts and repairs out-of-band changes (for example a removed route) on every resync (60 seconds by default).
+- A node that was deleted while the service was not running leaves nothing behind: after the first successful list, the reconciler removes the host networking of every `cluster.json` entry for which the API answers NotFound. A node that still exists without the label (not yet migrated) is kept, and nothing is removed while the API cannot be listed.
+
 ### Hosting Variants
 
 | Variant | `kind` | Host OS | Worker VM | Use Case |
@@ -229,6 +248,7 @@ The following operations are **not yet available** on Linux hosts and return an 
 | **yaml2json.exe** | `cmd/yaml2json/` | `bin/` | Converts YAML to JSON. Used internally by scripts that need JSON input from YAML sources. |
 | **zap.exe** | `cmd/zap/` | `bin/` | Forcefully removes directories that Windows file locks prevent from being deleted (used by `k2s image reset-win-storage --force-zap`). |
 | **vfprules.exe** | `cmd/vfprules/` | `bin/cni/` | Manages Virtual Filtering Platform (VFP) rules on the `cbr0` Hyper-V external switch. Routes pod and service traffic between the host and the Linux VM. |
+| **nodereconciler.exe** | `cmd/nodereconciler/` | `bin/` | Watches Kubernetes `Node` objects labeled `k2s.io/managed=true` and reconciles Windows host IPv4 forwarding, `Loopbackk2s` conflict cleanup, static routes, VFP rules, and `cluster.json` cache for self-joined and managed worker nodes. |
 | **bridge.exe** | `cmd/bridge/` | `bin/cni/` | Windows CNI bridge plugin (based on Microsoft's windows-container-networking). Creates the `cbr0` bridge for pod networking on the Windows worker. |
 | **l4proxy.exe** | `cmd/l4proxy/` | `bin/cni/` | Layer 4 (TCP/UDP) proxy used in CNI networking for forwarding traffic between network namespaces. |
 | **cplauncher.exe** | `cmd/cplauncher/` | `bin/cni/` | Compartment Launcher — starts Windows processes inside a specific network compartment, enabling Linkerd service mesh on Windows. Resolves compartments from Kubernetes pod labels and optionally injects a DLL for per-thread compartment switching. |

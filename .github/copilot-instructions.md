@@ -43,7 +43,7 @@ The repository delivers:
 All Go code is a single module (`github.com/k2s-project/k2s`, see `go.mod`) rooted at the repository root — there is no separate `k2s/` source folder.
 
 - `cmd/k2s/` CLI: `main.go`, commands in `cmd/k2s/cmd/<command>/` (addons, image, install, node, start, status, stop, system, uninstall, version), shared command code in `cmd/k2s/cmd/common/`, logging in `cmd/k2s/utils/logging/`.
-- `cmd/<tool>/` supporting executables (`httpproxy`, `vfprules`, `bridge`, `l4proxy`, `cplauncher`, `devgon`, `cloudinitisobuilder`, `yaml2json`, `zap`) and container-image components (`pause`, `login`, `clusterip-webhook`, `linkerdinit`, `linkerdproxyidentity`).
+- `cmd/<tool>/` supporting executables (`httpproxy`, `vfprules`, `nodereconciler`, `bridge`, `l4proxy`, `cplauncher`, `devgon`, `cloudinitisobuilder`, `yaml2json`, `zap`) and container-image components (`pause`, `login`, `clusterip-webhook`, `linkerdinit`, `linkerdproxyidentity`).
 - `internal/` shared Go packages (see `internal/README.md`):
   - `provider/` platform-agnostic interfaces + build-tagged `*_windows.go` / `*_linux.go` implementations.
   - `core/`, `contracts/` domain logic and shared models; `providers/` adapters (`powershell`, `bash`, `kubectl`, `k8s`, `ssh`, `kubeconfig`, `http`, `acl`, `osusers`).
@@ -198,7 +198,7 @@ Mirror existing variables and caching patterns when modifying workflows.
 ## 14. Typical Commands (Local Dev)
 
 - **After a fresh clone (mandatory)**: Go-built binaries are not committed.
-  - Windows: `bgow` builds all 10 Windows executables (`k2s.exe` to the root, tools to `bin/` and `bin/cni/`).
+  - Windows: `bgow` builds all 11 Windows executables (`k2s.exe` to the root, tools to `bin/` and `bin/cni/`).
   - Linux: `./build.sh` or `make build` builds `k2s` plus `cloudinitisobuilder`, `httpproxy`, `yaml2json` and a pinned `dnsproxy` into `bin/` — no PowerShell needed.
 - Single build: `bgo` (k2s.exe only) or `bgo -ProjectDir "cmd\<tool>" -ExeOutDir "bin"`; cross-compile for Linux from Windows with `bgol`.
 - Verify both targets: `GOOS=windows go build ./cmd/k2s` and `GOOS=linux go build ./cmd/k2s`.

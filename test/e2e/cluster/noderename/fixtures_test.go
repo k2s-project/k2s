@@ -6,6 +6,7 @@ package noderename
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -87,11 +88,11 @@ func TestDescriptorFixturesPreserveUnknownFields(t *testing.T) {
 		if bom {
 			input = append([]byte{0xef, 0xbb, 0xbf}, original...)
 		}
-		renamed, err := renamedDescriptor(input, "old", "new")
+		renamed, err := renamedDescriptor(input, "old", "new", "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		restored, err := renamedDescriptor(renamed, "new", "old")
+		restored, err := renamedDescriptor(renamed, "new", "old", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -104,6 +105,17 @@ func TestDescriptorFixturesPreserveUnknownFields(t *testing.T) {
 		}
 		if !reflect.DeepEqual(before, after) {
 			t.Fatalf("descriptor round trip lost fields: %s", restored)
+		}
+		withUID, err := renamedDescriptor(input, "old", "new", "new-uid-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var renamedCfg clusterconfig.Cluster
+		if err := json.Unmarshal(withUID, &renamedCfg); err != nil {
+			t.Fatal(err)
+		}
+		if len(renamedCfg.Nodes) != 1 || renamedCfg.Nodes[0].Name != "new" || renamedCfg.Nodes[0].Uid != "new-uid-1" || renamedCfg.Nodes[0].VmName != "unchanged-hyperv-name" {
+			t.Fatalf("unexpected renamed descriptor with UID: %s", withUID)
 		}
 		modified, err := appendUnsupportedWorker(input, "unsupported")
 		if err != nil {
@@ -119,13 +131,69 @@ func TestDescriptorFixturesPreserveUnknownFields(t *testing.T) {
 	}
 }
 
+func TestDescriptorFixturesTrackRetiredUIDs(t *testing.T) {
+	removedOf := func(data []byte) []string {
+		var config clusterconfig.Cluster
+		if err := json.Unmarshal(data, &config); err != nil {
+			t.Fatal(err)
+		}
+		return config.RemovedUids
+	}
+
+	t.Run("appends the retired UIDs after the existing ones without duplicates", func(t *testing.T) {
+		input := []byte(`{"nodes":[{"Name":"old"}],"removedUids":["earlier"]}`)
+
+		renamed, err := renamedDescriptor(input, "old", "new", "new-uid", "retired-1", "earlier", " ", "retired-2")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := removedOf(renamed); !reflect.DeepEqual(got, []string{"earlier", "retired-1", "retired-2"}) {
+			t.Fatalf("unexpected removedUids: %v", got)
+		}
+	})
+
+	t.Run("adds no removedUids without a retired UID", func(t *testing.T) {
+		renamed, err := renamedDescriptor([]byte(`{"nodes":[{"Name":"old"}]}`), "old", "new", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if strings.Contains(string(renamed), "removedUids") {
+			t.Fatalf("unexpected removedUids: %s", renamed)
+		}
+	})
+
+	t.Run("keeps the newest 50 UIDs", func(t *testing.T) {
+		var existing []string
+		for i := range 50 {
+			existing = append(existing, fmt.Sprintf("uid-%d", i))
+		}
+		encoded, err := json.Marshal(existing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := []byte(`{"nodes":[{"Name":"old"}],"removedUids":` + string(encoded) + `}`)
+
+		renamed, err := renamedDescriptor(input, "old", "new", "", "newest")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got := removedOf(renamed)
+		if len(got) != 50 || got[0] != "uid-1" || got[49] != "newest" {
+			t.Fatalf("unexpected removedUids: %v", got)
+		}
+	})
+}
+
 func TestDescriptorFixturesRejectAmbiguousInput(t *testing.T) {
 	for _, input := range []string{
 		`invalid`, `{}`, `{"nodes":{}}`, `{"nodes":[{"Name":12}]}`,
 		`{"nodes":[{"Name":"other"}]}`,
 		`{"nodes":[{"Name":"old"},{"Name":"old"}]}`,
 	} {
-		if _, err := renamedDescriptor([]byte(input), "old", "new"); err == nil {
+		if _, err := renamedDescriptor([]byte(input), "old", "new", ""); err == nil {
 			t.Fatalf("accepted invalid or ambiguous descriptor: %s", input)
 		}
 	}

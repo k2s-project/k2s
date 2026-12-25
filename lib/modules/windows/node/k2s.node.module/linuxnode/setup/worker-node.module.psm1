@@ -377,6 +377,10 @@ function Add-LinuxWorkerNode {
         $k8sFormattedNodeName = $NodeName.ToLower()
         Join-LinuxNode -NodeName $k8sFormattedNodeName.ToLower() -NodeUserName $UserName -NodeIpAddress $IpAddress -PreStepHook $doBeforeJoining
 
+        if (-not (Set-K8sNodeMetadata -Name $k8sFormattedNodeName -NodeType $NodeType -Username $UserName -VmName $VmName -Proxy $Proxy)) {
+            Write-Log "[WARN] Could not apply the K2s managed label and metadata to node '$k8sFormattedNodeName'. The node reconciler ignores it until the metadata is applied again (it is retried on the next start)." -Console
+        }
+
         # For bare-metal (HOST) nodes, create persistent routes so they survive reboots
         if ($NodeType -eq 'HOST') {
             Add-PersistentLinuxWorkerNodeRoutes -UserName $UserName -IpAddress $IpAddress -WindowsHostIpAddress $WindowsHostIpAddress
@@ -409,8 +413,8 @@ function Add-LinuxWorkerNode {
 function Remove-LinuxWorkerNode {
     Param(
         [string] $NodeName = $(throw 'Argument missing: NodeName'),
-        [string] $UserName = $(throw 'Argument missing: UserName'),
-        [string] $IpAddress = $(throw 'Argument missing: IpAddress'),
+        [string] $UserName = '',
+        [string] $IpAddress = '',
         [string] $AdditionalHooksDir = '',
         [switch] $SkipRemoteCleanup
     )
@@ -419,7 +423,7 @@ function Remove-LinuxWorkerNode {
     # Remove persistent routes service only for bare-metal (HOST) nodes.
     # Skipped when the node/VM is unreachable (SkipRemoteCleanup).
     $nodeConfig = Get-NodeConfig -NodeName $NodeName
-    if (-not $SkipRemoteCleanup -and $null -ne $nodeConfig -and $nodeConfig.NodeType -eq 'HOST') {
+    if (-not $SkipRemoteCleanup -and $null -ne $nodeConfig -and $nodeConfig.NodeType -eq 'HOST' -and -not [string]::IsNullOrWhiteSpace($UserName) -and -not [string]::IsNullOrWhiteSpace($IpAddress)) {
         Remove-PersistentLinuxWorkerNodeRoutes -UserName $UserName -IpAddress $IpAddress
     }
 
@@ -430,12 +434,28 @@ function Remove-LinuxWorkerNode {
     $k8sFormattedNodeName = $NodeName.ToLower()
     # Best-effort: an orphaned/unreachable node must not block config removal (#2789).
     if ($SkipRemoteCleanup) {
-        Write-Log "SkipRemoteCleanup set (node/VM unreachable) - performing cluster-side config cleanup only for '$NodeName'" -Console
+        Write-Log "[NodeRemove] SkipRemoteCleanup set (node/VM unreachable or no SSH credentials) - performing cluster-side cleanup only for '$NodeName'" -Console
+        $getNodeResult = Invoke-Kubectl -Params @('get', 'node', $k8sFormattedNodeName, '--ignore-not-found', '-o', 'name')
+        if (-not $getNodeResult.Success) {
+            throw "[NodeRemove] Failed to query node '$k8sFormattedNodeName' from Kubernetes API: $($getNodeResult.Output)"
+        }
+        if (-not [string]::IsNullOrWhiteSpace(($getNodeResult.Output -join ''))) {
+            (Invoke-Kubectl -Params @('drain', $k8sFormattedNodeName, '--ignore-daemonsets', '--delete-emptydir-data', '--force', '--timeout=30s')).Output | Write-Log
+            $deleteResult = Invoke-Kubectl -Params @('delete', 'node', $k8sFormattedNodeName, '--ignore-not-found')
+            $deleteResult.Output | Write-Log
+            if (-not $deleteResult.Success) {
+                throw "[NodeRemove] Failed to delete node '$k8sFormattedNodeName' from Kubernetes API: $($deleteResult.Output)"
+            }
+            Write-Log "[NodeRemove] Removed node '$k8sFormattedNodeName' from Kubernetes API" -Console
+        }
     }
     else {
         try {
-            $clusterState = (Invoke-Kubectl -Params @('get', 'nodes', '-o', 'wide')).Output
-            if ($clusterState -match $k8sFormattedNodeName) {
+            $getNodeResult = Invoke-Kubectl -Params @('get', 'node', $k8sFormattedNodeName, '--ignore-not-found', '-o', 'name')
+            if (-not $getNodeResult.Success) {
+                throw "[NodeRemove] Failed to query node '$k8sFormattedNodeName' from Kubernetes API: $($getNodeResult.Output)"
+            }
+            if (-not [string]::IsNullOrWhiteSpace(($getNodeResult.Output -join ''))) {
                 Remove-LinuxNode -NodeName $k8sFormattedNodeName -NodeUserName $UserName -NodeIpAddress $IpAddress -PostStepHook $doAfterRemoving
                 Write-Log "Removed node from the cluster" -Console
             } else {
@@ -486,6 +506,7 @@ function Start-LinuxWorkerNode {
         }
     }
 
+    [void](Set-K8sNodeStoppedAnnotation -Name $NodeName -Stopped:$false)
     $clusterCIDRWorker = Get-ClusterCIDRWorker -NodeName $NodeName -ObtainCIDR:$ObtainCIDR
     Add-RouteToLinuxWorkerNode -NodeName $NodeName -IpAddress $IpAddress -ClusterCIDRWorker $clusterCIDRWorker
     Add-WorkerVFPRoute -NodeName $NodeName -ClusterCIDRWorker $clusterCIDRWorker
@@ -512,6 +533,7 @@ function Stop-LinuxWorkerNode {
 
     )
 
+    [void](Set-K8sNodeStoppedAnnotation -Name $NodeName -Stopped:$true)
     $clusterCIDRWorker = Get-ClusterCIDRWorker -NodeName $NodeName
     Remove-RouteToLinuxWorkerNode -NodeName $NodeName -ClusterCIDRWorker $clusterCIDRWorker
     Remove-VfpRoute -Name $NodeName

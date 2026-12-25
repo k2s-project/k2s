@@ -87,6 +87,20 @@ var _ = Describe("linuxNodeProvider", Label("unit"), func() {
 
 			Expect(p.Remove(NodeRemoveConfig{})).To(MatchError(ContainSubstring("--name")))
 		})
+
+		It("forwards optional fallback IP address and username to Remove.sh", func() {
+			installDir := installFakeNodeScript("Remove.sh", 0)
+			argsFile := filepath.Join(GinkgoT().TempDir(), "args")
+			script := filepath.Join(installDir, "lib", "scripts", "linux", "debian", "worker", "bare-metal", "Remove.sh")
+			Expect(os.WriteFile(script, []byte(`printf '%s ' "$@" > "`+argsFile+`"`), 0o600)).To(Succeed())
+			p := &linuxNodeProvider{installDir: installDir, configDir: "/var/lib/k2s"}
+
+			Expect(p.Remove(NodeRemoveConfig{NodeName: "worker1", IpAddress: "10.10.0.20", UserName: "debian"})).To(Succeed())
+
+			args, err := os.ReadFile(argsFile)
+			Expect(err).ToNot(HaveOccurred())
+			Expect(strings.TrimSpace(string(args))).To(Equal("--name worker1 --ip-address 10.10.0.20 --user debian --install-dir " + installDir + " --config-dir /var/lib/k2s"))
+		})
 	})
 
 	Describe("Start and Stop", func() {

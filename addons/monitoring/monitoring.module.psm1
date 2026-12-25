@@ -19,33 +19,73 @@ function Get-WindowsExporterManifestDir {
 
 <#
 .DESCRIPTION
-Deletes the Prometheus and Alertmanager custom resources while the operator is still running.
-If the operator does not remove them in time, this function will remove their finalizers to ensure deletion.
+Deletes monitoring custom resources while the operator is still running.
+If the operator does not remove them in time, this function removes their finalizers to ensure deletion.
 #>
-function Remove-MonitoringWorkloadResources {
+function Remove-MonitoringCustomResources {
     param (
         [Parameter(Mandatory = $false)]
         [int] $TimeoutSeconds = 120
     )
 
-    $kinds = 'prometheus', 'alertmanager'
+    $kinds = 'alertmanagerconfigs', 'podmonitors', 'probes', 'prometheusrules', 'scrapeconfigs', 'servicemonitors', 'prometheus', 'alertmanager'
+    $selector = 'app.kubernetes.io/instance=kube-prometheus-stack'
+    $statusCleanupFinalizer = 'monitoring.coreos.com/status-cleanup'
 
-    $result = Invoke-Kubectl -Params 'delete', ($kinds -join ','), '--all', '-n', 'monitoring', '--ignore-not-found', '--wait=true', "--timeout=$($TimeoutSeconds)s"
-    if ($result.Success) {
+    $result = Invoke-Kubectl -Params 'delete', ($kinds -join ','), '-l', $selector, '-n', 'monitoring', '--ignore-not-found', '--wait=true', "--timeout=$($TimeoutSeconds)s"
+    $remaining = Invoke-Kubectl -Params 'get', ($kinds -join ','), '-l', $selector, '-n', 'monitoring', '-o', 'name', '--ignore-not-found'
+    if (-not $remaining.Success) {
+        throw "[Monitoring] Failed to verify custom resource deletion: $($remaining.Output)"
+    }
+
+    $remainingNames = @($remaining.Output) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    if ($result.Success -and $remainingNames.Count -eq 0) {
         return
     }
 
-    Write-Log "[Monitoring] Prometheus/Alertmanager were not removed by the operator in time, removing finalizers: $($result.Output)" -Console
+    Write-Log "[Monitoring] Custom resources were not removed by the operator in time, removing finalizers: $($result.Output)" -Console
 
-    foreach ($kind in $kinds) {
-        $names = Invoke-Kubectl -Params 'get', $kind, '-n', 'monitoring', '-o', 'name', '--ignore-not-found'
-        if (-not $names.Success) {
+    foreach ($name in $remainingNames) {
+        $resource = Invoke-Kubectl -Params 'get', $name, '-n', 'monitoring', '-o', 'json'
+        if (-not $resource.Success) {
+            throw "[Monitoring] Failed to inspect finalizers for '$name': $($resource.Output)"
+        }
+
+        try {
+            $resourceObject = ($resource.Output -join [Environment]::NewLine) | ConvertFrom-Json -ErrorAction Stop
+        }
+        catch {
+            throw "[Monitoring] Failed to parse finalizers for '$name': $($_.Exception.Message)"
+        }
+
+        $finalizers = @($resourceObject.metadata.finalizers)
+        if ($finalizers -notcontains $statusCleanupFinalizer) {
             continue
         }
 
-        foreach ($name in @($names.Output) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) {
-            (Invoke-Kubectl -Params 'patch', "$name", '-n', 'monitoring', '--type=merge', '-p', '{"metadata":{"finalizers":null}}').Output | Write-Log
+        $preservedFinalizers = @($finalizers | Where-Object { $_ -ne $statusCleanupFinalizer })
+        $finalizerValue = $null
+        if ($preservedFinalizers.Count -gt 0) {
+            $finalizerValue = [object[]]$preservedFinalizers
         }
+        $patchBody = @{metadata = @{finalizers = $finalizerValue }} | ConvertTo-Json -Compress
+        $patch = Invoke-Kubectl -Params 'patch', $name, '-n', 'monitoring', '--type=merge', '-p', $patchBody
+        if (-not $patch.Success) {
+            throw "[Monitoring] Failed to remove the status cleanup finalizer from '$name': $($patch.Output)"
+        }
+        $patch.Output | Write-Log
+    }
+
+    [void](Invoke-Kubectl -Params 'wait', '--for=delete', ($kinds -join ','), '-l', $selector, '-n', 'monitoring', '--timeout=30s')
+
+    $remaining = Invoke-Kubectl -Params 'get', ($kinds -join ','), '-l', $selector, '-n', 'monitoring', '-o', 'name', '--ignore-not-found'
+    if (-not $remaining.Success) {
+        throw "[Monitoring] Failed to verify custom resource deletion after finalizer cleanup: $($remaining.Output)"
+    }
+
+    $remainingNames = @($remaining.Output) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    if ($remainingNames.Count -gt 0) {
+        throw "[Monitoring] Custom resources remain after finalizer cleanup: $($remainingNames -join ', ')"
     }
 }
 

@@ -62,7 +62,7 @@ $manifestsPath = "$PSScriptRoot\manifests\monitoring"
 Write-Log 'Uninstalling Kube Prometheus Stack' -Console
 Remove-IngressForTraefik -Addon ([pscustomobject] @{Name = 'monitoring' })
 Remove-IngressForNginx -Addon ([pscustomobject] @{Name = 'monitoring' })
-Remove-MonitoringWorkloadResources
+Remove-MonitoringCustomResources
 (Invoke-Kubectl -Params 'delete', '-k', $manifestsPath).Output | Write-Log
 (Invoke-Kubectl -Params 'delete', '-f', "$manifestsPath\crds").Output | Write-Log
 (Invoke-Kubectl -Params 'delete', '-f', "$manifestsPath\namespace.yaml").Output | Write-Log

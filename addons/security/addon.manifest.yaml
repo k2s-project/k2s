@@ -36,7 +36,7 @@ spec:
           additionalImages:
             - ghcr.io/k2s-project/linkerd/k2s-proxy:edge-26.6.3
           curl:
-            - url: https://github.com/cert-manager/cmctl/releases/download/v2.6.2/cmctl_windows_amd64.exe
+            - url: https://github.com/cert-manager/cmctl/releases/download/v2.7.0/cmctl_windows_amd64.exe
               destination: bin\cmctl.exe
             - url: https://github.com/kyverno/kyverno/releases/download/v1.20.0/kyverno-cli_v1.20.0_windows_x86_64.zip
               destination: bin\kyverno.exe

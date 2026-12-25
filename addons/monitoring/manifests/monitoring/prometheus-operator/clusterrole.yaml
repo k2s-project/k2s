@@ -96,3 +96,70 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - "events.k8s.io"
+  resources:
+  - "events"
+  verbs:
+  - "create"
+  - "patch"
+- apiGroups:
+  - "monitoring.coreos.com"
+  resources:
+  - "alertmanagerconfigs/status"
+  verbs:
+  - "create"
+  - "delete"
+  - "patch"
+  - "update"
+- apiGroups:
+  - "monitoring.coreos.com"
+  resources:
+  - "podmonitors/status"
+  verbs:
+  - "create"
+  - "delete"
+  - "patch"
+  - "update"
+- apiGroups:
+  - "monitoring.coreos.com"
+  resources:
+  - "probes/status"
+  verbs:
+  - "create"
+  - "delete"
+  - "patch"
+  - "update"
+- apiGroups:
+  - "monitoring.coreos.com"
+  resources:
+  - "prometheusrules/status"
+  verbs:
+  - "create"
+  - "delete"
+  - "patch"
+  - "update"
+- apiGroups:
+  - "monitoring.coreos.com"
+  resources:
+  - "scrapeconfigs/status"
+  verbs:
+  - "create"
+  - "delete"
+  - "patch"
+  - "update"
+- apiGroups:
+  - "monitoring.coreos.com"
+  resources:
+  - "servicemonitors/status"
+  verbs:
+  - "create"
+  - "delete"
+  - "patch"
+  - "update"
+- apiGroups:
+  - "storage.k8s.io"
+  resources:
+  - "storageclasses"
+  verbs:
+  - "get"

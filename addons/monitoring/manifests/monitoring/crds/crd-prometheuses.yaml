@@ -13998,7 +13998,7 @@ spec:
                 description: |-
                   walCompression defines the compression of the write-ahead log (WAL) using Snappy.
 
-                  WAL compression is enabled by default for Prometheus >= 2.20.0
+                  WAL compression is enabled by default for Prometheus >= 2.20.1
 
                   Requires Prometheus v2.11.0 and above.
                 type: boolean

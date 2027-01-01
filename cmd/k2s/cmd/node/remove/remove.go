@@ -24,6 +24,10 @@ import (
 const (
 	MachineName          = "name"
 	MachineNameFlagUsage = "Hostname of the node"
+	IpAddressFlag        = "ip-addr"
+	IpAddressFlagUsage   = "Optional IP address of the node (fallback when the Node object was already deleted)"
+	UserNameFlag         = "username"
+	UserNameFlagUsage    = "Optional SSH username for remote cleanup (fallback when the Node object was already deleted)"
 )
 
 func NewCmd() *cobra.Command {
@@ -32,10 +36,15 @@ func NewCmd() *cobra.Command {
 		Short: "Remove a node from the cluster",
 		Long:  "Removes a node from a K2s cluster",
 		Example: `  # Remove a worker node by its hostname
-  k2s node remove --name worker-node-1`,
+  k2s node remove --name worker-node-1
+
+  # Remove an orphaned worker node with explicit SSH details
+  k2s node remove --name worker-node-1 --ip-addr 192.168.1.50 --username remote`,
 		RunE: removeNode,
 	}
 	cmd.Flags().StringP(MachineName, "m", "", MachineNameFlagUsage)
+	cmd.Flags().StringP(IpAddressFlag, "i", "", IpAddressFlagUsage)
+	cmd.Flags().StringP(UserNameFlag, "u", "", UserNameFlagUsage)
 	cmd.MarkFlagsOneRequired(MachineName)
 
 	cmd.Flags().SortFlags = false
@@ -81,11 +90,15 @@ func removeNode(ccmd *cobra.Command, args []string) error {
 	}
 
 	machineName := ccmd.Flags().Lookup(MachineName).Value.String()
+	ipAddress := ccmd.Flags().Lookup(IpAddressFlag).Value.String()
+	userName := ccmd.Flags().Lookup(UserNameFlag).Value.String()
 
 	pterm.Printfln("🤖 Removing node from K2s cluster")
 
 	if err := context.Providers().Node.Remove(provider.NodeRemoveConfig{
 		NodeName:   machineName,
+		IpAddress:  ipAddress,
+		UserName:   userName,
 		ShowOutput: outputFlag,
 	}); err != nil {
 		return err

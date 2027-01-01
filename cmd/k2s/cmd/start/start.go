@@ -192,13 +192,13 @@ func printStartBanner(targetNodeName string) {
 	pterm.Printfln("🤖 Starting K2s on %s", utils.Platform())
 }
 
-func startNodeByName(context *common.CmdContext, flags *pflag.FlagSet, nodeName string) error {
-	clusterConfig, err := cc.Read(context.Config().Host().K2sSetupConfigDir())
+func startNodeByName(cmdCtx *common.CmdContext, flags *pflag.FlagSet, nodeName string) error {
+	clusterConfig, err := common.ReadClusterConfig(cmdCtx)
 	if err != nil {
 		return err
 	}
 
-	if clusterConfig == nil {
+	if clusterConfig == nil || len(clusterConfig.Nodes) == 0 {
 		return fmt.Errorf("node %q not found: no additional nodes configured", nodeName)
 	}
 
@@ -207,7 +207,7 @@ func startNodeByName(context *common.CmdContext, flags *pflag.FlagSet, nodeName 
 		return fmt.Errorf("node %q not found in additional node configuration", nodeName)
 	}
 
-	return context.Providers().Node.Start(nodeStartConfig(flags, node, true))
+	return cmdCtx.Providers().Node.Start(nodeStartConfig(flags, node, true))
 }
 
 func findNodeByName(nodes []cc.Node, nodeName string) (cc.Node, bool) {
@@ -220,8 +220,8 @@ func findNodeByName(nodes []cc.Node, nodeName string) (cc.Node, bool) {
 	return cc.Node{}, false
 }
 
-func startAdditionalNodes(context *common.CmdContext, flags *pflag.FlagSet, config *cconfig.K2sRuntimeConfig) error {
-	clusterConfig, err := cc.Read(context.Config().Host().K2sSetupConfigDir())
+func startAdditionalNodes(cmdCtx *common.CmdContext, flags *pflag.FlagSet, config *cconfig.K2sRuntimeConfig) error {
+	clusterConfig, err := common.ReadClusterConfig(cmdCtx)
 	if err != nil {
 		return err
 	}
@@ -231,7 +231,7 @@ func startAdditionalNodes(context *common.CmdContext, flags *pflag.FlagSet, conf
 	}
 
 	for _, node := range clusterConfig.Nodes {
-		err = context.Providers().Node.Start(nodeStartConfig(flags, node, false))
+		err = cmdCtx.Providers().Node.Start(nodeStartConfig(flags, node, false))
 		if err != nil {
 			slog.Warn("Failure during start of node", "node", node.Name, "err", err)
 		}

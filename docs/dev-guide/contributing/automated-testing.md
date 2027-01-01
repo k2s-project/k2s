@@ -88,7 +88,7 @@ registration checks reject a bound user Pod without mutation, then verify
 explicit `--force` recovery and recreation with a different Node UID. The rename
 back covers a normal migration without `--force`: it checks the original PodCIDRs,
 scheduling state, custom labels and taints, the kubelet certificate, the hostname,
-the original `cluster.json` content and the identities of unrelated Nodes.
+the original `cluster.json` content (plus the UIDs of the retired Nodes, which a rename adds to `removedUids`) and the identities of unrelated Nodes.
 It does not repeat the SMB or stop/start checks.
 Negative cases cover missing
 flags, equal names, hostname mismatch, missing old Node, control-plane Node,
@@ -152,6 +152,59 @@ The fixture helpers can be tested without a cluster or hostname changes:
 
 ```console
 go test ./test/e2e/cluster/noderename -run 'TestWorkerDiscovery|TestReplacementName|TestDescriptorFixtures|TestManagedMetadataKeys|TestRebootBootID|TestSMBWorkloadDefinition|TestSMBReaderPlacement|TestSyntheticNodeDaemonPod|TestRestartedNodes|TestRenameObserverLifecycle'
+```
+
+### Linux Worker Self-Join Acceptance Tests
+
+The [node-self-join suite](https://github.com/k2s-project/k2s/blob/main/test/e2e/cluster/nodeselfjoin/node_self_join_test.go)
+tests that a Debian 13 worker joins a Windows-hosted cluster by itself with
+`join-k2s-node.sh` from a node package, and that the `nodereconciler` service
+picks it up without any `k2s` command. It reuses the first existing Hyper-V VM
+(`VM-EXISTING`) Linux worker in `cluster.json` that has a stored SSH user, so a
+fixture provisioner must add one with `k2s node add` first; the suite is skipped
+without one. Bare-metal (`HOST`) workers are not covered: a node outside the
+control-plane network cannot reach the API server without `--host-ip`, and the suite
+deliberately tests the discovery of that address.
+
+The suite runs these steps in order:
+
+1. `k2s node remove` removes the worker. The VM stays and keeps its SSH access.
+2. `k2s node copy` copies the node package, which is unpacked on the worker with
+   `unzip` or `python3 -m zipfile`.
+3. A join token is created on the control plane with `kubeadm token create`.
+4. `join-k2s-node.sh` joins the node without `--host-ip`, so it has to discover
+   the address from `kube-public/k2s-cluster-info`.
+5. The node must be Ready with the `k2s.io/managed`, `k2s.io/node-type` and
+   `k2s.io/ssh-user` metadata.
+6. Without any `k2s` command, `cluster.json` must list the node with its IP, pod CIDR
+   and SSH user, and the Windows host must have a route to the pod CIDR.
+7. A pod on the new node must be reachable from the host and exchange HTTP requests
+   with a pod on the control plane in both directions.
+
+The node package is taken from `C:\var\k2s-*-node-debian13-amd64.zip`, the location
+used by the CI service, or from the path in `K2S_E2E_NODE_PACKAGE`. The suite is skipped
+when `cluster.json` lists no Linux worker; with a worker, a missing package, or a
+package without `join-k2s-node.sh`, fails it. The join token is valid for
+30 minutes. It is passed to the worker in a temporary file together with the proxy
+stored for the worker (the proxy can contain credentials), because `k2s node exec`
+logs its arguments; the file is removed after the join.
+
+The worker stays joined, so the `node-remove` suite can remove a self-joined node
+afterwards. On failure, the node state, the `nodereconciler` service and the kubelet
+journal of the worker are written to the test log. The suite is labeled
+`node-self-join`, `invasive` and `internet-required`, but not `ci` or `core`, so
+default CI and core runs do not select it. It runs on a Windows K2s host only, and
+`-ExcludeTags invasive` skips it:
+
+```powershell
+go run github.com/onsi/ginkgo/v2/ginkgo --label-filter=node-self-join --timeout=120m -v .\test\e2e\cluster\nodeselfjoin
+```
+
+Run it between the rename and the remove suites. The helpers that do not need a
+cluster are tested with:
+
+```console
+go test ./test/e2e/cluster/nodeselfjoin -run 'TestParseJoinCommand|TestBuildJoinCommand|TestNodePackageDetection'
 ```
 
 ### Windows Workload Readiness Diagnostics

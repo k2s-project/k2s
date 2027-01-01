@@ -645,6 +645,16 @@ var _ = Describe("Linux system dump", Label("unit", "ci", "provider"), func() {
 		Expect(files).To(HaveKey(dumpTestDumpName + "/logs/worker1/kubelet.log"))
 	})
 
+	It("collects a self-joined managed Linux worker using k2s.io/ssh-user without a cluster.json entry", func() {
+		zipPath, err := d.run(context.Background(), SystemDumpConfig{Nodes: "selfjoin1"})
+
+		Expect(err).ToNot(HaveOccurred())
+		files := readDumpZip(zipPath)
+		Expect(files).To(HaveKey(dumpTestDumpName + "/node/selfjoin1-resources.txt"))
+		Expect(files).To(HaveKey(dumpTestDumpName + "/logs/selfjoin1/kubelet.log"))
+		Expect(runner.callsContaining("k2s@10.0.0.9")).ToNot(BeEmpty())
+	})
+
 	It("reports selected nodes when Kubernetes node discovery fails", func() {
 		fx.apiDown = true
 
@@ -1470,13 +1480,14 @@ func readDumpZip(path string) map[string]string {
 	return files
 }
 
-var dumpTestNodesJSON = fmt.Sprintf(`{"items":[%s,%s,%s,%s,%s,%s]}`,
+var dumpTestNodesJSON = fmt.Sprintf(`{"items":[%s,%s,%s,%s,%s,%s,%s]}`,
 	`{"metadata":{"name":"cp","labels":{"node-role.kubernetes.io/control-plane":""}},"status":{"addresses":[{"type":"InternalIP","address":"172.19.1.100"}],"nodeInfo":{"operatingSystem":"linux"}}}`,
 	`{"metadata":{"name":"winnode","labels":{}},"status":{"addresses":[{"type":"InternalIP","address":"172.19.1.101"}],"nodeInfo":{"operatingSystem":"windows"}}}`,
 	`{"metadata":{"name":"worker1","labels":{}},"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.5"}],"nodeInfo":{"operatingSystem":"linux"}}}`,
 	`{"metadata":{"name":"worker2","labels":{}},"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.7"}],"nodeInfo":{"operatingSystem":"linux"}}}`,
 	`{"metadata":{"name":"ext1","labels":{}},"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.6"}],"nodeInfo":{"operatingSystem":"linux"}}}`,
-	`{"metadata":{"name":"win2","labels":{}},"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.8"}],"nodeInfo":{"operatingSystem":"windows"}}}`)
+	`{"metadata":{"name":"win2","labels":{}},"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.8"}],"nodeInfo":{"operatingSystem":"windows"}}}`,
+	`{"metadata":{"name":"selfjoin1","labels":{"k2s.io/managed":"true"},"annotations":{"k2s.io/ssh-user":"k2s"}},"status":{"addresses":[{"type":"InternalIP","address":"10.0.0.9"}],"nodeInfo":{"operatingSystem":"linux"}}}`)
 
 const dumpTestPodsJSON = `{"items":[
  {"metadata":{"name":"app-1","namespace":"kube-system"},

@@ -51,6 +51,8 @@ Invoke-AddonsHooks -HookType 'BeforeUninstall'
 
 $ErrorActionPreference = 'Continue'
 
+Remove-NodeReconcilerService
+
 $controlPlaneParams = @{
     SkipPurge                         = $SkipPurge
     ShowLogs                          = $ShowLogs

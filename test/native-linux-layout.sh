@@ -34,6 +34,7 @@ required_files=(
   "lib/modules/linux/common/paths.sh"
   "lib/modules/linux/common/validation.sh"
   "lib/modules/linux/cluster/lifecycle.sh"
+  "cfg/nodeextension/join-k2s-node.sh"
   "cfg/nodeextension/debian13/scripts/download-k8s-packages.sh"
   "cfg/nodeextension/debian13/scripts/install-k8s-packages.sh"
 )

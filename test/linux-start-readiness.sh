@@ -116,4 +116,30 @@ reset
 node_ready=false
 if k2s_windows_worker_wait_for_node 300 >/dev/null; then fail 'worker node wait succeeded for a NotReady node'; fi
 
+mkdir -p "$scratch/install/lib/modules/linux/node"
+cat > "$scratch/install/lib/modules/linux/node/worker-node.module.sh" <<'EOF'
+k2s_node_sync_host_routes() { :; }
+k2s_node_host_routes_watch_start() { :; }
+k2s_node_publish_cluster_info() { echo publish >> "$start_calls"; }
+k2s_node_migrate_legacy_config() { printf 'migrate %s\n' "$1" >> "$start_calls"; }
+EOF
+K2S_INSTALL_DIR="$scratch/install"
+K2S_CONFIG_DIR="$scratch/config"
+K2S_LINUX_ONLY=true
+start_calls="$scratch/start.calls"
+systemctl() { :; }
+k2s_dns_start() { :; }
+k2s_wait_for_api_server() { :; }
+k2s_wait_for_control_plane_pods() { echo readiness >> "$start_calls"; return "$readiness_status"; }
+
+readiness_status=0
+k2s_start_cluster || fail 'cluster start failed when readiness succeeded'
+[[ $(cat "$start_calls") == "$(printf 'publish\nmigrate %s/cluster.json\nreadiness' "$K2S_CONFIG_DIR")" ]] || fail 'cluster start did not publish and migrate before waiting for readiness'
+
+: > "$start_calls"
+readiness_status=1
+if k2s_start_cluster; then fail 'cluster start succeeded when readiness failed'; fi
+called_start=$(cat "$start_calls")
+[[ "$called_start" == "$(printf 'publish\nmigrate %s/cluster.json\nreadiness' "$K2S_CONFIG_DIR")" ]] || fail 'cluster start skipped publication or migration when readiness failed'
+
 echo 'Linux start readiness tests passed.'

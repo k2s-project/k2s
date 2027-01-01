@@ -300,7 +300,7 @@ Generate an OS-specific node package.
     `k2s node add` checks that the package architecture matches the node before it changes the node.
 
 !!! note
-    The node package contains Linux worker node artifacts such as `.deb` packages and container images needed during `k2s node add`.
+    The node package contains Linux worker node artifacts such as `.deb` packages and container images needed during `k2s node add`. It also contains `join-k2s-node.sh`, which lets a node join the cluster by itself without `k2s node add`, see [Self-Joining Linux Worker Nodes](#self-joining-linux-worker-nodes).
 
 !!! note
     The `--os` value must match the target node's distribution. Use the package built for the node you are adding.
@@ -423,3 +423,113 @@ k2s node add --ip-addr <NewIpAddress> --username <UserNameForRemoteConnection>
 ```
 
 If you use offline installation, include `--node-package <PathToNodePackageZip>` again during the re-add operation.
+
+## Self-Joining Linux Worker Nodes
+
+Instead of running `k2s node add` over SSH from the K2s host, a Linux worker node can join the cluster directly with a `kubeadm` join token. K2s supports both a turnkey offline node-package flow and a minimal `kubeadm join` contract for custom Linux distributions.
+
+### Option 1: Using a Self-Contained K2s Node Package
+
+K2s node packages created with `k2s system package --node-package` bundle the offline `.deb` packages, container images, `scripts/` helpers, and `join-k2s-node.sh` (at the root of the ZIP). Packages built on a Windows K2s host support Debian 12 and Debian 13 (`--os`); on a Linux host *(experimental)* the package is built for the Debian release of that host, see [Create the node package](#1-create-the-node-package).
+
+1. On the K2s control plane, generate a join token and CA certificate hash. The token is valid for 24 hours by default; use `--ttl` to shorten it.
+
+    === "Windows host"
+
+        ```console
+        k2s node exec --ip-addr <ControlPlaneIP> --username remote --command "sudo kubeadm token create --ttl 30m --print-join-command" --raw
+        ```
+
+        `<ControlPlaneIP>` is `172.19.1.100` unless you changed it during installation.
+
+    === "Linux host (experimental)"
+
+        ```console
+        sudo kubeadm token create --ttl 30m --print-join-command --kubeconfig /etc/kubernetes/admin.conf
+        ```
+
+2. Copy and extract the node package on the Linux target, then run `join-k2s-node.sh` as root. The values for `--api-server`, `--token` and `--discovery-token-ca-cert-hash` come from the join command of step 1. Which of the following commands applies depends on where the node is:
+
+    === "Windows host, node on the LAN"
+
+        The control plane is behind `KubeSwitch`, so the node cannot reach its API server before it has a route. Pass the LAN IP of the Windows host as `--host-ip`; the script installs the route to the API server from it. Without `--host-ip` the script stops with an error when it cannot reach the API server.
+
+        ```console
+        sudo bash join-k2s-node.sh \
+          --api-server <ControlPlaneIP>:6443 \
+          --token <Token> \
+          --discovery-token-ca-cert-hash sha256:<Hash> \
+          --host-ip <WindowsHostLanIP> \
+          --ssh-user <UserName>
+        ```
+
+    === "Windows host, Hyper-V VM on KubeSwitch"
+
+        The VM is in the network of the control plane, so it reaches the API server directly and `--host-ip` is optional. The script then reads the KubeSwitch IP (`172.19.1.1`) from `kube-public/k2s-cluster-info`. Add `--node-type VM-EXISTING`; the default is `HOST`.
+
+        ```console
+        sudo bash join-k2s-node.sh \
+          --api-server <ControlPlaneIP>:6443 \
+          --token <Token> \
+          --discovery-token-ca-cert-hash sha256:<Hash> \
+          --node-type VM-EXISTING \
+          --ssh-user <UserName>
+        ```
+
+    === "Linux host (experimental)"
+
+        The node is in the network of the control plane and reaches the API server directly. Omit `--host-ip`: the script reads `flannelBackend` from `k2s-cluster-info` and takes the address of the host only when the backend is not `vxlan`.
+
+        ```console
+        sudo bash join-k2s-node.sh \
+          --api-server <ControlPlaneIP>:6443 \
+          --token <Token> \
+          --discovery-token-ca-cert-hash sha256:<Hash> \
+          --ssh-user <UserName>
+        ```
+
+For pre-baked golden images (e.g., automated factory or appliance provisioning), you can split preparation and joining into two phases. The join phase takes the same options as above, including `--host-ip` for a node on the LAN of a Windows host:
+
+```console
+# Phase 1 — offline image build (no cluster connectivity or token required):
+sudo bash join-k2s-node.sh --prepare-only
+
+# Phase 2 — first boot at deployment site:
+sudo bash join-k2s-node.sh --join-only \
+  --api-server <ControlPlaneIP>:6443 \
+  --token <Token> \
+  --discovery-token-ca-cert-hash sha256:<Hash> \
+  --host-ip <WindowsHostLanIP> \
+  --ssh-user <UserName>
+```
+
+Further options (`--node-ip`, `--control-plane-cidr`, `--pod-cidr`, `--proxy`, `--with-gpu`, `--skip-packages`, `--skip-images`) are listed by `bash join-k2s-node.sh --help`.
+
+`join-k2s-node.sh` disables swap, installs the offline packages and container images, configures CRI-O (`pause_image`, bridge priority, image retention, mirrors), verifies the API server CA against `--discovery-token-ca-cert-hash` before reading `kube-public/k2s-cluster-info`, configures persistent routes via `k2s-routes.service` (skipping subnets already directly connected), joins the cluster with the labels `k2s.io/managed=true` and `k2s.io/node-type=<HOST|VM-EXISTING>`, and applies optional annotations (`--ssh-user`, `--proxy`).
+
+### Option 2: Custom Linux Distribution (Pure `kubeadm join`)
+
+Nodes provisioned outside K2s's Debian node packages can join with standard `kubeadm join --config` by meeting three requirements:
+
+1. Satisfy standard Kubernetes & CNI prerequisites (matching Kubernetes version, CRI runtime, swap off, `overlay`/`br_netfilter`, `ip_forward=1`, shared root mount, required images).
+2. Maintain persistent routes on the node to the control-plane CIDR (default `172.19.1.0/24`) and cluster pod CIDR (default `172.20.0.0/16`) via the K2s host IP (values are published in `kube-public/k2s-cluster-info`).
+3. Include K2s labels in `JoinConfiguration.nodeRegistration.kubeletExtraArgs`:
+
+```yaml
+nodeRegistration:
+  kubeletExtraArgs:
+    - name: node-labels
+      value: "k2s.io/managed=true,k2s.io/node-type=HOST"
+```
+
+### Automatic Host Pickup & Removal
+
+On a Windows K2s host (both standard and `--linux-only` setups), IPv4 forwarding is enabled proactively on physical interfaces and the `nodereconciler` service watches `Node` objects labeled `k2s.io/managed=true`, automatically programming Windows host routes, VFP rules (including active `cbr0` endpoints), and refreshing the `cluster.json` cache without running any `k2s` command.
+
+SSH credentials (`k2s.io/ssh-user`) are optional: pod networking, `k2s status`, Windows host route start/stop, and cluster-side removal work without SSH. Remote operations on the worker (`k2s start`/`k2s stop` stopping or starting `kubelet`, `k2s image --node`, `k2s system dump`/`upgrade`, SSH-based addon storage placement, and remote `kubeadm reset` during removal) require `k2s.io/ssh-user` and an authorized K2s SSH key. On a Linux K2s host, self-join does not enroll the worker's SSH host key, so its host key must additionally be trusted on the control plane through a secure channel (for example, `ssh-keyscan <WorkerIP>` with the fingerprint verified out of band, added to `known_hosts`); with strict host-key checking, start/stop fail and remote `kubeadm reset` during removal is skipped otherwise.
+
+To remove a self-joined node later (or an orphaned node whose Kubernetes `Node` object was already deleted), run:
+
+```console
+k2s node remove --name <NodeName> [--ip-addr <IpAddress> --username <UserName>]
+```

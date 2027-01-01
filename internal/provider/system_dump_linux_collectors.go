@@ -439,13 +439,15 @@ func (d *linuxDumper) collectAdditionalNodes(ctx context.Context, topo *dumpTopo
 		}
 		switch node.OS {
 		case "linux":
-			if registered == nil {
-				registered = readSetupNodes(d.configDir)
-			}
-			if _, ok := registered[strings.ToLower(strings.TrimSpace(node.Name))]; !ok {
-				d.nodeFailed("node", name, errors.New("external Linux node: it is not registered in cluster.json (not added with 'k2s node add'), "+
-					"so K2s has no SSH user for it and does not guess one; only 'kubectl describe node' is collected"))
-				continue
+			if !node.IsManaged {
+				if registered == nil {
+					registered = readSetupNodes(d.configDir)
+				}
+				if _, ok := registered[strings.ToLower(strings.TrimSpace(node.Name))]; !ok {
+					d.nodeFailed("node", name, errors.New("external Linux node: it is not registered in cluster.json (not added with 'k2s node add'), "+
+						"so K2s has no SSH user for it and does not guess one; only 'kubectl describe node' is collected"))
+					continue
+				}
 			}
 			d.collectLinuxWorker(ctx, node)
 		case "windows":

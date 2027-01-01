@@ -17,6 +17,7 @@ Describe 'Get-K2sManagedServiceName' -Tag 'unit', 'ci', 'update' {
 		$services | Should -Contain 'flanneld'
 		$services | Should -Contain 'dnsproxy'
 		$services | Should -Contain 'httpproxy'
+		$services | Should -Contain 'nodereconciler'
 		$services | Should -Contain 'windows_exporter'
 		$services | Should -Contain 'docker'
 	}

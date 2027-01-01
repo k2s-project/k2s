@@ -117,7 +117,7 @@ k2s node add --ip-addr <IPAddressOfNewNode> --username <UserNameForRemoteConnect
 ```
 
 !!! note
-    The node package is intended for extending an existing cluster with a Linux worker node. It is separate from the full offline installation package used for installing *K2s* itself.
+    The node package is intended for extending an existing cluster with a Linux worker node. It is separate from the full offline installation package used for installing *K2s* itself. Besides `k2s node add`, a node can also join with the `join-k2s-node.sh` script from the package, see [Self-Joining Linux Worker Nodes](extending-k2s-cluster.md#self-joining-linux-worker-nodes).
 
 See [Extending K2s cluster](extending-k2s-cluster.md) for the complete node onboarding workflow.
 

@@ -111,13 +111,13 @@ func stopk8s(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func stopNodeByName(context *common.CmdContext, flags *pflag.FlagSet, nodeName string) error {
-	clusterConfig, err := cc.Read(context.Config().Host().K2sSetupConfigDir())
+func stopNodeByName(cmdCtx *common.CmdContext, flags *pflag.FlagSet, nodeName string) error {
+	clusterConfig, err := common.ReadClusterConfig(cmdCtx)
 	if err != nil {
 		return err
 	}
 
-	if clusterConfig == nil {
+	if clusterConfig == nil || len(clusterConfig.Nodes) == 0 {
 		return fmt.Errorf("node %q not found: no additional nodes configured", nodeName)
 	}
 
@@ -126,7 +126,7 @@ func stopNodeByName(context *common.CmdContext, flags *pflag.FlagSet, nodeName s
 		return fmt.Errorf("node %q not found in additional node configuration", nodeName)
 	}
 
-	return context.Providers().Node.Stop(nodeStopConfig(flags, node, true))
+	return cmdCtx.Providers().Node.Stop(nodeStopConfig(flags, node, true))
 }
 
 func findNodeByName(nodes []cc.Node, nodeName string) (cc.Node, bool) {
@@ -139,14 +139,14 @@ func findNodeByName(nodes []cc.Node, nodeName string) (cc.Node, bool) {
 	return cc.Node{}, false
 }
 
-func stopAdditionalNodes(context *common.CmdContext, flags *pflag.FlagSet) error {
-	systemStatus, err := status.LoadStatus(context)
+func stopAdditionalNodes(cmdCtx *common.CmdContext, flags *pflag.FlagSet) error {
+	systemStatus, err := status.LoadStatus(cmdCtx)
 	if err != nil || !systemStatus.RunningState.IsRunning {
 		// Nothing to do if system is not running
 		return nil
 	}
 
-	clusterConfig, err := cc.Read(context.Config().Host().K2sSetupConfigDir())
+	clusterConfig, err := common.ReadClusterConfig(cmdCtx)
 	if err != nil {
 		return err
 	}
@@ -156,7 +156,7 @@ func stopAdditionalNodes(context *common.CmdContext, flags *pflag.FlagSet) error
 	}
 
 	for _, node := range clusterConfig.Nodes {
-		err = context.Providers().Node.Stop(nodeStopConfig(flags, node, false))
+		err = cmdCtx.Providers().Node.Stop(nodeStopConfig(flags, node, false))
 		if err != nil {
 			slog.Warn("Failure during stop of node", "node", node.Name, "err", err)
 		}

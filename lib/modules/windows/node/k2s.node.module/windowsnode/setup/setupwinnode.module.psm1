@@ -100,6 +100,9 @@ function Reset-WinServices {
     &"$kubeBinPath\nssm" set kubelet Start SERVICE_DEMAND_START | Out-Null
     &"$kubeBinPath\nssm" set httpproxy Start SERVICE_DEMAND_START | Out-Null
     &"$kubeBinPath\nssm" set flanneld Start SERVICE_DEMAND_START | Out-Null
+    if (Get-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue) {
+        &"$kubeBinPath\nssm" set nodereconciler Start SERVICE_DEMAND_START | Out-Null
+    }
 }
 
 function Initialize-WinNode {
@@ -159,6 +162,7 @@ function Uninstall-WinNode {
     param(
         $ShallowUninstallation = $false
     )
+    Remove-ServiceIfExists 'nodereconciler'
     Remove-ServiceIfExists 'flanneld'
     Remove-ServiceIfExists 'httpproxy'
     Remove-ServiceIfExists 'kubelet'

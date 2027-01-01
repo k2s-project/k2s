@@ -103,7 +103,7 @@ jobs:
           & .\bin\bgow
           if ($LASTEXITCODE -ne 0) { throw "bgow failed with exit $LASTEXITCODE" }
           foreach ($binary in @('k2s.exe', 'bin\cloudinitisobuilder.exe', 'bin\devgon.exe',
-                               'bin\httpproxy.exe', 'bin\yaml2json.exe', 'bin\zap.exe',
+                               'bin\httpproxy.exe', 'bin\nodereconciler.exe', 'bin\yaml2json.exe', 'bin\zap.exe',
                                'bin\cni\bridge.exe', 'bin\cni\l4proxy.exe',
                                'bin\cni\vfprules.exe', 'bin\cni\cplauncher.exe')) {
               if (-not (Test-Path $binary)) { throw "Build did not produce $binary" }

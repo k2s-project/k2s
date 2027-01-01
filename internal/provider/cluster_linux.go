@@ -245,6 +245,9 @@ func nodeRole(labels map[string]string) string {
 	}
 	slices.Sort(roles)
 	if len(roles) == 0 {
+		if labels["k2s.io/managed"] == "true" {
+			return "worker"
+		}
 		return ""
 	}
 	return roles[0]

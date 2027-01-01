@@ -10,6 +10,69 @@ $httpProxyModule = "$PSScriptRoot\..\downloader\artifacts\httpproxy\httpproxy.mo
 Import-Module $infraModule, $clusterModule, $httpProxyModule
 
 
+function Enable-HostPhysicalIPv4Forwarding {
+    param (
+        [array] $PhysicalSubnets = @()
+    )
+    try {
+        foreach ($subnet in $PhysicalSubnets) {
+            if (-not [string]::IsNullOrWhiteSpace($subnet.InterfaceName)) {
+                netsh int ipv4 set int "$($subnet.InterfaceName)" forwarding=enabled 2>$null | Out-Null
+                Write-Log "[NodeReconciler] Enabled IPv4 forwarding on physical interface '$($subnet.InterfaceName)'"
+            }
+        }
+    } catch {
+        Write-Log "[NodeReconciler] Proactive IPv4 forwarding warning: $($_.Exception.Message)"
+    }
+}
+
+function Invoke-PostClusterSelfJoinSetup {
+    param (
+        [switch] $MigrateLegacyConfig
+    )
+    try {
+        $loopbackAdapter = Get-L2BridgeName
+        $physicalSubnets = @()
+        try {
+            $physicalSubnets = @(Get-PhysicalNetworkSubnets -ExcludeNetworkInterfaceName $loopbackAdapter)
+        } catch {
+        }
+
+        Enable-HostPhysicalIPv4Forwarding -PhysicalSubnets $physicalSubnets
+
+        $mirrors = @(Get-MirrorRegistries)
+        $mirrorJson = if ($mirrors.Count -gt 0) { ConvertTo-Json -InputObject $mirrors -Compress } else { '[]' }
+
+        $kubeSwitchIp = Get-ConfiguredKubeSwitchIP
+        $hostIp = $kubeSwitchIp
+        if ($physicalSubnets.Count -gt 0 -and -not [string]::IsNullOrWhiteSpace($physicalSubnets[0].IPAddress)) {
+            $hostIp = [string]$physicalSubnets[0].IPAddress
+        }
+
+        $masterIp = Get-ConfiguredIPControlPlane
+        $apiEndpoint = if (-not [string]::IsNullOrWhiteSpace($masterIp)) { "${masterIp}:6443" } else { '' }
+        $setupConfigRoot = Get-RootConfigk2s
+        $servicesCIDR = if ($setupConfigRoot -and $setupConfigRoot.psobject.properties['servicesCIDR']) { [string]$setupConfigRoot.psobject.properties['servicesCIDR'].value } else { '' }
+
+        Publish-K2sClusterInfoConfigMap `
+            -HostIp $hostIp `
+            -KubeSwitchIP $kubeSwitchIp `
+            -ApiServerEndpoint $apiEndpoint `
+            -ControlPlaneCIDR (Get-ConfiguredControlPlaneCIDR) `
+            -ClusterPodCIDR (Get-ConfiguredClusterCIDR) `
+            -ServicesCIDR $servicesCIDR `
+            -FlannelBackend 'host-gw' `
+            -MirrorRegistriesJson $mirrorJson
+
+        if ($MigrateLegacyConfig) {
+            Sync-LegacyClusterConfigToApi
+        }
+        Start-NodeReconcilerService
+    } catch {
+        Write-Log "[NodeReconciler] Self-join host setup warning: $($_.Exception.Message)"
+    }
+}
+
 function Add-WindowsWorkerNodeOnWindowsHost {
     Param(
         [parameter(Mandatory = $false, HelpMessage = 'HTTP proxy if available')]
@@ -55,6 +118,8 @@ function Add-WindowsWorkerNodeOnWindowsHost {
     Write-Log "Preparing Kubernetes $KubernetesVersion by joining nodes" -Console
 
     Initialize-KubernetesCluster -AdditionalHooksDir $AdditionalHooksDir -PodSubnetworkNumber $PodSubnetworkNumber -JoinCommand $JoinCommand
+
+    Invoke-PostClusterSelfJoinSetup
 }
 
 function Start-WindowsWorkerNodeOnWindowsHost {
@@ -87,6 +152,8 @@ function Start-WindowsWorkerNodeOnWindowsHost {
     Add-WinDnsProxyListenAddress -IpAddress $clusterCIDRNextHop
 
     Update-NodeLabelsAndTaints -WorkerMachineName $env:computername
+
+    Invoke-PostClusterSelfJoinSetup -MigrateLegacyConfig
 }
 
 function Stop-WindowsWorkerNodeOnWindowsHost {
@@ -179,7 +246,7 @@ function Start-WindowsWorkerNode {
 
     Write-Log 'Ensuring service log directories exists'
     $logRoot = Get-ConfiguredLogDirectory
-    foreach ($sub in @('containerd', 'dnsproxy', 'dockerd', 'flanneld', 'httpproxy', 'kubelet', 'containers', 'pods', 'bridge', 'vfprules')) {
+    foreach ($sub in @('containerd', 'dnsproxy', 'dockerd', 'flanneld', 'httpproxy', 'kubelet', 'nodereconciler', 'containers', 'pods', 'bridge', 'vfprules')) {
         EnsureDirectoryPathExists -DirPath (Join-Path -Path $logRoot -ChildPath $sub)
     }
 
@@ -395,6 +462,7 @@ function Stop-WindowsWorkerNode {
 
     Write-Log 'Stopping Kubernetes services on the Windows node' -Console
 
+    Stop-ServiceAndSetToManualStart 'nodereconciler'
     Stop-ServiceAndSetToManualStart 'kubeproxy'
     Stop-ServiceAndSetToManualStart 'kubelet'
     Stop-ServiceAndSetToManualStart 'flanneld'
@@ -698,6 +766,7 @@ Export-ModuleMember -Function Add-WindowsWorkerNodeOnWindowsHost,
 Remove-WindowsWorkerNodeOnWindowsHost,
 Start-WindowsWorkerNodeOnWindowsHost,
 Stop-WindowsWorkerNodeOnWindowsHost,
+Invoke-PostClusterSelfJoinSetup,
 Wait-NetworkL2BridgeReady,
 Test-NetworkL2BridgeReady,
 Write-NetworkL2BridgeDiagnostics,

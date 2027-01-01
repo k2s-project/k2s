@@ -226,8 +226,85 @@ function Update-NssmServiceInstallPath {
     return $previousValues
 }
 
+function Install-NodeReconcilerService {
+    $kubePath = Get-KubePath
+    $kubeBinPath = Get-KubeBinPath
+    $exePath = Join-Path $kubeBinPath 'nodereconciler.exe'
+    $nssmPath = Join-Path $kubeBinPath 'nssm.exe'
+    if (-not (Test-Path -LiteralPath $exePath -PathType Leaf) -or -not (Test-Path -LiteralPath $nssmPath -PathType Leaf)) {
+        Write-Log '[NodeReconciler] nodereconciler.exe or nssm.exe not present; skipping service installation.'
+        return
+    }
+
+    $existing = Get-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue
+    if ($null -eq $existing) {
+        & "$nssmPath" install nodereconciler "$exePath" | Out-Null
+    }
+
+    $kubeConfigPath = Join-Path $kubePath 'config'
+    $vfpRulesPath = Join-Path $kubeBinPath 'cni\vfprules.json'
+    $vfpRulesExe = Join-Path $kubeBinPath 'cni\vfprules.exe'
+    $configDir = Get-K2sConfigDir
+    $setupConfigRoot = Get-RootConfigk2s
+    $cbr0Gateway = if ($setupConfigRoot -and $setupConfigRoot.psobject.properties['cbr0']) { $setupConfigRoot.psobject.properties['cbr0'].value } else { '172.20.1.2' }
+    $loopbackName = Get-L2BridgeName
+    $hnsModulePath = Join-Path $kubePath 'lib\modules\windows\node\k2s.node.module\windowsnode\network\hns.module.psm1'
+
+    $appParams = "--kubeconfig=`"$kubeConfigPath`" --vfprules=`"$vfpRulesPath`" --vfprules-exe=`"$vfpRulesExe`" --vfp-gateway=`"$cbr0Gateway`" --config-dir=`"$configDir`" --loopback-adapter=`"$loopbackName`" --hns-module=`"$hnsModulePath`""
+    # Written directly to the registry: Windows PowerShell 5.1 does not escape embedded quotes when passing
+    # a value with spaces to a native command, so 'nssm set AppParameters' mangles paths like 'C:\Program Files\K2s'.
+    $parametersKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\nodereconciler\Parameters'
+    Set-ItemProperty -Path $parametersKey -Name 'AppParameters' -Value $appParams -ErrorAction Stop
+    & "$nssmPath" set nodereconciler AppDirectory "$kubePath" | Out-Null
+
+    $logDir = Join-Path -Path (Get-ConfiguredLogDirectory) -ChildPath 'nodereconciler'
+    if (-not (Test-Path $logDir)) { mkdir -Force $logDir | Out-Null }
+    & $nssmPath set nodereconciler AppStdout "$logDir\nodereconciler_stdout.log" | Out-Null
+    & $nssmPath set nodereconciler AppStderr "$logDir\nodereconciler_stderr.log" | Out-Null
+    & $nssmPath set nodereconciler AppStdoutCreationDisposition 4 | Out-Null
+    & $nssmPath set nodereconciler AppStderrCreationDisposition 4 | Out-Null
+    & $nssmPath set nodereconciler AppRotateFiles 1 | Out-Null
+    & $nssmPath set nodereconciler AppRotateOnline 1 | Out-Null
+    & $nssmPath set nodereconciler AppRotateSeconds 0 | Out-Null
+    & $nssmPath set nodereconciler AppRotateBytes 500000 | Out-Null
+    & $nssmPath set nodereconciler Start SERVICE_DEMAND_START | Out-Null
+    & $nssmPath set nodereconciler AppExit Default Restart | Out-Null
+    & $nssmPath set nodereconciler AppRestartDelay 10000 | Out-Null
+    Write-Log '[NodeReconciler] Installed/updated nodereconciler NSSM service.'
+}
+
+function Start-NodeReconcilerService {
+    Install-NodeReconcilerService
+    $svc = Get-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue
+    if ($null -ne $svc -and $svc.Status -ne 'Running') {
+        Start-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue
+        Write-Log '[NodeReconciler] Started nodereconciler service.'
+    }
+}
+
+function Stop-NodeReconcilerService {
+    $svc = Get-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue
+    if ($null -ne $svc -and $svc.Status -eq 'Running') {
+        Stop-Service -Name 'nodereconciler' -Force -ErrorAction SilentlyContinue
+        Write-Log '[NodeReconciler] Stopped nodereconciler service.'
+    }
+}
+
+function Remove-NodeReconcilerService {
+    Stop-NodeReconcilerService
+    $kubeBinPath = Get-KubeBinPath
+    $nssmPath = Join-Path $kubeBinPath 'nssm.exe'
+    $svc = Get-Service -Name 'nodereconciler' -ErrorAction SilentlyContinue
+    if ($null -ne $svc -and (Test-Path -LiteralPath $nssmPath -PathType Leaf)) {
+        & $nssmPath remove nodereconciler confirm | Out-Null
+        Write-Log '[NodeReconciler] Removed nodereconciler service.'
+    }
+}
+
 Export-ModuleMember -Function Start-NssmService,
 Restart-NssmService, Stop-NssmService,
 Get-IsNssmServiceRunning, Write-NodeServiceStatus,
 Restart-WinService, Start-ServiceProcess, Stop-ServiceProcess, Start-WSL,
-Update-NssmServiceInstallPath
+Update-NssmServiceInstallPath,
+Install-NodeReconcilerService, Start-NodeReconcilerService,
+Stop-NodeReconcilerService, Remove-NodeReconcilerService

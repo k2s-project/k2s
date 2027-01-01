@@ -837,6 +837,10 @@ k2s node remove [flags]
 | Flag | Short | Description |
 |------|-------|-------------|
 | `--name` | `-m` | **Required.** Hostname of the node |
+| `--ip-addr` | `-i` | Optional IP address of the node. Used for the remote cleanup when the Kubernetes `Node` object was already deleted |
+| `--username` | `-u` | Optional SSH username for the remote cleanup when the Kubernetes `Node` object was already deleted |
+
+For an orphaned node, pass all three flags: `k2s node remove --name <NodeName> --ip-addr <IpAddress> --username <UserName>`.
 
 ### node rename
 
